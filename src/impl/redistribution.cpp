@@ -179,7 +179,7 @@ void Runtime::Impl::redistribute_field_intersection(FieldHandle fh,
                                             chunk_off, chunk_len, chunk.data(), 0, nullptr, &read_ev),
                         "clEnqueueReadBuffer(redistribute read)");
                     detail::check_cl(clWaitForEvents(1, &read_ev), "clWaitForEvents(redistribute read)");
-                    track_transfer_event(d, read_ev);
+                    track_transfer_event(d, read_ev, detail::TransferKind::migration);
                     clReleaseEvent(read_ev);
                 }
 
@@ -201,7 +201,7 @@ void Runtime::Impl::redistribute_field_intersection(FieldHandle fh,
                                              chunk_off, chunk_len, chunk.data(), 0, nullptr, &write_ev),
                         src_here ? "clEnqueueWriteBuffer(redistribute local)"
                                  : "clEnqueueWriteBuffer(redistribute remote)");
-                    track_transfer_event(d, write_ev);
+                    track_transfer_event(d, write_ev, detail::TransferKind::migration);
                     clReleaseEvent(write_ev);
                 }
             }

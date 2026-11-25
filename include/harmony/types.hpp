@@ -282,17 +282,32 @@ struct ExecutionStep {
 // Every time covers the interval between start_timing() and stop_timing().
 // ---------------------------------------------------------------------------
 
-// What one device did. compute + transfer + idle = wall time (kernels and
-// transfers that overlap are counted once, as compute).
+// Exclusive activity of one device over an interval (OpenCL profiling
+// events). kernel + halo + migration + other + wait = the interval. Commands
+// that overlap are counted once, with priority to kernels, then halo, then
+// migration.
+struct DeviceActivityTimes {
+    double kernel_seconds{0.0};     // OpenCL kernels running
+    double halo_seconds{0.0};       // halo copies (read, write or device-to-device)
+    double migration_seconds{0.0};  // data migration after a rebalance
+    double other_seconds{0.0};      // other copies
+    double wait_seconds{0.0};       // no command running: waiting for other devices, MPI or the host
+
+    double transfer_seconds() const { return halo_seconds + migration_seconds + other_seconds; }
+};
+
+// What one device did between start_timing() and stop_timing().
 struct DeviceReport {
     int global_index{-1};
     int rank{-1};
     std::string name;
     DeviceKind kind{DeviceKind::all};
     std::size_t elements{0};       // size of its partition at the end
-    double compute_seconds{0.0};   // OpenCL kernels running
-    double transfer_seconds{0.0};  // copies host <-> device (halos, migration)
-    double idle_seconds{0.0};      // neither
+    DeviceActivityTimes activity;  // adds up to the wall time
+    // Same values grouped as before (kept for compatibility):
+    double compute_seconds{0.0};   // = activity.kernel_seconds
+    double transfer_seconds{0.0};  // = activity.transfer_seconds()
+    double idle_seconds{0.0};      // = activity.wait_seconds
 };
 
 // How the CPU of one MPI process spent the wall time. Every field is
@@ -329,6 +344,8 @@ struct BalanceRecord {
     std::string reason;
     std::size_t window_iterations{0};    // iterations measured for the decision
     std::vector<double> window_seconds;  // kernel time of each device in those iterations
+    double window_wall_seconds{0.0};     // wall time of those iterations
+    std::vector<DeviceActivityTimes> window_activity;  // activity of each device in those iterations
     double iteration_seconds_before{0.0};  // slowest device, per iteration (measured)
     double iteration_seconds_after{0.0};   // slowest device, per iteration (expected)
     std::vector<std::size_t> elements_before;

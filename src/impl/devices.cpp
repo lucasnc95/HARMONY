@@ -50,8 +50,8 @@ void Runtime::Impl::initialize_mpi_from_runtime() {
 
 void Runtime::Impl::release_opencl_objects() {
     release_tracked_field_events();
-    for (std::deque<cl_event>& pending : pending_transfer_events_) {
-        for (cl_event ev : pending) clReleaseEvent(ev);
+    for (auto& pending : pending_transfer_events_) {
+        for (auto& item : pending) clReleaseEvent(item.first);
         pending.clear();
     }
     for (std::deque<cl_event>& pending : pending_kernel_events_) {
@@ -104,11 +104,7 @@ void Runtime::Impl::clear_runtime_state() {
     global_devices_.clear();
     pending_kernel_events_.clear();
     pending_transfer_events_.clear();
-    kernel_busy_total_.clear();
-    kernel_busy_window_.clear();
-    kernel_busy_until_.clear();
-    active_busy_total_.clear();
-    active_busy_until_.clear();
+    activity_.clear();
     halo_buffers_.clear();
 
     next_field_id_ = 0;
@@ -308,11 +304,7 @@ void Runtime::Impl::discover_devices(const DeviceSelection& selection) {
     device_timings_.assign(n, DeviceTiming{});
     pending_kernel_events_.assign(n, {});
     pending_transfer_events_.assign(n, {});
-    kernel_busy_total_.assign(n, 0.0);
-    kernel_busy_window_.assign(n, 0.0);
-    kernel_busy_until_.assign(n, 0.0);
-    active_busy_total_.assign(n, 0.0);
-    active_busy_until_.assign(n, 0.0);
+    activity_.assign(n, detail::DeviceActivity{});
 
     gather_global_device_info();
     devices_discovered_ = true;

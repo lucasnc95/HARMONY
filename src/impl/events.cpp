@@ -71,58 +71,63 @@ void Runtime::Impl::append_balance_window_kernel_events(std::size_t d, cl_event 
     if (pending_kernel_events_[d].size() >= kHarvestThreshold) update_balance_window_events(false);
 }
 
-void Runtime::Impl::track_transfer_event(std::size_t d, cl_event ev) {
+void Runtime::Impl::track_transfer_event(std::size_t d, cl_event ev, detail::TransferKind kind) {
     if (ev == nullptr || d >= pending_transfer_events_.size()) return;
     detail::check_cl(clRetainEvent(ev), "clRetainEvent(transfer statistics)");
-    pending_transfer_events_[d].push_back(ev);
+    pending_transfer_events_[d].emplace_back(ev, kind);
     if (pending_transfer_events_[d].size() >= kHarvestThreshold) update_balance_window_events(false);
 }
 
 // Moves finished commands into the counters. With wait=true every pending
 // command is waited for; otherwise each queue stops at its first command
-// still running. Busy times are unions of the profiled intervals, so
-// commands running at the same time are not counted twice.
+// still running. Each interval is added to the nested unions it belongs to
+// (see detail::DeviceActivity): a kernel to all of them, a halo copy to
+// unions 1-3, a migration copy to 2-3 and any other copy to 3.
 void Runtime::Impl::update_balance_window_events(bool wait) {
     struct Interval {
         double start;
         double end;
-        bool kernel;
+        int category;  // 0 kernel, 1 halo, 2 migration, 3 other
     };
     std::vector<Interval> done;
 
-    auto collect = [&](std::deque<cl_event>& pending, bool kernel) {
-        while (!pending.empty()) {
-            cl_event ev = pending.front();
-            if (wait) {
-                detail::check_cl(clWaitForEvents(1, &ev), "clWaitForEvents(statistics)");
-            } else if (!is_complete(ev)) {
-                break;
-            }
-            double start = 0.0, end = 0.0;
-            if (detail::event_interval(ev, start, end)) done.push_back({start, end, kernel});
-            clReleaseEvent(ev);
-            pending.pop_front();
+    auto ready = [&](cl_event ev) {
+        if (wait) {
+            detail::check_cl(clWaitForEvents(1, &ev), "clWaitForEvents(statistics)");
+            return true;
         }
+        return is_complete(ev);
+    };
+    auto add = [&](cl_event ev, int category) {
+        double start = 0.0, end = 0.0;
+        if (detail::event_interval(ev, start, end)) done.push_back({start, end, category});
+        clReleaseEvent(ev);
     };
 
     for (std::size_t d = 0; d < pending_kernel_events_.size(); ++d) {
         done.clear();
-        collect(pending_kernel_events_[d], true);
-        collect(pending_transfer_events_[d], false);
+        auto& kernels = pending_kernel_events_[d];
+        while (!kernels.empty() && ready(kernels.front())) {
+            add(kernels.front(), 0);
+            kernels.pop_front();
+        }
+        auto& transfers = pending_transfer_events_[d];
+        while (!transfers.empty() && ready(transfers.front().first)) {
+            add(transfers.front().first, static_cast<int>(transfers.front().second));
+            transfers.pop_front();
+        }
         std::sort(done.begin(), done.end(), [](const Interval& a, const Interval& b) { return a.start < b.start; });
 
+        detail::DeviceActivity& act = activity_[d];
         for (const Interval& it : done) {
-            if (it.kernel) {
-                const double from = std::max(it.start, kernel_busy_until_[d]);
+            for (int u = it.category; u < detail::DeviceActivity::kUnions; ++u) {
+                const double from = std::max(it.start, act.until[u]);
                 if (it.end > from) {
-                    kernel_busy_total_[d] += it.end - from;
-                    kernel_busy_window_[d] += it.end - from;
+                    act.total[u] += it.end - from;
+                    act.window[u] += it.end - from;
                 }
-                kernel_busy_until_[d] = std::max(kernel_busy_until_[d], it.end);
+                act.until[u] = std::max(act.until[u], it.end);
             }
-            const double from = std::max(it.start, active_busy_until_[d]);
-            if (it.end > from) active_busy_total_[d] += it.end - from;
-            active_busy_until_[d] = std::max(active_busy_until_[d], it.end);
         }
     }
 }
@@ -130,8 +135,9 @@ void Runtime::Impl::update_balance_window_events(bool wait) {
 void Runtime::Impl::reset_balance_window_events() {
     PhaseTimer timer(*this, Phase::device_wait);
     update_balance_window_events(true);
-    std::fill(kernel_busy_window_.begin(), kernel_busy_window_.end(), 0.0);
+    for (detail::DeviceActivity& act : activity_) act.window.fill(0.0);
     balance_window_start_iteration_ = iteration_counter_;
+    balance_window_start_time_ = MPI_Wtime();
 }
 
 // Busy seconds per local device since the window started.
@@ -140,7 +146,8 @@ std::vector<double> Runtime::Impl::compute_balance_window_elapsed_local() {
         PhaseTimer timer(*this, Phase::device_wait);
         update_balance_window_events(true);
     }
-    const std::vector<double> elapsed = kernel_busy_window_;
+    std::vector<double> elapsed(activity_.size());
+    for (std::size_t d = 0; d < activity_.size(); ++d) elapsed[d] = activity_[d].window[0];
     update_device_timings(elapsed);
     return elapsed;
 }

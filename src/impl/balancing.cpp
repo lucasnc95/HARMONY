@@ -43,6 +43,34 @@ std::vector<double> Runtime::Impl::collect_global_balance_times_from_window(cons
     return global_times;
 }
 
+// Activity of every device in the current window (kernels, halo, migration,
+// waiting), known by all ranks. Call after the window events were collected.
+void Runtime::Impl::collect_global_window_activity(BalanceRecord& record) {
+    constexpr int kUnions = detail::DeviceActivity::kUnions;
+    const std::size_t n = partitions_.size();
+    std::vector<double> local(n * kUnions, 0.0), global(n * kUnions, 0.0);
+    for (const DevicePartition& dp : partitions_) {
+        if (dp.owning_rank != rank_ || dp.local_index < 0) continue;
+        const detail::DeviceActivity& act = activity_[static_cast<std::size_t>(dp.local_index)];
+        for (int u = 0; u < kUnions; ++u) {
+            local[static_cast<std::size_t>(dp.device_global_index) * kUnions + u] = act.window[u];
+        }
+    }
+    const double local_wall = MPI_Wtime() - balance_window_start_time_;
+    double wall = local_wall;
+    {
+        PhaseTimer timer(*this, Phase::mpi_balance);
+        detail::check_mpi(MPI_Allreduce(local.data(), global.data(), static_cast<int>(global.size()), MPI_DOUBLE,
+                                        MPI_SUM, comm_),
+                          "MPI_Allreduce(window activity)");
+        detail::check_mpi(MPI_Allreduce(&local_wall, &wall, 1, MPI_DOUBLE, MPI_MAX, comm_),
+                          "MPI_Allreduce(window wall time)");
+    }
+    record.window_wall_seconds = wall;
+    record.window_activity.clear();
+    for (std::size_t i = 0; i < n; ++i) record.window_activity.push_back(activity_times(&global[i * kUnions], wall));
+}
+
 namespace {
 
 // Time per iteration of the slowest device now (measured) and after moving
@@ -87,6 +115,7 @@ bool Runtime::Impl::propose_division(std::vector<DevicePartition>& new_parts, Ba
     record.window_iterations = iteration_counter_ - balance_window_start_iteration_;
     const std::vector<double> times = collect_global_balance_times_from_window(context);
     record.window_seconds = times;
+    collect_global_window_activity(record);
 
     const std::vector<float> proposed = detail::compute_loads_from_partition_throughput(times, partitions_);
     new_parts = partitions_from_loads(proposed);

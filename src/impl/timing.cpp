@@ -27,6 +27,22 @@ int index_of(Phase p) { return static_cast<int>(p); }
 
 } // namespace
 
+// Exclusive activity times from the nested busy unions of a device over an
+// interval of `wall` seconds (see detail::DeviceActivity).
+DeviceActivityTimes activity_times(const double* unions, double wall) {
+    DeviceActivityTimes t;
+    t.kernel_seconds = std::max(0.0, unions[0]);
+    t.halo_seconds = std::max(0.0, unions[1] - unions[0]);
+    t.migration_seconds = std::max(0.0, unions[2] - unions[1]);
+    t.other_seconds = std::max(0.0, unions[3] - unions[2]);
+    t.wait_seconds = std::max(0.0, wall - unions[3]);
+    return t;
+}
+
+namespace {
+
+} // namespace
+
 // ---------------------------------------------------------------------------
 // Exclusive phase timers
 // ---------------------------------------------------------------------------
@@ -66,8 +82,13 @@ void Runtime::Impl::start_timing() {
     update_balance_window_events(true);
 
     phase_seconds_.fill(0.0);
-    std::fill(kernel_busy_total_.begin(), kernel_busy_total_.end(), 0.0);
-    std::fill(active_busy_total_.begin(), active_busy_total_.end(), 0.0);
+    for (detail::DeviceActivity& act : activity_) act.total.fill(0.0);
+    // A balance window without iterations yet starts with the measurement, so
+    // set-up work (field creation, kernel builds) is not counted as waiting.
+    if (iteration_counter_ == balance_window_start_iteration_) {
+        for (detail::DeviceActivity& act : activity_) act.window.fill(0.0);
+        balance_window_start_time_ = MPI_Wtime();
+    }
     balance_log_.clear();
     balance_attempts_ = 0;
     timing_wall_.reset();
@@ -88,8 +109,7 @@ double Runtime::Impl::stop_timing() {
 
     TimingSnapshot snap;
     snap.phase_seconds = phase_seconds_;
-    snap.kernel_busy = kernel_busy_total_;
-    snap.active_busy = active_busy_total_;
+    snap.activity = activity_;
     snap.iterations = iteration_counter_ - timing_start_iteration_;
     snap.balance_records = balance_log_.size();
     timing_snapshot_ = std::move(snap);
@@ -105,8 +125,7 @@ TimingReport Runtime::Impl::timing_report() {
 
     // After stop_timing() the frozen counters are reported.
     const auto& seconds = timing_snapshot_ ? timing_snapshot_->phase_seconds : phase_seconds_;
-    const auto& kernel_busy = timing_snapshot_ ? timing_snapshot_->kernel_busy : kernel_busy_total_;
-    const auto& active_busy = timing_snapshot_ ? timing_snapshot_->active_busy : active_busy_total_;
+    const auto& activity = timing_snapshot_ ? timing_snapshot_->activity : activity_;
 
     TimingReport report;
     report.iterations = timing_snapshot_ ? timing_snapshot_->iterations : iteration_counter_ - timing_start_iteration_;
@@ -164,17 +183,17 @@ TimingReport Runtime::Impl::timing_report() {
         report.ranks.push_back(rr);
     }
 
-    // ---- Devices: {global index, compute, active} from every rank -----------
+    // ---- Devices: {global index, nested busy unions} from every rank ---------
+    constexpr int kPerDevice = 1 + detail::DeviceActivity::kUnions;
     std::vector<double> local_dev;
     for (std::size_t d = 0; d < local_devices_.size(); ++d) {
         local_dev.push_back(static_cast<double>(local_devices_[d].global_index));
-        local_dev.push_back(kernel_busy[d]);
-        local_dev.push_back(active_busy[d]);
+        for (double u : activity[d].total) local_dev.push_back(u);
     }
     std::vector<int> counts(size_), displs(size_);
     int total = 0;
     for (int r = 0; r < size_; ++r) {
-        counts[r] = all_device_counts_.empty() ? 0 : all_device_counts_[r] * 3;
+        counts[r] = all_device_counts_.empty() ? 0 : all_device_counts_[r] * kPerDevice;
         displs[r] = total;
         total += counts[r];
     }
@@ -183,12 +202,13 @@ TimingReport Runtime::Impl::timing_report() {
                                      all_dev.data(), counts.data(), displs.data(), MPI_DOUBLE, comm_),
                       "MPI_Allgatherv(device times)");
 
-    for (std::size_t i = 0; i + 2 < all_dev.size(); i += 3) {
+    for (std::size_t i = 0; i + kPerDevice <= all_dev.size(); i += kPerDevice) {
         DeviceReport dr;
         dr.global_index = static_cast<int>(all_dev[i]);
-        dr.compute_seconds = all_dev[i + 1];
-        dr.transfer_seconds = std::max(0.0, all_dev[i + 2] - all_dev[i + 1]);
-        dr.idle_seconds = std::max(0.0, wall - all_dev[i + 2]);
+        dr.activity = activity_times(&all_dev[i + 1], wall);
+        dr.compute_seconds = dr.activity.kernel_seconds;
+        dr.transfer_seconds = dr.activity.transfer_seconds();
+        dr.idle_seconds = dr.activity.wait_seconds;
         for (const DeviceInfo& info : global_devices_) {
             if (info.global_index != dr.global_index) continue;
             dr.rank = info.rank;

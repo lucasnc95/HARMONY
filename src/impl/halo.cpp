@@ -182,8 +182,8 @@ void Runtime::Impl::exchange_halo_set(const std::vector<std::pair<FieldHandle, s
                 "clEnqueueReadBuffer(halo)");
         }
         set_field_read_event(m.rf->core[m.src_device], m.route == Route::device_copy ? m.write_ev : m.read_ev);
-        if (m.route == Route::device_copy) track_transfer_event(m.dst_device, m.write_ev);
-        else track_transfer_event(m.src_device, m.read_ev);
+        if (m.route == Route::device_copy) track_transfer_event(m.dst_device, m.write_ev, detail::TransferKind::halo);
+        else track_transfer_event(m.src_device, m.read_ev, detail::TransferKind::halo);
     }
     for (detail::LocalDevice& ld : local_devices_) clFlush(ld.transfer_queue);
 
@@ -196,7 +196,7 @@ void Runtime::Impl::exchange_halo_set(const std::vector<std::pair<FieldHandle, s
                                  CL_FALSE, m.dst_offset, m.bytes, m.host, static_cast<cl_uint>(deps.size()),
                                  deps.empty() ? nullptr : deps.data(), &m.write_ev),
             "clEnqueueWriteBuffer(halo)");
-        track_transfer_event(m.dst_device, m.write_ev);
+        track_transfer_event(m.dst_device, m.write_ev, detail::TransferKind::halo);
         clFlush(local_devices_[m.dst_device].transfer_queue);
     };
 

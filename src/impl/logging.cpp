@@ -74,6 +74,48 @@ std::size_t slowest_device(const std::vector<double>& seconds) {
     return slowest;
 }
 
+// Width of the activity bars (characters).
+constexpr std::size_t kEventBarWidth = 40;
+constexpr std::size_t kSummaryBarWidth = 60;
+const char* const kActivityLegend = "I kernels, o halo, m migration and other copies, x waiting";
+
+// Activity of a device as a text bar: I kernels, o halo, m migration and
+// other copies, x waiting. The characters are proportional to the times
+// (largest remainder rounding, so the bar always has `width` characters).
+std::string activity_bar(const DeviceActivityTimes& t, std::size_t width) {
+    const double parts[4] = {t.kernel_seconds, t.halo_seconds, t.migration_seconds + t.other_seconds,
+                             t.wait_seconds};
+    const char symbols[4] = {'I', 'o', 'm', 'x'};
+    double total = 0.0;
+    for (double p : parts) total += p;
+    if (total <= 0.0) return "|" + std::string(width, ' ') + "|";
+    std::size_t counts[4];
+    double rest[4];
+    std::size_t used = 0;
+    for (int k = 0; k < 4; ++k) {
+        const double exact = parts[k] / total * static_cast<double>(width);
+        counts[k] = static_cast<std::size_t>(exact);
+        rest[k] = exact - static_cast<double>(counts[k]);
+        used += counts[k];
+    }
+    while (used < width) {
+        int best = 0;
+        for (int k = 1; k < 4; ++k) {
+            if (rest[k] > rest[best]) best = k;
+        }
+        ++counts[best];
+        rest[best] = -1.0;
+        ++used;
+    }
+    std::string bar = "|";
+    for (int k = 0; k < 4; ++k) bar.append(counts[k], symbols[k]);
+    return bar + "|";
+}
+
+std::string share_of(double seconds, double wall) {
+    return detail::format_percent(wall > 0.0 ? seconds / wall : 0.0);
+}
+
 bool is_dynamic(BalanceMode m) { return m == BalanceMode::dynamic_threshold || m == BalanceMode::dynamic_profiled; }
 bool is_threshold(BalanceMode m) {
     return m == BalanceMode::dynamic_threshold || m == BalanceMode::static_threshold;
@@ -185,6 +227,7 @@ void Runtime::Impl::print_run_header(const ExecutionStep& step) {
     }
 
     const AutoBalancePolicy& p = step.balance;
+    key_value(out, "Activity bars", kActivityLegend);
     key_value(out, "Load balancing", policy_name(p.mode));
     if (p.mode != BalanceMode::off) {
         const std::string interval = detail::format_count(static_cast<std::size_t>(std::max(1, p.interval)));
@@ -232,12 +275,19 @@ void Runtime::Impl::print_balance_interval_metrics(BalanceRecord record) {
                 << (record.applied ? " predicted" : " with the proposed division") << "\n";
         }
 
-        if (record.applied) {
+        const bool activity = record.window_activity.size() == devices && record.window_wall_seconds > 0.0;
+        if (measured || record.applied) {
             const std::size_t slow = measured ? slowest_device(record.window_seconds) : devices;
             std::vector<detail::Table::Column> columns = {{"Dev", false}, {"Type", false}, {"Name", false}};
             if (measured) columns.push_back({"Kernel time/iteration", true});
-            columns.insert(columns.end(), {{"Elements before", true}, {"Elements after", true},
-                                           {"Share before", true}, {"Share after", true}});
+            if (activity) {
+                columns.push_back({"Waiting", true});
+                columns.push_back({"Activity", false});
+            }
+            if (record.applied) {
+                columns.insert(columns.end(), {{"Elements before", true}, {"Elements after", true},
+                                               {"Share before", true}, {"Share after", true}});
+            }
             if (measured) columns.push_back({"", false});
             detail::Table table(columns);
 
@@ -247,12 +297,20 @@ void Runtime::Impl::print_balance_interval_metrics(BalanceRecord record) {
                 std::vector<std::string> row = {std::to_string(i), device_type(global_devices_, i),
                                                 device_name(global_devices_, i)};
                 if (measured) row.push_back(detail::format_seconds(record.window_seconds[i] / n));
-                row.insert(row.end(), {detail::format_count(before), detail::format_count(record.elements_after[i]),
-                                       share(record.elements_before, i), share(record.elements_after, i)});
+                if (activity) {
+                    row.push_back(share_of(record.window_activity[i].wait_seconds, record.window_wall_seconds));
+                    row.push_back(activity_bar(record.window_activity[i], kEventBarWidth));
+                }
+                if (record.applied) {
+                    row.insert(row.end(), {detail::format_count(before), detail::format_count(record.elements_after[i]),
+                                           share(record.elements_before, i), share(record.elements_after, i)});
+                }
                 if (measured) row.push_back(i == slow ? "slowest" : "");
                 table.add_row(row);
             }
             table.print(out, kEventIndent);
+        }
+        if (record.applied) {
             out << kEventIndent << "Migration: " << detail::format_bytes(record.bytes_moved) << " in "
                 << detail::format_seconds(record.migration_seconds) << " | Decision: "
                 << detail::format_seconds(record.decision_seconds) << "\n";
@@ -292,9 +350,11 @@ void Runtime::Impl::print_timing_report(std::ostream& os) {
                                      (r.iterations > 0 ? " (" + detail::format_seconds(wall / iters) + " per iteration)"
                                                        : std::string()));
     if (balance_policy_ && balance_policy_->mode != BalanceMode::off) {
-        std::string text = policy_name(balance_policy_->mode) + ": ";
-        if (probes > 0) text += "warm-up probe, ";
-        text += std::to_string(attempts) + (attempts == 1 ? " attempt, " : " attempts, ") + std::to_string(applied) +
+        const std::size_t decisions = probes + attempts;
+        std::string text = policy_name(balance_policy_->mode) + ": " + std::to_string(decisions) +
+                           (decisions == 1 ? " decision (" : " decisions (");
+        if (probes > 0) text += "warm-up probe + ";
+        text += std::to_string(attempts) + (attempts == 1 ? " attempt), " : " attempts), ") + std::to_string(applied) +
                 " applied, " + detail::format_bytes(bytes) + " moved in " + detail::format_seconds(migration);
         key_value(out, "Load balancing", text);
     } else {
@@ -338,16 +398,20 @@ void Runtime::Impl::print_timing_report(std::ostream& os) {
     // ---- Devices ------------------------------------------------------------
     double total_elements = 0.0;
     for (const DeviceReport& d : r.devices) total_elements += static_cast<double>(d.elements);
-    out << "Devices\n";
+    out << "Devices (" << kActivityLegend << ")\n";
     detail::Table devices({{"Dev", false}, {"Rank", false}, {"Type", false}, {"Name", false},
-                           {"Elements", true}, {"Share", true}, {"Compute", true}, {"Transfers", true},
-                           {"Idle", true}, {"Kernel time/iteration", true}});
+                           {"Elements", true}, {"Share", true}, {"Kernels", true}, {"Halo", true},
+                           {"Migration", true}, {"Waiting", true}, {"Kernel time/iteration", true},
+                           {"Activity", false}});
     for (const DeviceReport& d : r.devices) {
+        const DeviceActivityTimes& a = d.activity;
         devices.add_row({std::to_string(d.global_index), std::to_string(d.rank), detail::device_kind_name(d.kind),
                          detail::truncate(d.name, kNameWidth), detail::format_count(d.elements),
                          detail::format_percent(total_elements > 0 ? d.elements / total_elements : 0.0),
-                         seconds_and_share(d.compute_seconds, wall), seconds_and_share(d.transfer_seconds, wall),
-                         seconds_and_share(d.idle_seconds, wall), detail::format_seconds(d.compute_seconds / iters)});
+                         seconds_and_share(a.kernel_seconds, wall), seconds_and_share(a.halo_seconds, wall),
+                         seconds_and_share(a.migration_seconds + a.other_seconds, wall),
+                         seconds_and_share(a.wait_seconds, wall), detail::format_seconds(a.kernel_seconds / iters),
+                         activity_bar(a, kSummaryBarWidth)});
     }
     devices.print(out, "  ");
 
@@ -500,11 +564,14 @@ void Runtime::Impl::write_timing_report(const std::string& path) {
         << tl.migration_seconds << "," << tl.balance_seconds << "," << tl.gather_seconds << ","
         << tl.unmeasured_seconds << "\n";
 
-    out << "#device,index,rank,type,name,elements,compute_s,transfer_s,idle_s\n";
+    out << "#device,index,rank,type,name,elements,compute_s,transfer_s,idle_s,kernel_s,halo_s,migration_s,"
+           "other_s,wait_s\n";
     for (const DeviceReport& d : r.devices) {
+        const DeviceActivityTimes& a = d.activity;
         out << "device," << d.global_index << "," << d.rank << "," << detail::device_kind_name(d.kind) << ","
             << clean(d.name) << "," << d.elements << "," << d.compute_seconds << "," << d.transfer_seconds << ","
-            << d.idle_seconds << "\n";
+            << d.idle_seconds << "," << a.kernel_seconds << "," << a.halo_seconds << "," << a.migration_seconds
+            << "," << a.other_seconds << "," << a.wait_seconds << "\n";
     }
 
     out << "#process,rank,host,launch_s,device_wait_s,halo_s,mpi_halo_s,mpi_migration_s,mpi_balance_s,"
@@ -524,6 +591,16 @@ void Runtime::Impl::write_timing_report(const std::string& path) {
             << "," << b.iteration_seconds_before << "," << b.iteration_seconds_after << "," << b.bytes_moved << ","
             << b.migration_seconds << "," << b.decision_seconds << "," << (b.warmup_probe ? 1 : 0) << ","
             << clean(b.reason) << "\n";
+    }
+
+    out << "#balance_device,number,iteration,device,window_s,kernel_s,halo_s,migration_s,other_s,wait_s\n";
+    for (const BalanceRecord& b : r.balance) {
+        for (std::size_t i = 0; i < b.window_activity.size(); ++i) {
+            const DeviceActivityTimes& a = b.window_activity[i];
+            out << "balance_device," << b.number << "," << b.iteration << "," << i << "," << b.window_wall_seconds
+                << "," << a.kernel_seconds << "," << a.halo_seconds << "," << a.migration_seconds << ","
+                << a.other_seconds << "," << a.wait_seconds << "\n";
+        }
     }
 
     out << "#result,name,value\n";

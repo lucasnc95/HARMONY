@@ -1,0 +1,37 @@
+#!/bin/bash
+#----------------------------------------------------------------------------
+# HARMONY device-activity runs, scenario n1: compute-0-2, GPU and CPU.
+#
+# Every benchmark and configuration of the paper tests (no balancing and the
+# four policies), one run each, with the per-device activity of HARMONY
+# (kernels, halo, migration, waiting) in the log and in the CSV report.
+# Results: results/breakdown/<bench>/double/n1/<config>/
+#
+# Submit from the HARMONY directory:
+#   qsub scripts/pbs/breakdown_n1.pbs
+#   qsub -v BENCHES=lu scripts/pbs/breakdown_n1.pbs
+#
+# Variables: see scripts/pbs/paper_run.sh (RUNS and OUT_DIR are set here).
+#----------------------------------------------------------------------------
+#PBS -N HARMONY_bd_n1
+#PBS -j oe
+#PBS -l select=1:host=compute-0-2:ncpus=32:ngpus=1:mem=28gb:mpiprocs=1
+#PBS -l place=scatter
+
+set -euo pipefail
+# shellcheck disable=SC1091
+source "${HARMONY_ROOT:-${PBS_O_WORKDIR:-$(pwd)}}/scripts/pbs/job_env.sh"
+
+SCENARIO=n1
+export RUNS=${RUNS:-1}
+export OUT_DIR=${OUT_DIR:-results/breakdown}
+
+# Same migration profile as the paper tests, when it exists.
+mkdir -p "$OUT_DIR/profiles"
+if [ ! -s "$OUT_DIR/profiles/$SCENARIO.txt" ] && [ -s "results/paper/profiles/$SCENARIO.txt" ]; then
+    cp "results/paper/profiles/$SCENARIO.txt" "$OUT_DIR/profiles/$SCENARIO.txt"
+fi
+
+# shellcheck disable=SC1091
+source "$HARMONY_ROOT/scripts/pbs/paper_run.sh"
+paper_main

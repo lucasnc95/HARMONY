@@ -36,7 +36,9 @@
 #   timings.txt         wall time of each run, one per line
 #   run_<N>.log         HARMONY log of run N
 #   report_run<N>.csv   timing report of run N (CSV)
-#   monitor_run<N>_<host>_gpu.csv, monitor_run<N>_<host>_procs.txt
+#   monitor_run<N>_<host>_cpu.csv    CPU use of the node and of the program, every 2 s
+#   monitor_run<N>_<host>_gpu.csv    GPU state, every 2 s
+#   monitor_run<N>_<host>_procs.txt  busiest processes of the node, every 15 s
 # Statistics: scripts/pbs/paper_stats.sh $OUT_DIR
 
 : "${SCENARIO:?SCENARIO must be set (gpu1, n1, n2 or n3)}"
@@ -81,7 +83,7 @@ paper_config_args() {
 
 # paper_prepare: GPU check of every rank and migration profile of the scenario.
 paper_prepare() {
-    echo "GPU check:"
+    echo "Rank check (CPUs, memory and GPUs of each rank):"
     if ! run_mpi "$WRAPPER" --check-gpus -- true < /dev/null; then
         echo "error: GPU check failed; no test was run" >&2
         exit 3

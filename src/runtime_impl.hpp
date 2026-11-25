@@ -56,6 +56,21 @@ enum class Phase : int {
 
 namespace detail {
 
+// What a transfer on a device's transfer queue is for.
+enum class TransferKind : int { halo = 1, migration = 2, other = 3 };
+
+// Busy time of one device from OpenCL profiling events, as nested unions of
+// command intervals:
+//   [0] kernels  [1] kernels + halo  [2] kernels + halo + migration  [3] all commands
+// The exclusive time of each activity is the difference of two consecutive
+// unions, so overlapping commands are counted once, with priority to kernels.
+struct DeviceActivity {
+    static constexpr int kUnions = 4;
+    std::array<double, kUnions> total{};   // since start_timing()
+    std::array<double, kUnions> window{};  // since the last balancing decision
+    std::array<double, kUnions> until{};   // end of the last counted interval of each union
+};
+
 // A field argument with its access and halo resolved for one step.
 struct ResolvedFieldArg {
     FieldHandle field;
@@ -64,6 +79,10 @@ struct ResolvedFieldArg {
 };
 
 } // namespace detail
+
+// Exclusive activity times from the nested unions of detail::DeviceActivity
+// (4 values) over an interval of `wall` seconds (timing.cpp).
+DeviceActivityTimes activity_times(const double* unions, double wall);
 
 class Runtime::Impl {
 public:
@@ -197,7 +216,7 @@ private:
     // Kernel statistics: durations (sum) and busy time (union of the kernel
     // intervals of a device) go to the totals and to the balance window.
     void append_balance_window_kernel_events(std::size_t local_device, cl_event ev);
-    void track_transfer_event(std::size_t local_device, cl_event ev);
+    void track_transfer_event(std::size_t local_device, cl_event ev, detail::TransferKind kind);
     void update_balance_window_events(bool wait);
     void reset_balance_window_events();
     std::vector<double> compute_balance_window_elapsed_local();
@@ -239,6 +258,7 @@ private:
     bool maybe_rebalance_profiled(const std::vector<FieldHandle>& requested_fields,
                                   const AutoBalancePolicy& policy, BalanceRecord& record);
     std::vector<double> collect_global_balance_times_from_window(const char* context);
+    void collect_global_window_activity(BalanceRecord& record);
     bool propose_division(std::vector<DevicePartition>& new_parts, BalanceRecord& record, const char* context);
     std::size_t max_bytes_received_by_a_rank(const std::vector<FieldHandle>& fields,
                                              const std::vector<DevicePartition>& old_parts,
@@ -281,12 +301,8 @@ private:
     // Device statistics, per local device. "Busy" times are unions of the
     // profiled intervals (overlapping commands count once).
     std::vector<std::deque<cl_event>> pending_kernel_events_;
-    std::vector<std::deque<cl_event>> pending_transfer_events_;
-    std::vector<double> kernel_busy_total_;
-    std::vector<double> kernel_busy_window_;   // since the last balancing attempt
-    std::vector<double> active_busy_total_;    // kernels or transfers
-    std::vector<double> kernel_busy_until_;    // end of the last counted interval
-    std::vector<double> active_busy_until_;
+    std::vector<std::deque<std::pair<cl_event, detail::TransferKind>>> pending_transfer_events_;
+    std::vector<detail::DeviceActivity> activity_;
 
     // Load balancing.
     std::vector<float> current_loads_;  // cumulative
@@ -294,6 +310,7 @@ private:
     bool static_balance_attempted_{false};  // static modes: one attempt per run
     std::optional<AutoBalancePolicy> balance_policy_;  // last policy seen (for the report)
     std::size_t balance_window_start_iteration_{0};    // iteration the balance window started
+    double balance_window_start_time_{0.0};            // MPI_Wtime() when the balance window started
     std::vector<detail::ProfileSegment> profiling_data_;
     bool profiling_loaded_{false};
     std::string profiling_file_loaded_;
@@ -309,8 +326,7 @@ private:
     // leak into the report.
     struct TimingSnapshot {
         std::array<double, static_cast<int>(Phase::count)> phase_seconds{};
-        std::vector<double> kernel_busy;
-        std::vector<double> active_busy;
+        std::vector<detail::DeviceActivity> activity;
         std::size_t iterations{0};
         std::size_t balance_records{0};
     };
