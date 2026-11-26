@@ -86,6 +86,8 @@ void Runtime::Impl::start_timing() {
     for (detail::DeviceActivity& act : activity_) act.clear_totals();
     mpi_traffic_ = MpiTraffic{};
     progress_.clear();
+    last_statistics_report_.reset();
+    for (detail::DeviceActivity& act : activity_) act.queue_max_interval_seconds = 0.0;
     last_statistics_iteration_ = static_cast<std::size_t>(-1);
     // A balance window without iterations yet starts with the measurement, so
     // set-up work (field creation, kernel builds) is not counted as waiting.
@@ -125,7 +127,9 @@ double Runtime::Impl::stop_timing() {
 // Report
 // ---------------------------------------------------------------------------
 
-TimingReport Runtime::Impl::timing_report() {
+TimingReport Runtime::Impl::timing_report() { return collect_report(false); }
+
+TimingReport Runtime::Impl::collect_report(bool interval_queue_max) {
     update_balance_window_events(true);
 
     // After stop_timing() the frozen counters are reported.
@@ -225,7 +229,7 @@ TimingReport Runtime::Impl::timing_report() {
         for (double u : act.total) local_dev.push_back(u);
         local_dev.push_back(static_cast<double>(act.commands));
         local_dev.push_back(act.queue_seconds);
-        local_dev.push_back(act.queue_max_seconds);
+        local_dev.push_back(interval_queue_max ? act.queue_max_interval_seconds : act.queue_max_seconds);
         for (int c = 0; c < kCopies; ++c) {
             local_dev.push_back(static_cast<double>(act.copy_count[c]));
             local_dev.push_back(static_cast<double>(act.copy_bytes[c]));
@@ -317,6 +321,9 @@ TimingReport Runtime::Impl::timing_report() {
     report.balance.assign(balance_log_.begin(), balance_log_.begin() + static_cast<std::ptrdiff_t>(records));
     report.results = results_;
     report.progress = progress_;
+    if (interval_queue_max && !timing_snapshot_) {
+        for (detail::DeviceActivity& act : activity_) act.queue_max_interval_seconds = 0.0;
+    }
     return report;
 }
 

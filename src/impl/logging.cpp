@@ -2,9 +2,9 @@
 //
 //   run header    before the first step: application, execution settings, devices
 //   balancing     one entry per load-balancing decision (Runtime::set_verbose)
-//   statistics    cumulative statistics of every process and device, every
-//                 Runtime::set_statistics_interval() iterations and after
-//                 every balancing decision
+//   statistics    statistics of every process and device over the last
+//                 interval, every Runtime::set_statistics_interval()
+//                 iterations and after every balancing decision
 //   summary       Runtime::print_timing_report()
 //
 // and Runtime::write_timing_report() writes the same data as CSV. Warnings
@@ -124,6 +124,105 @@ std::string share(const std::vector<std::size_t>& elements, std::size_t i) {
     double total = 0.0;
     for (std::size_t e : elements) total += static_cast<double>(e);
     return detail::format_percent(total > 0.0 && i < elements.size() ? elements[i] / total : 0.0);
+}
+
+// ---- Interval statistics: difference of two cumulative reports ------------
+
+std::size_t minus(std::size_t a, std::size_t b) { return a > b ? a - b : 0; }
+double minus(double a, double b) { return std::max(0.0, a - b); }
+
+DeviceReport device_interval(const DeviceReport& now, const DeviceReport* prev) {
+    if (prev == nullptr) return now;
+    DeviceReport d = now;
+    DeviceActivityTimes& a = d.activity;
+    const DeviceActivityTimes& b = prev->activity;
+    a.kernel_seconds = minus(a.kernel_seconds, b.kernel_seconds);
+    a.halo_seconds = minus(a.halo_seconds, b.halo_seconds);
+    a.migration_seconds = minus(a.migration_seconds, b.migration_seconds);
+    a.gather_seconds = minus(a.gather_seconds, b.gather_seconds);
+    a.other_seconds = minus(a.other_seconds, b.other_seconds);
+    a.wait_seconds = minus(a.wait_seconds, b.wait_seconds);
+    d.compute_seconds = a.kernel_seconds;
+    d.transfer_seconds = a.transfer_seconds();
+    d.idle_seconds = a.wait_seconds;
+    d.commands = minus(now.commands, prev->commands);
+    d.queue_seconds = minus(now.queue_seconds, prev->queue_seconds);
+    d.kernels.clear();
+    for (const KernelStats& k : now.kernels) {
+        KernelStats i = k;
+        for (const KernelStats& p : prev->kernels) {
+            if (p.name != k.name) continue;
+            i.launches = minus(k.launches, p.launches);
+            i.seconds = minus(k.seconds, p.seconds);
+        }
+        if (i.launches > 0) d.kernels.push_back(i);
+    }
+    d.copies.clear();
+    for (const CopyStats& c : now.copies) {
+        CopyStats i = c;
+        for (const CopyStats& p : prev->copies) {
+            if (p.kind != c.kind) continue;
+            i.count = minus(c.count, p.count);
+            i.bytes = minus(c.bytes, p.bytes);
+            i.seconds = minus(c.seconds, p.seconds);
+        }
+        if (i.count > 0) d.copies.push_back(i);
+    }
+    return d;
+}
+
+RankReport rank_interval(const RankReport& now, const RankReport* prev) {
+    if (prev == nullptr) return now;
+    RankReport r = now;
+    r.launch_seconds = minus(now.launch_seconds, prev->launch_seconds);
+    r.device_wait_seconds = minus(now.device_wait_seconds, prev->device_wait_seconds);
+    r.halo_seconds = minus(now.halo_seconds, prev->halo_seconds);
+    r.mpi_halo_seconds = minus(now.mpi_halo_seconds, prev->mpi_halo_seconds);
+    r.mpi_migration_seconds = minus(now.mpi_migration_seconds, prev->mpi_migration_seconds);
+    r.mpi_balance_seconds = minus(now.mpi_balance_seconds, prev->mpi_balance_seconds);
+    r.mpi_sync_seconds = minus(now.mpi_sync_seconds, prev->mpi_sync_seconds);
+    r.migration_seconds = minus(now.migration_seconds, prev->migration_seconds);
+    r.balance_seconds = minus(now.balance_seconds, prev->balance_seconds);
+    r.gather_seconds = minus(now.gather_seconds, prev->gather_seconds);
+    r.statistics_seconds = minus(now.statistics_seconds, prev->statistics_seconds);
+    r.unmeasured_seconds = minus(now.unmeasured_seconds, prev->unmeasured_seconds);
+    MpiTraffic& t = r.traffic;
+    const MpiTraffic& p = prev->traffic;
+    t.halo_messages_sent = minus(t.halo_messages_sent, p.halo_messages_sent);
+    t.halo_bytes_sent = minus(t.halo_bytes_sent, p.halo_bytes_sent);
+    t.halo_bytes_received = minus(t.halo_bytes_received, p.halo_bytes_received);
+    t.migration_bytes_sent = minus(t.migration_bytes_sent, p.migration_bytes_sent);
+    t.migration_bytes_received = minus(t.migration_bytes_received, p.migration_bytes_received);
+    t.gather_bytes_sent = minus(t.gather_bytes_sent, p.gather_bytes_sent);
+    t.gather_bytes_received = minus(t.gather_bytes_received, p.gather_bytes_received);
+    return r;
+}
+
+// Statistics of the interval between two cumulative reports (prev may be
+// null: the interval starts at start_timing()).
+TimingReport interval_report(const TimingReport& now, const TimingReport* prev) {
+    TimingReport r;
+    r.wall_seconds = prev ? minus(now.wall_seconds, prev->wall_seconds) : now.wall_seconds;
+    r.iterations = prev ? minus(now.iterations, prev->iterations) : now.iterations;
+    for (const DeviceReport& d : now.devices) {
+        const DeviceReport* p = nullptr;
+        if (prev) {
+            for (const DeviceReport& q : prev->devices) {
+                if (q.global_index == d.global_index) p = &q;
+            }
+        }
+        r.devices.push_back(device_interval(d, p));
+    }
+    for (const RankReport& k : now.ranks) {
+        const RankReport* p = nullptr;
+        if (prev) {
+            for (const RankReport& q : prev->ranks) {
+                if (q.rank == k.rank) p = &q;
+            }
+        }
+        r.ranks.push_back(rank_interval(k, p));
+    }
+    return r;
 }
 
 } // namespace
@@ -295,8 +394,8 @@ void Runtime::Impl::print_balance_interval_metrics(BalanceRecord record) {
 // Statistics (periodic and in the summary)
 // ---------------------------------------------------------------------------
 
-// Every table of the cumulative statistics of `r`. Times are cumulative since
-// start_timing(); percentages are of the elapsed time.
+// Every table of the statistics of `r`: one interval of the run, or the whole
+// run in the summary. Percentages are of r.wall_seconds.
 void Runtime::Impl::print_statistics_tables(std::ostream& out, const TimingReport& r, const std::string& indent) const {
     const std::string table_indent = indent + "  ";
     const double wall = r.wall_seconds;
@@ -432,25 +531,36 @@ void Runtime::Impl::print_statistics_tables(std::ostream& out, const TimingRepor
 
 void Runtime::Impl::print_statistics(const char* trigger) {
     PhaseTimer timer(*this, Phase::statistics);
-    const TimingReport r = timing_report();
-    last_statistics_iteration_ = r.iterations;
-    progress_.push_back({r.iterations, r.wall_seconds, r.devices, r.ranks});
+    TimingReport now = collect_report(true);
+    const TimingReport interval = interval_report(now, last_statistics_report_ ? &*last_statistics_report_ : nullptr);
+
+    ProgressRecord rec;
+    rec.first_iteration = last_statistics_report_ ? last_statistics_report_->iterations : 0;
+    rec.last_iteration = now.iterations;
+    rec.start_seconds = last_statistics_report_ ? last_statistics_report_->wall_seconds : 0.0;
+    rec.wall_seconds = interval.wall_seconds;
+    rec.trigger = trigger;
+    rec.devices = interval.devices;
+    rec.ranks = interval.ranks;
+    progress_.push_back(rec);
+    last_statistics_iteration_ = now.iterations;
+    now.progress.clear();
+    now.balance.clear();
+    last_statistics_report_ = std::move(now);
     if (rank_ != 0) return;
 
     std::ostringstream out;
     const int total = balance_policy_ ? balance_policy_->total_iterations : 0;
-    out << "[HARMONY] Statistics | iteration " << detail::format_count(r.iterations);
-    if (total > 0) {
-        out << " of " << detail::format_count(static_cast<std::size_t>(total)) << " ("
-            << detail::format_percent(static_cast<double>(r.iterations) / total) << ")";
-    }
-    out << " | " << trigger << " | elapsed " << detail::format_seconds(r.wall_seconds);
-    if (r.iterations > 0) {
-        out << " (" << detail::format_seconds(r.wall_seconds / static_cast<double>(r.iterations))
+    out << "[HARMONY] Statistics | iterations " << detail::format_count(rec.first_iteration + 1) << " to "
+        << detail::format_count(rec.last_iteration);
+    if (total > 0) out << " of " << detail::format_count(static_cast<std::size_t>(total));
+    out << " | " << trigger << " | " << detail::format_seconds(rec.wall_seconds);
+    if (interval.iterations > 0) {
+        out << " (" << detail::format_seconds(rec.wall_seconds / static_cast<double>(interval.iterations))
             << " per iteration)";
     }
-    out << "\n";
-    print_statistics_tables(out, r, kEventIndent);
+    out << " | elapsed " << detail::format_seconds(rec.start_seconds + rec.wall_seconds) << "\n";
+    print_statistics_tables(out, interval, kEventIndent);
     std::cout << out.str() << std::flush;
 }
 
@@ -703,18 +813,40 @@ void Runtime::Impl::write_timing_report(const std::string& path) {
             << clean(b.reason) << "\n";
     }
 
-    // Cumulative statistics printed during the run (set_statistics_interval).
-    out << "#progress_device,iteration,elapsed_s," << device_cols << "\n";
-    for (const ProgressRecord& pr : r.progress) {
+    // Statistics of every interval printed during the run (set_statistics_interval):
+    // iterations (first_iteration, last_iteration], times of that interval only.
+    const char* interval_cols = "first_iteration,last_iteration,trigger,start_s,interval_s,";
+    auto interval_prefix = [&](const ProgressRecord& pr) {
         std::ostringstream prefix;
-        prefix << std::setprecision(9) << pr.iteration << "," << pr.wall_seconds << ",";
-        for (const DeviceReport& d : pr.devices) device_row("progress_device", prefix.str(), d);
+        prefix << std::setprecision(9) << pr.first_iteration << "," << pr.last_iteration << "," << clean(pr.trigger)
+               << "," << pr.start_seconds << "," << pr.wall_seconds << ",";
+        return prefix.str();
+    };
+    out << "#progress_device," << interval_cols << device_cols << "\n";
+    for (const ProgressRecord& pr : r.progress) {
+        for (const DeviceReport& d : pr.devices) device_row("progress_device", interval_prefix(pr), d);
     }
-    out << "#progress_process,iteration,elapsed_s," << process_cols << "\n";
+    out << "#progress_process," << interval_cols << process_cols << "\n";
     for (const ProgressRecord& pr : r.progress) {
-        std::ostringstream prefix;
-        prefix << std::setprecision(9) << pr.iteration << "," << pr.wall_seconds << ",";
-        for (const RankReport& p : pr.ranks) process_row("progress_process", prefix.str(), p);
+        for (const RankReport& p : pr.ranks) process_row("progress_process", interval_prefix(pr), p);
+    }
+    out << "#progress_kernel," << interval_cols << "device,name,launches,seconds\n";
+    for (const ProgressRecord& pr : r.progress) {
+        for (const DeviceReport& d : pr.devices) {
+            for (const KernelStats& k : d.kernels) {
+                out << "progress_kernel," << interval_prefix(pr) << d.global_index << "," << clean(k.name) << ","
+                    << k.launches << "," << k.seconds << "\n";
+            }
+        }
+    }
+    out << "#progress_copy," << interval_cols << "device,kind,count,bytes,seconds\n";
+    for (const ProgressRecord& pr : r.progress) {
+        for (const DeviceReport& d : pr.devices) {
+            for (const CopyStats& c : d.copies) {
+                out << "progress_copy," << interval_prefix(pr) << d.global_index << ","
+                    << clean(copy_kind_name(c.kind)) << "," << c.count << "," << c.bytes << "," << c.seconds << "\n";
+            }
+        }
     }
 
     out << "#result,name,value\n";

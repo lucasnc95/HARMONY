@@ -117,6 +117,7 @@ void Runtime::Impl::update_balance_window_events(bool wait) {
                     ++act.commands;
                     act.queue_seconds += in_queue;
                     act.queue_max_seconds = std::max(act.queue_max_seconds, in_queue);
+                    act.queue_max_interval_seconds = std::max(act.queue_max_interval_seconds, in_queue);
                     if (cmd.kernel >= 0) {
                         const std::size_t k = static_cast<std::size_t>(cmd.kernel);
                         if (act.kernel_launches.size() <= k) {

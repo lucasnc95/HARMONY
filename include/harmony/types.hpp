@@ -428,10 +428,15 @@ struct ApplicationResult {
     std::string value;
 };
 
-// Cumulative statistics at one point of the run (Runtime::set_statistics_interval).
+// Statistics of one interval of the run (Runtime::set_statistics_interval):
+// iterations (first_iteration, last_iteration], counted from start_timing().
+// Every time covers only that interval; it adds up to wall_seconds.
 struct ProgressRecord {
-    std::size_t iteration{0};      // iterations since start_timing()
-    double wall_seconds{0.0};      // elapsed since start_timing()
+    std::size_t first_iteration{0};  // last iteration of the previous interval (0 at the start)
+    std::size_t last_iteration{0};
+    double start_seconds{0.0};       // start of the interval, since start_timing()
+    double wall_seconds{0.0};        // duration of the interval
+    std::string trigger;             // "interval", "balancing" or "warm-up probe"
     std::vector<DeviceReport> devices;
     std::vector<RankReport> ranks;
 };
@@ -444,7 +449,7 @@ struct TimingReport {
     std::vector<BalanceRecord> balance;
     TimelineReport timeline;
     std::vector<ApplicationResult> results;
-    std::vector<ProgressRecord> progress;  // periodic statistics printed during the run
+    std::vector<ProgressRecord> progress;  // statistics of every interval printed during the run
 };
 
 } // namespace harmony

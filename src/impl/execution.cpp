@@ -79,15 +79,13 @@ void Runtime::Impl::execute(const ExecutionStep& step) {
         maybe_balance_after_step(step);
     }
 
-    // Periodic statistics: every statistics_interval_ iterations and after
-    // every balancing decision (the same iterations on every rank).
+    // Statistics of the interval since the previous print: every
+    // statistics_interval_ iterations and after every balancing decision (the
+    // same iterations on every rank), whatever the balancing policy.
     if (statistics_interval_ > 0) {
         const std::size_t it = iteration_counter_ - timing_start_iteration_;
         const bool decision = balance_log_.size() != decisions_before;
-        // The last iteration is left to the summary, which prints the same tables.
-        const bool last = step.balance.total_iterations > 0 &&
-                          it >= static_cast<std::size_t>(step.balance.total_iterations);
-        const bool scheduled = it % static_cast<std::size_t>(statistics_interval_) == 0 && !last;
+        const bool scheduled = it % static_cast<std::size_t>(statistics_interval_) == 0;
         if ((scheduled || decision) && it != last_statistics_iteration_) {
             print_statistics(decision ? (balance_log_.back().warmup_probe ? "warm-up probe" : "balancing")
                                       : "interval");

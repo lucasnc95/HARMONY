@@ -87,6 +87,7 @@ struct DeviceActivity {
     std::size_t commands{0};
     double queue_seconds{0.0};
     double queue_max_seconds{0.0};
+    double queue_max_interval_seconds{0.0};  // since the last periodic statistics
 
     void clear_totals() {
         total.fill(0.0);
@@ -98,6 +99,7 @@ struct DeviceActivity {
         commands = 0;
         queue_seconds = 0.0;
         queue_max_seconds = 0.0;
+        queue_max_interval_seconds = 0.0;
     }
 };
 
@@ -172,6 +174,9 @@ public:
     void start_timing();
     double stop_timing();
     TimingReport timing_report();
+    // With interval_queue_max, DeviceReport::queue_max_seconds is the maximum
+    // since the last periodic statistics (and that maximum is reset).
+    TimingReport collect_report(bool interval_queue_max);
     void print_timing_report(std::ostream& os);
     void write_timing_report(const std::string& path);
     void set_verbose(bool verbose) { verbose_ = verbose; }
@@ -385,7 +390,8 @@ private:
     bool run_header_printed_{false};
     int statistics_interval_{0};                 // iterations between statistics (0 = off)
     std::size_t last_statistics_iteration_{static_cast<std::size_t>(-1)};
-    std::vector<ProgressRecord> progress_;       // statistics printed so far
+    std::vector<ProgressRecord> progress_;       // statistics of every interval printed so far
+    std::optional<TimingReport> last_statistics_report_;  // cumulative counters at the last print
     MpiTraffic mpi_traffic_;                     // this rank, since start_timing()
     RunInfo run_info_;
     std::vector<ApplicationResult> results_;

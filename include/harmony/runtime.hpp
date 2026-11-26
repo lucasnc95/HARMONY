@@ -174,11 +174,12 @@ public:
 
     // Periodic statistics (0 = off, the default). Every `iterations`
     // iterations after start_timing(), and after every load-balancing
-    // decision (warm-up probe included), rank 0 prints the cumulative
-    // statistics of every process and device since start_timing(). Every
-    // rank must use the same value: printing is collective, waits for the
-    // queued commands of every device, and its time is reported separately
-    // ("Statistics"). The values printed are kept in TimingReport::progress.
+    // decision (warm-up probe included), rank 0 prints the statistics of
+    // every process and device over the iterations since the previous print,
+    // whatever the balancing policy. Every rank must use the same value:
+    // printing is collective, waits for the queued commands of every device,
+    // and its time is reported separately ("Statistics"). Every interval is
+    // kept in TimingReport::progress.
     void set_statistics_interval(int iterations);
 
 private:
