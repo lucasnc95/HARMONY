@@ -50,13 +50,11 @@ void Runtime::Impl::initialize_mpi_from_runtime() {
 
 void Runtime::Impl::release_opencl_objects() {
     release_tracked_field_events();
-    for (auto& pending : pending_transfer_events_) {
-        for (auto& item : pending) clReleaseEvent(item.first);
-        pending.clear();
-    }
-    for (std::deque<cl_event>& pending : pending_kernel_events_) {
-        for (cl_event ev : pending) clReleaseEvent(ev);
-        pending.clear();
+    for (auto* queues : {&pending_transfer_events_, &pending_kernel_events_}) {
+        for (auto& pending : *queues) {
+            for (detail::PendingCommand& cmd : pending) clReleaseEvent(cmd.event);
+            pending.clear();
+        }
     }
 
     for (auto& kv : kernels_) {

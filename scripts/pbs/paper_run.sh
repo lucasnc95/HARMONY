@@ -30,6 +30,8 @@
 #   HALO_SYNC    overlap | local | global (overlap)
 #   OUT_DIR      results directory       (results/paper)
 #   MONITOR      1 = record GPU state and node load during each run (1)
+#   STATS        periodic HARMONY statistics: iterations between prints, or a
+#                percentage of the iterations (e.g. 10%); empty = only the summary
 #
 # Results: $OUT_DIR/<bench>/<precision>/<scenario>/<config>/
 #   info.txt            command, nodes and schedule
@@ -63,6 +65,7 @@ CPU_HOST_CORES=${CPU_HOST_CORES:-1}
 HALO_SYNC=${HALO_SYNC:-overlap}
 OUT_DIR=${OUT_DIR:-results/paper}
 MONITOR=${MONITOR:-1}
+STATS=${STATS:-}
 WRAPPER="$HARMONY_ROOT/scripts/pbs/rank_wrapper.sh"
 PROFILE="$OUT_DIR/profiles/${SCENARIO}.txt"
 
@@ -108,6 +111,15 @@ paper_run() {
     length_option=$(paper_length_option "$bench" "$length")
     iterations=$(paper_iterations "$bench" "$length")
     interval=${INTERVAL:-$(( iterations / 10 > 0 ? iterations / 10 : 1 ))}
+    local stats_args=""
+    if [ -n "$STATS" ]; then
+        local every=$STATS
+        if [ "${STATS%\%}" != "$STATS" ]; then
+            every=$(( iterations * ${STATS%\%} / 100 ))
+            [ "$every" -lt 1 ] && every=1
+        fi
+        stats_args="--stats-interval $every"
+    fi
 
     echo ""
     echo "$bench ($precision), scenario $SCENARIO: $iterations iterations, warm-up $WARMUP, interval $interval"
@@ -121,8 +133,8 @@ paper_run() {
         {
             echo "benchmark=$bench precision=$precision scenario=$SCENARIO config=$config"
             echo "nodes=$(sort -u "$PBS_NODEFILE" | tr '\n' ' ')"
-            echo "iterations=$iterations warmup=$WARMUP interval=$interval threshold=$THRESHOLD runs=$RUNS"
-            echo "command=$app $problem $length_option --precision $precision $args --halo-sync $HALO_SYNC"
+            echo "iterations=$iterations warmup=$WARMUP interval=$interval threshold=$THRESHOLD runs=$RUNS stats=${STATS:-off}"
+            echo "command=$app $problem $length_option --precision $precision $args $stats_args --halo-sync $HALO_SYNC"
             echo "started=$(date '+%F %T')"
         } > "$dir/info.txt"
 
@@ -133,7 +145,7 @@ paper_run() {
             # < /dev/null: the launcher would otherwise read this script's input.
             # shellcheck disable=SC2086
             if run_mpi "$WRAPPER" ${monitor_args[@]+"${monitor_args[@]}"} -- \
-                "$app" $problem $length_option --precision "$precision" $args --halo-sync "$HALO_SYNC" \
+                "$app" $problem $length_option --precision "$precision" $args $stats_args --halo-sync "$HALO_SYNC" \
                 --profiling-file "$PROFILE" --timing-file "$dir/timings.txt" \
                 --report-csv "$dir/report_run${run}.csv" \
                 < /dev/null > "$dir/run_${run}.log" 2>&1; then

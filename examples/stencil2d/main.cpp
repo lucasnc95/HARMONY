@@ -65,7 +65,7 @@ Options parse_options(int argc, char** argv) {
                         "--chains", "--precision", "--kernel-file", "--halo-sync", "--timing-file",
                         "--balance-mode", "--balance-strategy", "--rebalance-interval", "--balance-warmup",
                         "--rebalance-threshold", "--profiling-file", "--cpu-host-cores", "--report-csv", "--gather",
-                        "--verbose"});
+                        "--verbose", "--stats-interval"});
     Options o;
 
     const std::string impl = args.get("--impl", "harmony");
@@ -104,6 +104,7 @@ Options parse_options(int argc, char** argv) {
     o.rebalance_threshold = args.get_float("--rebalance-threshold", o.rebalance_threshold);
     o.profiling_file = args.get("--profiling-file", o.profiling_file);
     o.cpu_host_cores = args.get_int("--cpu-host-cores", o.cpu_host_cores);
+    o.stats_interval = args.get_int("--stats-interval", o.stats_interval);
     o.report_csv = args.get("--report-csv", o.report_csv);
     o.gather = args.get("--gather", "1") == "1";
     if (o.impl == Impl::both && !o.gather) throw std::invalid_argument("--impl both needs --gather 1 (to compare)");

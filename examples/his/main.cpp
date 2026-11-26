@@ -53,6 +53,7 @@ struct Options {
     bool verbose = true;  // log every balancing attempt (--verbose 0 to silence)
     harmony::DeviceKind device = harmony::DeviceKind::all;
     int cpu_host_cores = 0;  // cores of each CPU device left to the MPI process
+    int stats_interval = 0;  // iterations between statistics (0 = only the summary)
     bool use_double = false;  // --precision float|double
 };
 
@@ -108,6 +109,7 @@ Options parse_options(int argc, char** argv) {
             else throw std::invalid_argument("--device must be all, gpu or cpu");
         }
         else if (key == "--cpu-host-cores") o.cpu_host_cores = std::stoi(v);
+        else if (key == "--stats-interval") o.stats_interval = std::stoi(v);
         else if (key == "--precision") {
             if (v == "float") o.use_double = false;
             else if (v == "double") o.use_double = true;
@@ -267,6 +269,7 @@ int main(int argc, char** argv) {
 
         runtime.discover_devices({opt.device, 0, 4, opt.cpu_host_cores});
         runtime.set_verbose(opt.verbose);
+        runtime.set_statistics_interval(opt.stats_interval);
 
         return opt.use_double ? run<double>(opt, runtime) : run<float>(opt, runtime);
     } catch (const std::exception& e) {

@@ -44,6 +44,7 @@ struct Options {
     float rebalance_threshold = 0.01f;
     std::string profiling_file = "profiling_results.txt";
     int cpu_host_cores = 0;             // cores of each CPU device left to the MPI process
+    int stats_interval = 0;             // iterations between statistics (0 = only the summary)
 
     bool is_stencil() const { return kernel != Kernel::map; }
     bool is_double() const { return precision == Precision::dual; }

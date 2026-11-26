@@ -128,6 +128,18 @@ inline bool event_interval(cl_event ev, double& start, double& end) {
     return true;
 }
 
+// Enqueue, start and end times of a completed command, in seconds of the
+// device clock. Returns false if the profiling information is unavailable.
+inline bool event_times(cl_event ev, double& queued, double& start, double& end) {
+    cl_ulong tq = 0;
+    if (clGetEventProfilingInfo(ev, CL_PROFILING_COMMAND_QUEUED, sizeof(cl_ulong), &tq, nullptr) != CL_SUCCESS) {
+        return false;
+    }
+    if (!event_interval(ev, start, end)) return false;
+    queued = static_cast<double>(tq) * 1.0e-9;
+    return true;
+}
+
 // Reads a whole text file (kernel sources). Throws harmony::Error on failure.
 std::string slurp_file(const std::string& path);
 

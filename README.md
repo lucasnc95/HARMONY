@@ -318,7 +318,9 @@ writes to standard output:
 1. the **run header**, before the first `execute()`;
 2. one **balancing entry** per load-balancing decision (`set_verbose(false)`
    omits them);
-3. the **summary**, printed by `print_timing_report()`.
+3. the **statistics**, when `set_statistics_interval(n)` is set: every `n`
+   iterations and after every balancing decision (warm-up probe included);
+4. the **summary**, printed by `print_timing_report()`.
 
 Warnings go to standard error with the prefix `[HARMONY] warning:`.
 
@@ -335,7 +337,7 @@ Warnings go to standard error with the prefix `[HARMONY] warning:`.
 ```
 [HARMONY] Iteration <i> | <Warm-up probe | Balancing <n>> (<policy>) | <applied | kept> | <reason>
           Time per iteration: <t> measured over <w> iterations, <t'> <predicted | with the proposed division>
-          <device table>
+          <device table>                                              (if applied)
           Migration: <bytes> in <time> | Decision: <time>          (if applied)
 ```
 
@@ -347,37 +349,39 @@ Warnings go to standard error with the prefix `[HARMONY] warning:`.
   between the current and the proposed cumulative loads); profiled policies,
   `gain <g> > cost <c> (<n> iterations left)` (time saved until the end of the
   run against the predicted migration cost).
-- **Device table**: kernel time per iteration in the window, fraction of the
-  window spent waiting, the activity bar of the window and, when the division
-  changes, the elements and share before and after; `slowest` marks the
-  device that sets the time of the step.
+- **Device table**: kernel time per iteration in the window, elements and
+  share before and after; `slowest` marks the device that sets the time of
+  the step.
 - **Decision**: CPU time spent computing the decision; waits for queued
   kernels and for other processes are reported in their own phases.
 
-### Device activity
+### Statistics
 
-The time of every device is split into exclusive activities, measured with
-OpenCL profiling events on the device itself:
+```
+[HARMONY] Statistics | iteration <i> of <n> (<p> %) | <interval | balancing | warm-up probe> | elapsed <t> (<t/i> per iteration)
+          <tables>
+```
 
-| Activity | Bar | Meaning |
+`Runtime::set_statistics_interval(n)` (`--stats-interval n` in the examples)
+prints the statistics every `n` iterations and after every balancing
+decision. Every value is cumulative since `start_timing()`; percentages are
+of the elapsed time. Printing is collective: it waits for the queued
+commands of every device, and its cost appears as `Statistics` in the
+process table. The same tables close the summary.
+
+| Table | One row per | Content |
 |---|---|---|
-| Kernels | `I` | OpenCL kernels running |
-| Halo | `o` | halo copies (device reads and writes, device-to-device copies) |
-| Migration | `m` | data migration after a rebalance, and any other copy |
-| Waiting | `x` | no command running: the device waits for other devices, MPI or the host |
+| Processes | MPI process | exclusive phases of its CPU: launching kernels, waiting for devices, preparing halos, MPI waits (halo, migration, balancing, barriers), migration, balancing decisions, gather, statistics and time outside HARMONY (they add up to the elapsed time), and peak resident memory |
+| Devices | device | elements and share of the domain; exclusive activities of the device: kernels, halo copies, migration copies, gather copies, other copies and idle time (they add up to the elapsed time); kernel time per iteration |
+| Kernels | kernel and device | launches, total and mean duration, share of the elapsed time |
+| Copies | kind of copy and device | count, volume, total and mean duration, bandwidth; kinds: halo read, halo write, halo device-to-device copy, migration read and write, gather read |
+| Command queues | device | commands completed and their time in the queue (enqueue to start, including the wait for the commands they depend on): mean, maximum and total |
+| MPI traffic | MPI process | halo messages and bytes sent and received, migration and gather bytes |
 
-Commands that overlap are counted once, with priority to kernels, then halo,
-then migration, so the four activities add up to the interval. The activity
-bar draws them in that order with a fixed number of characters proportional
-to each time, for example:
-
-```
-|IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIoooxxxxxxxxxxxxxxxxxxxx|
-```
-
-A device with a long `x` segment waits for the slowest one; the slowest
-device of a balanced run has almost no `x`. The balancing entries show the
-activity of each decision window; the summary shows the whole run.
+Device times come from OpenCL profiling events. Commands that overlap are
+counted once in the exclusive activities, with priority to kernels, then
+halo, migration, gather and other copies. A device with a large idle time
+waits for the slowest device, for MPI or for its host process.
 
 ### Summary
 
@@ -385,9 +389,7 @@ activity of each decision window; the summary shows the whole run.
 |---|---|
 | Run | wall time, iterations, load-balancing totals |
 | Critical path | the MPI process that drives the device with the most kernel time, with its wall time split into exclusive parts: `Kernels` (kernel time of that device), `OpenCL other` (rest of the time blocked in OpenCL: launches, copies, driver latency), `Halo` (preparing halo copies), MPI waits (`MPI halo`, `MPI migration`, `MPI balancing`, `MPI barriers`), `Migration`, `Balancing`, `Gather` and `Outside` (time outside HARMONY calls) |
-| Devices | final partition, kernels, halo, migration and waiting time, kernel time per iteration and the activity bar of the run |
-| Processes | exclusive CPU phases of every MPI process and its peak resident memory (`Peak RAM`, which includes the data of its CPU devices) |
-| MPI | MPI waits of every process by cause |
+| Statistics | the tables of the statistics for the whole run (processes, devices, kernels, copies, command queues, MPI traffic) |
 | Load balancing | every decision (time per iteration measured and predicted, data moved, migration and decision time, reason) and the share of each device after every applied change |
 | Results | the values given with `add_result()` |
 
@@ -400,14 +402,16 @@ the slowest one.
 
 `write_timing_report(path)` writes one row type per line, each preceded by a
 header line starting with `#`: `run`, `timeline` (critical path), `device`
-(with the activity times `kernel_s`, `halo_s`, `migration_s`, `other_s`,
-`wait_s`), `process`, `balance`, `balance_device` (activity of every device in
-the window of every decision) and `result`.
+(exclusive activities and command queues), `kernel`, `copy`, `process`
+(phases and MPI traffic), `balance`, `progress_device` and `progress_process`
+(the statistics printed during the run, with their iteration and elapsed
+time) and `result`.
 
 ### Example
 
 HIS, 8 × 8 × 40 points, 2 MPI processes, warm-up probe at iteration 10,
-dynamic threshold balancing every 40 iterations:
+dynamic threshold balancing every 50 iterations, statistics every 50
+iterations:
 
 ```
 ====================================================================================================
@@ -417,7 +421,7 @@ Application
   Mesh                    8 x 8 x 40 points
   Cell types              8 per point
   Precision               float
-  Iterations              101
+  Iterations              100
 Execution
   MPI processes           2
   Devices                 2
@@ -426,76 +430,161 @@ Execution
   Step                    his-step-a-from-b: ProcessarPontos
   Halo exchange           64 elements: malha_b
   Halo synchronization    overlap
-  Activity bars           I kernels, o halo, m migration and other copies, x waiting
   Load balancing          dynamic threshold
   Warm-up probe           iteration 10
-  Balancing schedule      every 40 iterations
+  Balancing schedule      every 50 iterations
   Threshold               0.05
 Devices
   Dev  Rank  Host  Type  Compute units   Memory  Max buffer  Elements   Share  Name
   ---  ----  ----  ----  -------------  -------  ----------  --------  ------  ------------------------------------
-  0    0     vm    CPU               4  3.1 GiB     1.0 GiB     1,280  50.0 %  cpu-skylake-avx512-Intel(R) Xeon(...
-  1    1     vm    CPU               4  3.1 GiB     1.0 GiB     1,280  50.0 %  cpu-skylake-avx512-Intel(R) Xeon(...
+  0    0     vm    CPU               4  3.2 GiB     1.0 GiB     1,280  50.0 %  cpu-skylake-avx512-Intel(R) Xeon(...
+  1    1     vm    CPU               4  3.2 GiB     1.0 GiB     1,280  50.0 %  cpu-skylake-avx512-Intel(R) Xeon(...
 ====================================================================================================
-[HARMONY] Iteration 10 | Warm-up probe (dynamic threshold) | kept | proposed division equals the current one
-          Time per iteration: 283.7 us measured over 10 iterations, 283.7 us with the proposed division
-          Dev  Type  Name                                  Kernel time/iteration  Waiting  Activity
-          ---  ----  ------------------------------------  ---------------------  -------  ------------------------------------------  -------
-          0    CPU   cpu-skylake-avx512-Intel(R) Xeon(...               263.0 us   48.3 %  |IIIIIIIIIIIIIIIIIIIIIxxxxxxxxxxxxxxxxxxx|
-          1    CPU   cpu-skylake-avx512-Intel(R) Xeon(...               283.7 us   44.2 %  |IIIIIIIIIIIIIIIIIIIIIIxxxxxxxxxxxxxxxxxx|  slowest
-[HARMONY] Iteration 40 | Balancing 1 (dynamic threshold) | applied | change 0.1 >= threshold 0.05
-          Time per iteration: 674.0 us measured over 30 iterations, 539.2 us predicted
-          Dev  Type  Name                                  Kernel time/iteration  Waiting  Activity                                    Elements before  Elements after  Share before  Share after
-          ---  ----  ------------------------------------  ---------------------  -------  ------------------------------------------  ---------------  --------------  ------------  -----------  -------
-          0    CPU   cpu-skylake-avx512-Intel(R) Xeon(...               674.0 us    8.9 %  |IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIxxxx|            1,280           1,024        50.0 %       40.0 %  slowest
-          1    CPU   cpu-skylake-avx512-Intel(R) Xeon(...               375.1 us   49.3 %  |IIIIIIIIIIIIIIIIIIIIxxxxxxxxxxxxxxxxxxxx|            1,280           1,536        50.0 %       60.0 %
-          Migration: 8.0 KiB in 206.2 us | Decision: 21.5 us
-[HARMONY] Iteration 80 | Balancing 2 (dynamic threshold) | applied | change 0.1 >= threshold 0.05
-          Time per iteration: 632.1 us measured over 40 iterations, 614.9 us predicted
-          Dev  Type  Name                                  Kernel time/iteration  Waiting  Activity                                    Elements before  Elements after  Share before  Share after
-          ---  ----  ------------------------------------  ---------------------  -------  ------------------------------------------  ---------------  --------------  ------------  -----------  -------
-          0    CPU   cpu-skylake-avx512-Intel(R) Xeon(...               491.9 us   29.5 %  |IIIIIIIIIIIIIIIIIIIIIIIIIIIIxxxxxxxxxxxx|            1,024           1,280        40.0 %       50.0 %
-          1    CPU   cpu-skylake-avx512-Intel(R) Xeon(...               632.1 us    9.4 %  |IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIxxxx|            1,536           1,280        60.0 %       50.0 %  slowest
-          Migration: 8.0 KiB in 94.1 us | Decision: 21.7 us
+[HARMONY] Iteration 10 | Warm-up probe (dynamic threshold) | applied | change 0.1 >= threshold 0.05
+          Time per iteration: 219.0 us measured over 10 iterations, 175.2 us predicted
+          Dev  Type  Name                                  Kernel time/iteration  Elements before  Elements after  Share before  Share after
+          ---  ----  ------------------------------------  ---------------------  ---------------  --------------  ------------  -----------  -------
+          0    CPU   cpu-skylake-avx512-Intel(R) Xeon(...               219.0 us            1,280           1,024        50.0 %       40.0 %  slowest
+          1    CPU   cpu-skylake-avx512-Intel(R) Xeon(...               143.2 us            1,280           1,536        50.0 %       60.0 %
+          Migration: 8.0 KiB in 142.9 us | Decision: 12.9 us
+[HARMONY] Statistics | iteration 10 of 100 (10.0 %) | warm-up probe | elapsed 4.26 ms (425.8 us per iteration)
+          Processes (exclusive phases of the CPU of each MPI process)
+            Rank  Host            Launch       Device wait         Halo prep          MPI halo    MPI migration    MPI balancing    MPI barriers         Migration        Balancing          Outside  Peak RAM
+            ----  ----  ----------------  ----------------  ----------------  ----------------  ---------------  ---------------  --------------  ----------------  ---------------  ---------------  --------
+            0     vm    3.45 ms (81.1 %)   24.4 us (0.6 %)  419.6 us (9.9 %)   28.9 us (0.7 %)  20.8 us (0.5 %)  30.9 us (0.7 %)  5.2 us (0.1 %)  114.1 us (2.7 %)  70.3 us (1.7 %)  92.3 us (2.2 %)  88.1 MiB
+            1     vm    1.94 ms (45.6 %)  348.8 us (8.2 %)  255.4 us (6.0 %)  1.43 ms (33.5 %)  53.6 us (1.3 %)  78.3 us (1.8 %)  4.6 us (0.1 %)   80.8 us (1.9 %)  12.2 us (0.3 %)  59.4 us (1.4 %)  88.0 MiB
+          Devices (exclusive activities of each device)
+            Dev  Rank  Type  Name                                  Elements   Share           Kernels     Halo copies  Migration copies              Idle  Kernel time/iteration
+            ---  ----  ----  ------------------------------------  --------  ------  ----------------  --------------  ----------------  ----------------  ---------------------
+            0    0     CPU   cpu-skylake-avx512-Intel(R) Xeon(...     1,024  40.0 %  2.19 ms (51.4 %)  6.1 us (0.1 %)    0.4 us (0.0 %)  2.06 ms (48.4 %)               219.0 us
+            1    1     CPU   cpu-skylake-avx512-Intel(R) Xeon(...     1,536  60.0 %  1.43 ms (33.6 %)  6.5 us (0.2 %)    1.1 us (0.0 %)  2.82 ms (66.2 %)               143.2 us
+          Kernels
+            Dev  Kernel           Launches    Total     Mean  Share of elapsed
+            ---  ---------------  --------  -------  -------  ----------------
+            0    ProcessarPontos        37  2.19 ms  59.2 us            51.4 %
+            1    ProcessarPontos        37  1.43 ms  38.7 us            33.6 %
+          Copies
+            Dev  Kind                              Count    Volume   Total    Mean   Bandwidth
+            ---  --------------------------------  -----  --------  ------  ------  ----------
+            0    halo read (device to host)            9  18.0 KiB  3.0 us  0.3 us   6.13 GB/s
+            0    halo write (host to device)           9  18.0 KiB  3.1 us  0.3 us   5.89 GB/s
+            0    migration read (device to host)       1   8.0 KiB  0.4 us  0.4 us  21.79 GB/s
+            1    halo read (device to host)            9  18.0 KiB  3.4 us  0.4 us   5.43 GB/s
+            1    halo write (host to device)           9  18.0 KiB  3.1 us  0.3 us   5.98 GB/s
+            1    migration write (host to device)      1   8.0 KiB  1.1 us  1.1 us   7.13 GB/s
+          Command queues (time from enqueue to start, including the wait for dependencies)
+            Dev  Commands     Mean       Max    Total
+            ---  --------  -------  --------  -------
+            0          56  23.5 us  126.2 us  1.31 ms
+            1          56  25.5 us  276.2 us  1.43 ms
+          MPI traffic
+            Rank  Halo messages sent  Halo sent  Halo received  Migration sent  Migration received  Gather sent  Gather received
+            ----  ------------------  ---------  -------------  --------------  ------------------  -----------  ---------------
+            0                      9   18.0 KiB       18.0 KiB         8.0 KiB                 0 B          0 B              0 B
+            1                      9   18.0 KiB       18.0 KiB             0 B             8.0 KiB          0 B              0 B
+[HARMONY] Iteration 50 | Balancing 1 (dynamic threshold) | applied | change 0.2 >= threshold 0.05
+          Time per iteration: 472.8 us measured over 40 iterations, 315.2 us predicted
+          Dev  Type  Name                                  Kernel time/iteration  Elements before  Elements after  Share before  Share after
+          ---  ----  ------------------------------------  ---------------------  ---------------  --------------  ------------  -----------  -------
+          0    CPU   cpu-skylake-avx512-Intel(R) Xeon(...               184.2 us            1,024           1,536        40.0 %       60.0 %
+          1    CPU   cpu-skylake-avx512-Intel(R) Xeon(...               472.8 us            1,536           1,024        60.0 %       40.0 %  slowest
+          Migration: 16.0 KiB in 161.1 us | Decision: 14.0 us
+[HARMONY] Statistics | iteration 50 of 100 (50.0 %) | balancing | elapsed 24.88 ms (497.6 us per iteration)
+          Processes (exclusive phases of the CPU of each MPI process)
+            Rank  Host             Launch        Device wait         Halo prep          MPI halo     MPI migration     MPI balancing     MPI barriers         Migration         Balancing        Statistics          Outside  Peak RAM
+            ----  ----  -----------------  -----------------  ----------------  ----------------  ----------------  ----------------  ---------------  ----------------  ----------------  ----------------  ---------------  --------
+            0     vm    12.30 ms (49.4 %)   993.8 us (4.0 %)   2.32 ms (9.3 %)  8.53 ms (34.3 %)   49.0 us (0.2 %)   36.3 us (0.1 %)   7.4 us (0.0 %)  240.2 us (1.0 %)  140.0 us (0.6 %)  176.0 us (0.7 %)  95.4 us (0.4 %)  88.1 MiB
+            1     vm     2.64 ms (10.6 %)  19.48 ms (78.3 %)  442.5 us (1.8 %)   1.74 ms (7.0 %)  184.3 us (0.7 %)  103.8 us (0.4 %)  11.7 us (0.0 %)  103.9 us (0.4 %)   25.5 us (0.1 %)   81.0 us (0.3 %)  60.5 us (0.2 %)  88.0 MiB
+          Devices (exclusive activities of each device)
+            Dev  Rank  Type  Name                                  Elements   Share            Kernels      Halo copies  Migration copies               Idle  Kernel time/iteration
+            ---  ----  ----  ------------------------------------  --------  ------  -----------------  ---------------  ----------------  -----------------  ---------------------
+            0    0     CPU   cpu-skylake-avx512-Intel(R) Xeon(...     1,536  60.0 %   9.56 ms (38.4 %)  26.7 us (0.1 %)    2.2 us (0.0 %)  15.29 ms (61.5 %)               191.1 us
+            1    1     CPU   cpu-skylake-avx512-Intel(R) Xeon(...     1,024  40.0 %  20.34 ms (81.8 %)  17.4 us (0.1 %)    1.6 us (0.0 %)   4.52 ms (18.2 %)               406.9 us
+          Kernels
+            Dev  Kernel           Launches     Total      Mean  Share of elapsed
+            ---  ---------------  --------  --------  --------  ----------------
+            0    ProcessarPontos       197   9.56 ms   48.5 us            38.4 %
+            1    ProcessarPontos       197  20.34 ms  103.3 us            81.8 %
+          Copies
+            Dev  Kind                              Count    Volume    Total    Mean   Bandwidth
+            ---  --------------------------------  -----  --------  -------  ------  ----------
+            0    halo read (device to host)           49  98.0 KiB  12.9 us  0.3 us   7.78 GB/s
+            0    halo write (host to device)          49  98.0 KiB  13.8 us  0.3 us   7.26 GB/s
+            0    migration read (device to host)       1   8.0 KiB   0.4 us  0.4 us  21.79 GB/s
+            0    migration write (host to device)      1  16.0 KiB   1.8 us  1.8 us   9.18 GB/s
+            1    halo read (device to host)           49  98.0 KiB   8.1 us  0.2 us  12.34 GB/s
+            1    halo write (host to device)          49  98.0 KiB   9.2 us  0.2 us  10.88 GB/s
+            1    migration read (device to host)       1  16.0 KiB   0.4 us  0.4 us  38.01 GB/s
+            1    migration write (host to device)      1   8.0 KiB   1.1 us  1.1 us   7.13 GB/s
+          Command queues (time from enqueue to start, including the wait for dependencies)
+            Dev  Commands      Mean       Max     Total
+            ---  --------  --------  --------  --------
+            0         297   22.7 us  239.0 us   6.74 ms
+            1         297  106.4 us  728.7 us  31.60 ms
+          MPI traffic
+            Rank  Halo messages sent  Halo sent  Halo received  Migration sent  Migration received  Gather sent  Gather received
+            ----  ------------------  ---------  -------------  --------------  ------------------  -----------  ---------------
+            0                     49   98.0 KiB       98.0 KiB         8.0 KiB            16.0 KiB          0 B              0 B
+            1                     49   98.0 KiB       98.0 KiB        16.0 KiB             8.0 KiB          0 B              0 B
 ====================================================================================================
 HARMONY  summary  his
 ====================================================================================================
 Run
-  Wall time               76.07 ms
-  Iterations              101 (753.1 us per iteration)
-  Load balancing          dynamic threshold: 3 decisions (warm-up probe + 2 attempts), 2 applied, 16.0 KiB moved in 300.2 us
+  Wall time               66.68 ms
+  Iterations              100 (666.8 us per iteration)
+  Load balancing          dynamic threshold: 2 decisions (warm-up probe + 1 attempt), 2 applied, 24.0 KiB moved in 304.0 us
 Critical path: rank 0, device 0 (CPU, cpu-skylake-avx512-Intel(R) Xeon(...)
-      Wall            Kernels     OpenCL other             Halo         MPI halo     MPI migration     MPI balancing     MPI barriers        Migration         Balancing           Outside
-  --------  -----------------  ---------------  ---------------  ---------------  ----------------  ----------------  ---------------  ---------------  ----------------  ----------------
-  76.07 ms  60.58 ms (79.6 %)  6.10 ms (8.0 %)  3.07 ms (4.0 %)  5.46 ms (7.2 %)  212.7 us (0.3 %)  134.7 us (0.2 %)  16.8 us (0.0 %)  70.6 us (0.1 %)  301.1 us (0.4 %)  121.1 us (0.2 %)
-Devices (I kernels, o halo, m migration and other copies, x waiting)
-  Dev  Rank  Type  Name                                  Elements   Share            Kernels             Halo       Migration            Waiting  Kernel time/iteration  Activity
-  ---  ----  ----  ------------------------------------  --------  ------  -----------------  ---------------  --------------  -----------------  ---------------------  --------------------------------------------------------------
-  0    0     CPU   cpu-skylake-avx512-Intel(R) Xeon(...     1,280  50.0 %  60.58 ms (79.6 %)  66.5 us (0.1 %)  1.6 us (0.0 %)  15.42 ms (20.3 %)               599.8 us  |IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIxxxxxxxxxxxx|
-  1    1     CPU   cpu-skylake-avx512-Intel(R) Xeon(...     1,280  50.0 %  45.93 ms (60.4 %)  78.2 us (0.1 %)  1.6 us (0.0 %)  30.05 ms (39.5 %)               454.8 us  |IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIxxxxxxxxxxxxxxxxxxxxxxxx|
-Processes
-  Rank  Host             Launch        Device wait             Halo                MPI         Migration         Balancing           Outside   Peak RAM
-  ----  ----  -----------------  -----------------  ---------------  -----------------  ----------------  ----------------  ----------------  ---------
-  0     vm    13.56 ms (17.8 %)  53.12 ms (69.8 %)  3.07 ms (4.0 %)    5.83 ms (7.7 %)   70.6 us (0.1 %)  301.1 us (0.4 %)  121.1 us (0.2 %)   88.3 MiB
-  1     vm    22.10 ms (29.0 %)  31.30 ms (41.1 %)  4.44 ms (5.8 %)  17.94 ms (23.6 %)  203.2 us (0.3 %)   58.6 us (0.1 %)   29.1 us (0.0 %)  151.0 MiB
-MPI
-  Rank      Halo  Migration  Balancing  Barriers     Total
-  ----  --------  ---------  ---------  --------  --------
-  0      5.46 ms   212.7 us   134.7 us   16.8 us   5.83 ms
-  1     17.69 ms    80.6 us   143.5 us   29.5 us  17.94 ms
+      Wall            Kernels     OpenCL other        Halo prep          MPI halo    MPI migration    MPI balancing     MPI barriers         Migration         Balancing        Statistics           Outside
+  --------  -----------------  ---------------  ---------------  ----------------  ---------------  ---------------  ---------------  ----------------  ----------------  ----------------  ----------------
+  66.68 ms  47.96 ms (71.9 %)  5.26 ms (7.9 %)  2.73 ms (4.1 %)  9.79 ms (14.7 %)  49.0 us (0.1 %)  36.3 us (0.1 %)  41.6 us (0.1 %)  240.2 us (0.4 %)  140.0 us (0.2 %)  323.1 us (0.5 %)  104.4 us (0.2 %)
+Processes (exclusive phases of the CPU of each MPI process)
+  Rank  Host             Launch        Device wait        Halo prep           MPI halo     MPI migration     MPI balancing     MPI barriers         Migration         Balancing        Statistics           Outside   Peak RAM
+  ----  ----  -----------------  -----------------  ---------------  -----------------  ----------------  ----------------  ---------------  ----------------  ----------------  ----------------  ----------------  ---------
+  0     vm    13.70 ms (20.5 %)  39.52 ms (59.3 %)  2.73 ms (4.1 %)   9.79 ms (14.7 %)   49.0 us (0.1 %)   36.3 us (0.1 %)  41.6 us (0.1 %)  240.2 us (0.4 %)  140.0 us (0.2 %)  323.1 us (0.5 %)  104.4 us (0.2 %)   88.1 MiB
+  1     vm    11.43 ms (17.1 %)  19.66 ms (29.5 %)  2.18 ms (3.3 %)  32.79 ms (49.2 %)  184.3 us (0.3 %)  103.8 us (0.2 %)  15.7 us (0.0 %)  103.9 us (0.2 %)   25.5 us (0.0 %)  163.1 us (0.2 %)   13.4 us (0.0 %)  150.9 MiB
+Devices (exclusive activities of each device)
+  Dev  Rank  Type  Name                                  Elements   Share            Kernels      Halo copies  Migration copies               Idle  Kernel time/iteration
+  ---  ----  ----  ------------------------------------  --------  ------  -----------------  ---------------  ----------------  -----------------  ---------------------
+  0    0     CPU   cpu-skylake-avx512-Intel(R) Xeon(...     1,536  60.0 %  47.96 ms (71.9 %)  46.3 us (0.1 %)    2.2 us (0.0 %)  18.67 ms (28.0 %)               479.6 us
+  1    1     CPU   cpu-skylake-avx512-Intel(R) Xeon(...     1,024  40.0 %  25.43 ms (38.1 %)  42.9 us (0.1 %)    1.6 us (0.0 %)  41.20 ms (61.8 %)               254.3 us
+Kernels
+  Dev  Kernel           Launches     Total      Mean  Share of elapsed
+  ---  ---------------  --------  --------  --------  ----------------
+  0    ProcessarPontos       397  47.96 ms  120.8 us            71.9 %
+  1    ProcessarPontos       397  25.43 ms   64.1 us            38.1 %
+Copies
+  Dev  Kind                              Count     Volume    Total    Mean   Bandwidth
+  ---  --------------------------------  -----  ---------  -------  ------  ----------
+  0    halo read (device to host)           99  198.0 KiB  20.0 us  0.2 us  10.12 GB/s
+  0    halo write (host to device)          99  198.0 KiB  26.3 us  0.3 us   7.72 GB/s
+  0    migration read (device to host)       1    8.0 KiB   0.4 us  0.4 us  21.79 GB/s
+  0    migration write (host to device)      1   16.0 KiB   1.8 us  1.8 us   9.18 GB/s
+  1    halo read (device to host)           99  198.0 KiB  20.2 us  0.2 us  10.05 GB/s
+  1    halo write (host to device)          99  198.0 KiB  22.8 us  0.2 us   8.91 GB/s
+  1    migration read (device to host)       1   16.0 KiB   0.4 us  0.4 us  38.01 GB/s
+  1    migration write (host to device)      1    8.0 KiB   1.1 us  1.1 us   7.13 GB/s
+Command queues (time from enqueue to start, including the wait for dependencies)
+  Dev  Commands     Mean       Max     Total
+  ---  --------  -------  --------  --------
+  0         597  92.1 us   1.00 ms  55.01 ms
+  1         597  60.1 us  728.7 us  35.85 ms
+MPI traffic
+  Rank  Halo messages sent  Halo sent  Halo received  Migration sent  Migration received  Gather sent  Gather received
+  ----  ------------------  ---------  -------------  --------------  ------------------  -----------  ---------------
+  0                     99  198.0 KiB      198.0 KiB         8.0 KiB            16.0 KiB          0 B              0 B
+  1                     99  198.0 KiB      198.0 KiB        16.0 KiB             8.0 KiB          0 B              0 B
 Load balancing
   Decision  Iteration  Result         Time/iteration  Migration  Migration time  Decision time  Reason
-  --------  ---------  -------  --------------------  ---------  --------------  -------------  ----------------------------------------
-  warm-up          10  kept     283.7 us -> 283.7 us          -               -        10.5 us  proposed division equals the current one
-  1                40  applied  674.0 us -> 539.2 us    8.0 KiB        206.2 us        21.5 us  change 0.1 >= threshold 0.05
-  2                80  applied  632.1 us -> 614.9 us    8.0 KiB         94.1 us        21.7 us  change 0.1 >= threshold 0.05
+  --------  ---------  -------  --------------------  ---------  --------------  -------------  ----------------------------
+  warm-up          10  applied  219.0 us -> 175.2 us    8.0 KiB        142.9 us        12.9 us  change 0.1 >= threshold 0.05
+  1                50  applied  472.8 us -> 315.2 us   16.0 KiB        161.1 us        14.0 us  change 0.2 >= threshold 0.05
 Division (share of the domain per device)
-  Dev  Type   Start  #1 @40  #2 @80
-  ---  ----  ------  ------  ------
-  0    CPU   50.0 %  40.0 %  50.0 %
-  1    CPU   50.0 %  60.0 %  50.0 %
+  Dev  Type   Start  warm-up @10  #1 @50
+  ---  ----  ------  -----------  ------
+  0    CPU   50.0 %       40.0 %  60.0 %
+  1    CPU   50.0 %       60.0 %  40.0 %
 Results
-  Checksum                25bdea363b949b53
+  Checksum                5d5fdb58d0684263
 ====================================================================================================
 ```
 
@@ -635,6 +724,7 @@ tissues only) and reports the verification.
 | `--device` | `all` | `all`, `gpu` or `cpu`: OpenCL devices used |
 | `--cpu-host-cores` | `0` | cores of each CPU device left to the MPI process |
 | `--report-csv` | — | timing report as CSV |
+| `--stats-interval` | `0` | steps between statistics (also after every balancing decision); `0` = only the summary |
 | `--halo-sync`, `--verbose`, `--timing-file`, `--check` | | as in the other examples |
 
 ### his — Human Immune System
@@ -663,6 +753,7 @@ mpirun -np 2 examples/his/bin/his --x 50 --y 50 --z 3200 --iterations 10000 \
 | `--device` | `all` | `all`, `gpu` or `cpu` |
 | `--cpu-host-cores` | `0` | cores of each CPU device left to the MPI process |
 | `--report-csv` | — | timing report as CSV |
+| `--stats-interval` | `0` | iterations between statistics (also after every balancing decision); `0` = only the summary |
 
 Note on the model: in the equation of the anti-inflammatory cytokine (CA),
 the diffusion term uses `Laplaciano(CELULAS_A_OFFSET, ...)`, i.e. the
@@ -703,6 +794,7 @@ comparison of the results (they must be bit-identical).
 | `--timing-file` | — | appends the wall time (with `--impl both`: HARMONY and MPI+OpenCL) |
 | `--report-csv` | — | timing report as CSV |
 | `--verbose` | `1` | `0` omits the balancing entries of the log |
+| `--stats-interval` | `0` | iterations between statistics (also after every balancing decision); `0` = only the summary |
 | `--gather` | `1` | collects the result on rank 0 (`0` for benchmarks; required by `--impl both`) |
 | `--cpu-host-cores` | `0` | cores of each CPU device left to the MPI process |
 

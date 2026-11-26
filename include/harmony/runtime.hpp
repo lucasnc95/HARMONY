@@ -29,9 +29,10 @@
 //   runtime.print_timing_report();
 //
 // Log (rank 0, standard output): the run header before the first step, one
-// entry per load-balancing decision (set_verbose(false) to omit them) and
-// the summary printed by print_timing_report(). Warnings go to standard
-// error, prefixed with "[HARMONY] warning:".
+// entry per load-balancing decision (set_verbose(false) to omit them), the
+// periodic statistics (set_statistics_interval) and the summary printed by
+// print_timing_report(). Warnings go to standard error, prefixed with
+// "[HARMONY] warning:".
 
 #ifndef HARMONY_RUNTIME_HPP
 #define HARMONY_RUNTIME_HPP
@@ -170,6 +171,15 @@ public:
 
     // Rank 0 logs every load-balancing decision as it happens (default: on).
     void set_verbose(bool verbose);
+
+    // Periodic statistics (0 = off, the default). Every `iterations`
+    // iterations after start_timing(), and after every load-balancing
+    // decision (warm-up probe included), rank 0 prints the cumulative
+    // statistics of every process and device since start_timing(). Every
+    // rank must use the same value: printing is collective, waits for the
+    // queued commands of every device, and its time is reported separately
+    // ("Statistics"). The values printed are kept in TimingReport::progress.
+    void set_statistics_interval(int iterations);
 
 private:
     class Impl;

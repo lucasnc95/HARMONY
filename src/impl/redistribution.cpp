@@ -179,11 +179,13 @@ void Runtime::Impl::redistribute_field_intersection(FieldHandle fh,
                                             chunk_off, chunk_len, chunk.data(), 0, nullptr, &read_ev),
                         "clEnqueueReadBuffer(redistribute read)");
                     detail::check_cl(clWaitForEvents(1, &read_ev), "clWaitForEvents(redistribute read)");
-                    track_transfer_event(d, read_ev, detail::TransferKind::migration);
+                    track_transfer_event(d, read_ev, CopyKind::migration_read, chunk_len);
                     clReleaseEvent(read_ev);
                 }
 
                 if (!(src_here && dst_here)) {
+                    if (src_here) mpi_traffic_.migration_bytes_sent += chunk_len;
+                    else mpi_traffic_.migration_bytes_received += chunk_len;
                     const int tag_base = kRedistributeTagBase + fh.value * kRedistributeFieldTagStride;
                     mpi_transfer_bytes_chunked(src_here ? chunk.data() : nullptr,
                                                dst_here ? chunk.data() : nullptr,
@@ -201,7 +203,7 @@ void Runtime::Impl::redistribute_field_intersection(FieldHandle fh,
                                              chunk_off, chunk_len, chunk.data(), 0, nullptr, &write_ev),
                         src_here ? "clEnqueueWriteBuffer(redistribute local)"
                                  : "clEnqueueWriteBuffer(redistribute remote)");
-                    track_transfer_event(d, write_ev, detail::TransferKind::migration);
+                    track_transfer_event(d, write_ev, CopyKind::migration_write, chunk_len);
                     clReleaseEvent(write_ev);
                 }
             }

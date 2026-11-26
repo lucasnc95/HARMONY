@@ -69,6 +69,7 @@ struct Options {
     int rebalance_interval = 200;  // steps
     int balance_warmup = 0;        // step of the warm-up probe (0 = none)
     int cpu_host_cores = 0;        // cores of each CPU device left to the MPI process
+    int stats_interval = 0;        // steps between statistics (0 = only the summary)
     float rebalance_threshold = 0.01f;
     std::string profiling_file = "profiling_results.txt";
     harmony::HaloSync halo_sync = harmony::HaloSync::overlap;
@@ -99,6 +100,7 @@ const char* usage =
     "  --balance-warmup           step of the warm-up probe (0 = none)\n"
     "  --cpu-host-cores           cores of each CPU device left to the MPI process (0)\n"
     "  --report-csv               writes the timing report as CSV to this file\n"
+    "  --stats-interval           steps between statistics, also after every balancing decision (0 = off)\n"
     "  --rebalance-threshold      (0.01)\n"
     "  --profiling-file           migration profile for 'profiled'\n"
     "  --halo-sync                overlap | local | global (overlap)\n"
@@ -138,6 +140,7 @@ Options parse_options(int argc, char** argv) {
         else if (key == "--rebalance-threshold") o.rebalance_threshold = std::stof(v);
         else if (key == "--profiling-file") o.profiling_file = v;
         else if (key == "--cpu-host-cores") o.cpu_host_cores = std::stoi(v);
+        else if (key == "--stats-interval") o.stats_interval = std::stoi(v);
         else if (key == "--device") {
             if (v == "all") o.device = harmony::DeviceKind::all;
             else if (v == "gpu") o.device = harmony::DeviceKind::gpu;
@@ -290,6 +293,7 @@ int main(int argc, char** argv) {
 
         runtime.discover_devices({o.device, 0, 4, o.cpu_host_cores});
         runtime.set_verbose(o.verbose);
+        runtime.set_statistics_interval(o.stats_interval);
 
         const std::size_t plane = static_cast<std::size_t>(o.nx) * o.ny;
         const std::size_t cells = plane * o.nz;

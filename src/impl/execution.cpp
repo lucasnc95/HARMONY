@@ -74,8 +74,24 @@ void Runtime::Impl::execute(const ExecutionStep& step) {
     }
 
     ++iteration_counter_;
+    const std::size_t decisions_before = balance_log_.size();
     if (step.balance.mode != BalanceMode::off) {
         maybe_balance_after_step(step);
+    }
+
+    // Periodic statistics: every statistics_interval_ iterations and after
+    // every balancing decision (the same iterations on every rank).
+    if (statistics_interval_ > 0) {
+        const std::size_t it = iteration_counter_ - timing_start_iteration_;
+        const bool decision = balance_log_.size() != decisions_before;
+        // The last iteration is left to the summary, which prints the same tables.
+        const bool last = step.balance.total_iterations > 0 &&
+                          it >= static_cast<std::size_t>(step.balance.total_iterations);
+        const bool scheduled = it % static_cast<std::size_t>(statistics_interval_) == 0 && !last;
+        if ((scheduled || decision) && it != last_statistics_iteration_) {
+            print_statistics(decision ? (balance_log_.back().warmup_probe ? "warm-up probe" : "balancing")
+                                      : "interval");
+        }
     }
 
     if (step.synchronize_at_end) {
@@ -334,7 +350,7 @@ void Runtime::Impl::enqueue_range(std::size_t d, cl_kernel kernel, const KernelI
     // Both launches are on the same in-order queue: the last one finishes last.
     for (int k = 0; k < launched; ++k) {
         record_field_events(fields, d, part, events[k]);
-        append_balance_window_kernel_events(d, events[k]);
+        append_balance_window_kernel_events(d, events[k], ki.binding.kernel.value);
         clReleaseEvent(events[k]);
     }
 }

@@ -64,61 +64,84 @@ void Runtime::Impl::release_tracked_field_events() {
 // Kernel statistics and balance window
 // ---------------------------------------------------------------------------
 
-void Runtime::Impl::append_balance_window_kernel_events(std::size_t d, cl_event ev) {
+void Runtime::Impl::append_balance_window_kernel_events(std::size_t d, cl_event ev, int kernel) {
     if (ev == nullptr || d >= pending_kernel_events_.size()) return;
     detail::check_cl(clRetainEvent(ev), "clRetainEvent(kernel statistics)");
-    pending_kernel_events_[d].push_back(ev);
+    detail::PendingCommand cmd;
+    cmd.event = ev;
+    cmd.kernel = kernel;
+    pending_kernel_events_[d].push_back(cmd);
     if (pending_kernel_events_[d].size() >= kHarvestThreshold) update_balance_window_events(false);
 }
 
-void Runtime::Impl::track_transfer_event(std::size_t d, cl_event ev, detail::TransferKind kind) {
+void Runtime::Impl::track_transfer_event(std::size_t d, cl_event ev, CopyKind kind, std::size_t bytes) {
     if (ev == nullptr || d >= pending_transfer_events_.size()) return;
     detail::check_cl(clRetainEvent(ev), "clRetainEvent(transfer statistics)");
-    pending_transfer_events_[d].emplace_back(ev, kind);
+    detail::PendingCommand cmd;
+    cmd.event = ev;
+    cmd.copy = kind;
+    cmd.bytes = bytes;
+    pending_transfer_events_[d].push_back(cmd);
     if (pending_transfer_events_[d].size() >= kHarvestThreshold) update_balance_window_events(false);
 }
 
-// Moves finished commands into the counters. With wait=true every pending
-// command is waited for; otherwise each queue stops at its first command
-// still running. Each interval is added to the nested unions it belongs to
-// (see detail::DeviceActivity): a kernel to all of them, a halo copy to
-// unions 1-3, a migration copy to 2-3 and any other copy to 3.
+// Moves finished commands into the counters of their device. With wait=true
+// every pending command is waited for; otherwise each queue stops at its
+// first command still running. Each interval is added to the nested unions it
+// belongs to (see detail::DeviceActivity), and to the statistics of its
+// kernel or kind of copy.
 void Runtime::Impl::update_balance_window_events(bool wait) {
     struct Interval {
         double start;
         double end;
-        int category;  // 0 kernel, 1 halo, 2 migration, 3 other
+        int category;  // first union of the command
     };
     std::vector<Interval> done;
 
-    auto ready = [&](cl_event ev) {
-        if (wait) {
-            detail::check_cl(clWaitForEvents(1, &ev), "clWaitForEvents(statistics)");
-            return true;
-        }
-        return is_complete(ev);
-    };
-    auto add = [&](cl_event ev, int category) {
-        double start = 0.0, end = 0.0;
-        if (detail::event_interval(ev, start, end)) done.push_back({start, end, category});
-        clReleaseEvent(ev);
-    };
-
     for (std::size_t d = 0; d < pending_kernel_events_.size(); ++d) {
         done.clear();
-        auto& kernels = pending_kernel_events_[d];
-        while (!kernels.empty() && ready(kernels.front())) {
-            add(kernels.front(), 0);
-            kernels.pop_front();
-        }
-        auto& transfers = pending_transfer_events_[d];
-        while (!transfers.empty() && ready(transfers.front().first)) {
-            add(transfers.front().first, static_cast<int>(transfers.front().second));
-            transfers.pop_front();
-        }
+        detail::DeviceActivity& act = activity_[d];
+
+        auto harvest = [&](std::deque<detail::PendingCommand>& pending) {
+            while (!pending.empty()) {
+                detail::PendingCommand& cmd = pending.front();
+                if (wait) {
+                    detail::check_cl(clWaitForEvents(1, &cmd.event), "clWaitForEvents(statistics)");
+                } else if (!is_complete(cmd.event)) {
+                    break;
+                }
+                double queued = 0.0, start = 0.0, end = 0.0;
+                if (detail::event_times(cmd.event, queued, start, end)) {
+                    const double duration = end - start;
+                    const double in_queue = std::max(0.0, start - queued);
+                    ++act.commands;
+                    act.queue_seconds += in_queue;
+                    act.queue_max_seconds = std::max(act.queue_max_seconds, in_queue);
+                    if (cmd.kernel >= 0) {
+                        const std::size_t k = static_cast<std::size_t>(cmd.kernel);
+                        if (act.kernel_launches.size() <= k) {
+                            act.kernel_launches.resize(k + 1, 0);
+                            act.kernel_seconds.resize(k + 1, 0.0);
+                        }
+                        ++act.kernel_launches[k];
+                        act.kernel_seconds[k] += duration;
+                        done.push_back({start, end, 0});
+                    } else {
+                        const std::size_t c = static_cast<std::size_t>(cmd.copy);
+                        ++act.copy_count[c];
+                        act.copy_bytes[c] += cmd.bytes;
+                        act.copy_seconds[c] += duration;
+                        done.push_back({start, end, detail::copy_category(cmd.copy)});
+                    }
+                }
+                clReleaseEvent(cmd.event);
+                pending.pop_front();
+            }
+        };
+        harvest(pending_kernel_events_[d]);
+        harvest(pending_transfer_events_[d]);
         std::sort(done.begin(), done.end(), [](const Interval& a, const Interval& b) { return a.start < b.start; });
 
-        detail::DeviceActivity& act = activity_[d];
         for (const Interval& it : done) {
             for (int u = it.category; u < detail::DeviceActivity::kUnions; ++u) {
                 const double from = std::max(it.start, act.until[u]);
