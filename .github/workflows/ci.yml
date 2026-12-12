@@ -65,8 +65,8 @@ jobs:
             ${{ runner.os }}-ccache-
       - name: "Verify OpenCL CPU platform and devices"
         run: clinfo
-      - run: "bash ./build.sh -q lib tools examples"
-      - run: "if [ -f tests/build.sh ]; then bash ./build.sh -q benchmarks tests; fi"
+      - run: "chmod +x build.sh examples/*/build.sh && bash ./build.sh -q lib tools examples"
+      - run: "if [ -f tests/build.sh ]; then chmod +x tests/build.sh tests/*.sh && bash ./build.sh -q benchmarks tests; fi"
       - run: "mpirun --oversubscribe -np \"$MPI_RANKS\" ./examples/quickstart_stencil1d/bin/quickstart_stencil1d --n 20000 --iterations 120 --interval 20"
         env:
           MPI_RANKS: "${{ matrix.ranks }}"
@@ -139,8 +139,8 @@ jobs:
             ${{ runner.os }}-ccache-
       - name: "Verify OpenCL CPU platform and devices"
         run: clinfo
-      - run: "bash ./build.sh -q lib tools examples"
-      - run: "if [ -f tests/build.sh ]; then bash ./build.sh -q benchmarks tests; fi"
+      - run: "chmod +x build.sh examples/*/build.sh && bash ./build.sh -q lib tools examples"
+      - run: "if [ -f tests/build.sh ]; then chmod +x tests/build.sh tests/*.sh && bash ./build.sh -q benchmarks tests; fi"
       - run: "mpirun --oversubscribe -np \"$MPI_RANKS\" ./examples/quickstart_stencil1d/bin/quickstart_stencil1d --n 20000 --iterations 120 --interval 20"
         env:
           MPI_RANKS: "${{ matrix.ranks }}"
