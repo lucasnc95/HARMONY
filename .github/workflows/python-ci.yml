@@ -1,0 +1,124 @@
+# sciflow-cicd workflow-template=profile-ci version=1
+name: "Python CI"
+on:
+  pull_request:
+  push:
+    branches:
+      - "master"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}"
+  cancel-in-progress: true
+jobs:
+  detect-changes:
+    name: "Detect Changes"
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      run_ci: ${{ steps.filter.outputs.run_ci }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 100
+      - id: filter
+        name: "Check changed paths"
+        run: |
+          python3 -c '
+          import os, subprocess, sys
+          import re
+
+
+          def _glob_to_regex(pat):
+              """Convert a glob pattern with ** globstar support into a compiled regex."""
+              i, n = 0, len(pat)
+              res = []
+              while i < n:
+                  c = pat[i]
+                  if c == "*":
+                      if i + 1 < n and pat[i + 1] == "*":
+                          if i + 2 < n and pat[i + 2] == "/":
+                              res.append("(?:.*/)?")
+                              i += 3
+                              continue
+                          else:
+                              res.append(".*")
+                              i += 2
+                              continue
+                      else:
+                          res.append("[^/]*")
+                          i += 1
+                  elif c == "?":
+                      res.append("[^/]")
+                      i += 1
+                  else:
+                      res.append(re.escape(c))
+                      i += 1
+              return re.compile("^" + "".join(res) + "$")
+
+
+          def paths_match(changed_files, patterns):
+              """Return True if any changed file matches any pattern in patterns."""
+              for path in changed_files:
+                  clean_path = path.strip().lstrip("/")
+                  for pattern in patterns:
+                      pat = pattern.strip().lstrip("/")
+                      if _glob_to_regex(pat).match(clean_path):
+                          return True
+              return False
+          patterns = ["tests/**/*.py", "benchmarks/**/*.py", "colab/**/*.py", "scripts/**/*.py"]
+          base_ref = os.environ.get("GITHUB_BASE_REF")
+          event_name = os.environ.get("GITHUB_EVENT_NAME")
+          if event_name != "pull_request" or not base_ref:
+              with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                  f.write("run_ci=true\n")
+              sys.exit(0)
+          subprocess.run(["git", "fetch", "origin", base_ref, "--depth=100"], check=False)
+          diff = subprocess.run(["git", "diff", "--name-only", f"origin/{base_ref}...HEAD"], capture_output=True, text=True, check=False)
+          files = [line.strip() for line in diff.stdout.splitlines() if line.strip()]
+          run_ci = "true" if paths_match(files, patterns) else "false"
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"run_ci={run_ci}\n")
+          '
+  ci:
+    name: "Python CI (${{ matrix.python-version }})"
+    needs: [detect-changes]
+    if: needs.detect-changes.outputs.run_ci == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "${{ matrix.python-version }}"
+      - run: "if [ -d tests ] && ls tests/test_*.py >/dev/null 2>&1; then python3 -m unittest discover -s tests -p 'test_*.py' -v; else echo 'No Python unittest suite in this branch yet'; fi"
+  status-check:
+    name: "python-status-check"
+    needs: [detect-changes, ci]
+    if: always()
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: "Evaluate status check"
+        env:
+          NEEDS_CONTEXT: ${{ toJson(needs) }}
+        run: |
+          python3 -c '
+          import json, sys, os
+          needs = json.loads(os.environ.get("NEEDS_CONTEXT", "{}"))
+          failed = [name for name, job in needs.items() if job.get("result") in ("failure", "cancelled")]
+          skipped = [name for name, job in needs.items() if job.get("result") == "skipped"]
+          success = [name for name, job in needs.items() if job.get("result") == "success"]
+          print(f"Status check results - success: {success}, skipped: {skipped}, failed: {failed}")
+          if failed:
+              sys.exit(f"Status check failed: {failed}")
+          print("Status check passed.")
+          '
