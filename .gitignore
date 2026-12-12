@@ -3,6 +3,8 @@ build/
 lib/
 bin/
 examples/*/bin/
+tests/bin/
+tests/build/
 
 # Benchmark output and cluster artifacts
 results/
