@@ -1,10 +1,21 @@
-job_dcl.out
-gmon.out
-gabarito.out
-teste_250.out
+# Build output (./build.sh and examples/*/build.sh)
 build/
 lib/
 bin/
 examples/*/bin/
 tests/bin/
 tests/build/
+
+# Benchmark output and cluster artifacts
+results/
+Results/
+machines*
+profiling_results*.txt
+*.e[0-9]*
+*.o[0-9]*
+gmon.out
+
+# Editors
+.vscode/
+.idea/
+*.swp

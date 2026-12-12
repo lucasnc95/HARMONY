@@ -52,8 +52,8 @@ _REPORT_INT_FIELDS = {
 _REPORT_FLOAT_FIELDS = {
     "wall_s", "opencl_compute_s", "opencl_other_s", "halo_s", "mpi_halo_s",
     "mpi_migration_s", "mpi_balance_s", "mpi_sync_s", "migration_s", "balance_s",
-    "gather_s", "unmeasured_s", "compute_s", "transfer_s", "idle_s", "launch_s",
-    "device_wait_s", "iteration_s_before", "iteration_s_after", "decision_s",
+    "gather_s", "statistics_s", "unmeasured_s", "compute_s", "transfer_s", "idle_s",
+    "launch_s", "device_wait_s", "iteration_s_before", "iteration_s_after", "decision_s",
     "perturbation_factor", "power_budget_watts", "throttle_factor",
 }
 

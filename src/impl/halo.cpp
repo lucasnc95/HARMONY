@@ -156,6 +156,7 @@ void Runtime::Impl::exchange_halo_set(const std::vector<std::pair<FieldHandle, s
         detail::check_mpi(MPI_Irecv(m.host, static_cast<int>(m.bytes), MPI_BYTE, m.peer_rank, m.tag, halo_comm_,
                                     &recv_requests.back()),
                           "MPI_Irecv(halo)");
+        mpi_traffic_.halo_bytes_received += m.bytes;
     }
 
     // ---- 2. Enqueue every device read and device-to-device copy ---------------
@@ -183,8 +184,8 @@ void Runtime::Impl::exchange_halo_set(const std::vector<std::pair<FieldHandle, s
         }
         set_field_read_event(m.rf->core[m.src_device],
                              m.route == Route::device_copy ? m.write_ev.get() : m.read_ev.get());
-        if (m.route == Route::device_copy) track_transfer_event(m.dst_device, m.write_ev.get());
-        else track_transfer_event(m.src_device, m.read_ev.get());
+        if (m.route == Route::device_copy) track_transfer_event(m.dst_device, m.write_ev.get(), CopyKind::halo_copy, m.bytes);
+        else track_transfer_event(m.src_device, m.read_ev.get(), CopyKind::halo_read, m.bytes);
     }
     // Flush producer kernel queues before cross-queue transfer reads/waits.
     for (detail::LocalDevice& ld : local_devices_) {
@@ -205,7 +206,7 @@ void Runtime::Impl::exchange_halo_set(const std::vector<std::pair<FieldHandle, s
                                  CL_FALSE, m.dst_offset, m.bytes, m.host, static_cast<cl_uint>(deps.size()),
                                  deps.empty() ? nullptr : deps.data(), m.write_ev.out_ptr()),
             "clEnqueueWriteBuffer(halo)");
-        track_transfer_event(m.dst_device, m.write_ev.get());
+        track_transfer_event(m.dst_device, m.write_ev.get(), CopyKind::halo_write, m.bytes);
         for (cl_command_queue kq : local_devices_[m.dst_device].kernel_queues) {
             if (kq != nullptr) detail::check_cl(clFlush(kq), "clFlush(halo write kernel queue)");
         }
@@ -228,6 +229,8 @@ void Runtime::Impl::exchange_halo_set(const std::vector<std::pair<FieldHandle, s
             detail::check_mpi(MPI_Isend(m.host, static_cast<int>(m.bytes), MPI_BYTE, m.peer_rank, m.tag,
                                         halo_comm_, &send_requests.back()),
                               "MPI_Isend(halo)");
+            ++mpi_traffic_.halo_messages_sent;
+            mpi_traffic_.halo_bytes_sent += m.bytes;
         } else {
             enqueue_write(m);
         }

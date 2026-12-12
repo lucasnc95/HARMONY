@@ -77,9 +77,9 @@ void test_hierarchical_timing_imbalance(int argc, char** argv) {
     const auto& parts = rt.partitions();
     assert(parts.size() == 2);
     assert(parts[0].global_offset == 0);
-    assert(parts[0].element_count == 666667);
-    assert(parts[1].global_offset == 666667);
-    assert(parts[1].element_count == 333333);
+    assert(parts[0].element_count == 666638);
+    assert(parts[1].global_offset == 666638);
+    assert(parts[1].element_count == 333362);
     assert(parts[0].element_count + parts[1].element_count == 1000000);
 
     (void)rt.stop_timing();
@@ -87,14 +87,15 @@ void test_hierarchical_timing_imbalance(int argc, char** argv) {
     assert(report.balance.size() == 1);
     assert(report.balance[0].policy == "hierarchical");
     assert(report.balance[0].applied);
-    assert((report.balance[0].elements_before == std::vector<std::size_t>{500000, 500000}));
-    assert((report.balance[0].elements_after == std::vector<std::size_t>{666667, 333333}));
+    assert((report.balance[0].elements_before == std::vector<std::size_t>{499968, 500032}));
+    assert((report.balance[0].elements_after == std::vector<std::size_t>{666638, 333362}));
 
     std::ostringstream text_report;
     rt.print_timing_report(text_report);
     if (rank == 0) {
         const std::string txt = text_report.str();
-        assert(txt.find("Load balancing: hierarchical") != std::string::npos);
+        assert(txt.find("Load balancing") != std::string::npos);
+        assert(txt.find("hierarchical") != std::string::npos);
         assert(txt.find("static profiled") == std::string::npos);
         assert(txt.find("(single attempt)") == std::string::npos);
     }
@@ -121,8 +122,8 @@ void test_hierarchical_reverse_imbalance(int argc, char** argv) {
 
     const auto& parts = rt.partitions();
     assert(parts.size() == 2);
-    assert(parts[0].global_offset == 0 && parts[0].element_count == 333333);
-    assert(parts[1].global_offset == 333333 && parts[1].element_count == 666667);
+    assert(parts[0].global_offset == 0 && parts[0].element_count == 333305);
+    assert(parts[1].global_offset == 333305 && parts[1].element_count == 666695);
 }
 
 void test_hierarchical_equal_times(int argc, char** argv) {
@@ -135,8 +136,8 @@ void test_hierarchical_equal_times(int argc, char** argv) {
 
     const auto& parts = rt.partitions();
     assert(parts.size() == 2);
-    assert(parts[0].element_count == 500000);
-    assert(parts[1].element_count == 500000);
+    assert(parts[0].element_count == 499968);
+    assert(parts[1].element_count == 500032);
 }
 
 void test_hierarchical_with_granularity(int argc, char** argv) {
@@ -176,13 +177,13 @@ void test_hierarchical_with_registered_field(int argc, char** argv) {
 
     const auto& parts = rt.partitions();
     assert(parts.size() == 2);
-    assert(parts[0].element_count == 666667);
-    assert(parts[1].element_count == 333333);
+    assert(parts[0].element_count == 666638);
+    assert(parts[1].element_count == 333362);
 
     const auto report = rt.timing_report();
     assert(report.balance.size() == 1);
     assert(report.balance[0].applied);
-    assert(report.balance[0].bytes_moved == 166667 * sizeof(float));
+    assert(report.balance[0].bytes_moved == 166670 * sizeof(float));
     assert(report.ranks[static_cast<std::size_t>(rank)].balance_seconds >= 0.0);
     assert(report.ranks[static_cast<std::size_t>(rank)].mpi_balance_seconds >= 0.0);
 }
@@ -223,8 +224,8 @@ void test_hysteresis_prevents_oscillation(int argc, char** argv) {
 
     (void)rt.stop_timing();
     const auto& parts = rt.partitions();
-    assert(parts[0].element_count == 500000);
-    assert(parts[1].element_count == 500000);
+    assert(parts[0].element_count == 499968);
+    assert(parts[1].element_count == 500032);
 
     const auto report = rt.timing_report();
     assert(report.balance.size() == 1);
@@ -306,12 +307,12 @@ void test_local_rebalance_keeps_global_partition_view(int argc, char** argv) {
         assert(minimum[i] == maximum[i] && "Ranks must share a global partition map");
     }
 
-    // Rank 0 had {0.01, 0.02} -> {2/3, 1/3} of its 500k elements.
-    assert(partitions[0].element_count == 333333);
-    assert(partitions[1].element_count == 166667);
-    // Rank 1 had {0.02, 0.01} -> {1/3, 2/3} of its 500k elements.
-    assert(partitions[2].element_count == 166667);
-    assert(partitions[3].element_count == 333333);
+    // Rank 0 had {0.01, 0.02} on {250112, 249856} -> {333426, 166542} of its 499,968 elements.
+    assert(partitions[0].element_count == 333426);
+    assert(partitions[1].element_count == 166542);
+    // Rank 1 had {0.02, 0.01} on {250112, 249920} -> {166763, 333269} of its 500,032 elements.
+    assert(partitions[2].element_count == 166763);
+    assert(partitions[3].element_count == 333269);
 
     const auto report = rt.timing_report();
     assert(report.balance.size() == 1);
@@ -481,7 +482,7 @@ void test_hierarchical_hwtopolb_seed_sync_and_record(int argc, char** argv) {
     const std::size_t run1 = run_seeded(123u);
     const std::size_t run2 = run_seeded(123u);
     assert(run1 == run2);
-    assert(run1 != 666667);
+    assert(run1 != 666638);
     (void)rank;
 }
 

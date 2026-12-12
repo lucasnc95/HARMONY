@@ -151,18 +151,24 @@ void Runtime::Impl::gather(FieldHandle field, void* host_dst, std::size_t bytes)
             for (std::size_t done = 0; done < part_bytes;) {
                 const std::size_t chunk = std::min(part_bytes - done, kGatherStagingBytes);
 
+                cl_event read_ev = nullptr;
                 if (rank_ == 0) {
                     detail::check_cl(
                         clEnqueueReadBuffer(local_devices_[d].transfer_queue, rf.replicas[d], CL_TRUE,
                                             part_off_bytes + done, chunk, dst + part_off_bytes + done,
-                                            0, nullptr, nullptr),
+                                            0, nullptr, &read_ev),
                         "clEnqueueReadBuffer(gather root direct)");
+                    track_transfer_event(d, read_ev, CopyKind::gather_read, chunk);
+                    clReleaseEvent(read_ev);
                 } else {
                     detail::check_cl(
                         clEnqueueReadBuffer(local_devices_[d].transfer_queue, rf.replicas[d], CL_TRUE,
                                             part_off_bytes + done, chunk, staging.data(),
-                                            0, nullptr, nullptr),
+                                            0, nullptr, &read_ev),
                         "clEnqueueReadBuffer(gather staging)");
+                    track_transfer_event(d, read_ev, CopyKind::gather_read, chunk);
+                    clReleaseEvent(read_ev);
+                    mpi_traffic_.gather_bytes_sent += chunk;
 
                     for (std::size_t sent = 0; sent < chunk;) {
                         const int mpi_chunk = mpi_chunk_size(chunk - sent);
@@ -183,6 +189,7 @@ void Runtime::Impl::gather(FieldHandle field, void* host_dst, std::size_t bytes)
                                                dp.owning_rank, gather_tag, comm_, MPI_STATUS_IGNORE),
                                       "MPI_Recv(gather)");
                     chunk_recvd += static_cast<std::size_t>(mpi_chunk);
+                    mpi_traffic_.gather_bytes_received += static_cast<std::size_t>(mpi_chunk);
                 }
                 recvd += chunk;
             }

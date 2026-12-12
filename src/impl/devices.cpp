@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <exception>
 #include <iostream>
@@ -51,13 +52,11 @@ void Runtime::Impl::initialize_mpi_from_runtime() {
 
 void Runtime::Impl::release_opencl_objects() {
     release_tracked_field_events();
-    for (std::deque<cl_event>& pending : pending_transfer_events_) {
-        for (cl_event ev : pending) clReleaseEvent(ev);
-        pending.clear();
-    }
-    for (std::deque<cl_event>& pending : pending_kernel_events_) {
-        for (cl_event ev : pending) clReleaseEvent(ev);
-        pending.clear();
+    for (auto* queues : {&pending_transfer_events_, &pending_kernel_events_}) {
+        for (auto& pending : *queues) {
+            for (detail::PendingCommand& cmd : pending) clReleaseEvent(cmd.event);
+            pending.clear();
+        }
     }
 
     for (auto& kv : kernels_) {
@@ -105,11 +104,7 @@ void Runtime::Impl::clear_runtime_state() {
     global_devices_.clear();
     pending_kernel_events_.clear();
     pending_transfer_events_.clear();
-    kernel_busy_total_.clear();
-    kernel_busy_window_.clear();
-    kernel_busy_until_.clear();
-    active_busy_total_.clear();
-    active_busy_until_.clear();
+    activity_.clear();
     halo_buffers_.clear();
 
     next_field_id_ = 0;
@@ -117,7 +112,7 @@ void Runtime::Impl::clear_runtime_state() {
     iteration_counter_ = 0;
     balance_window_start_iteration_ = 0;
     static_balance_attempted_ = false;
-    balance_policy_announced_ = false;
+    run_header_printed_ = false;
     balance_policy_.reset();
     topo_metrics_.reset();
 }
@@ -163,7 +158,7 @@ cl_device_id reserve_host_cores(cl_device_id dev, int reserve,
     cl_uint created = 0;
     const cl_int err = clCreateSubDevices(dev, props, 1, sub.out_ptr(), &created);
     if (err != CL_SUCCESS || created != 1 || !sub) {
-        std::cerr << "[HARMONY Warning] the OpenCL driver cannot split the CPU device (error " << err
+        std::cerr << "[HARMONY] warning: the OpenCL driver cannot split the CPU device (error " << err
                   << "); using all its compute units\n";
         return dev;
     }
@@ -350,11 +345,7 @@ void Runtime::Impl::discover_devices(const DeviceSelection& selection) {
     device_timings_.assign(n, DeviceTiming{});
     pending_kernel_events_.assign(n, {});
     pending_transfer_events_.assign(n, {});
-    kernel_busy_total_.assign(n, 0.0);
-    kernel_busy_window_.assign(n, 0.0);
-    kernel_busy_until_.assign(n, 0.0);
-    active_busy_total_.assign(n, 0.0);
-    active_busy_until_.assign(n, 0.0);
+    activity_.assign(n, detail::DeviceActivity{});
 
     gather_global_device_info();
 
@@ -444,11 +435,7 @@ void Runtime::Impl::set_simulated_devices_count(int count) noexcept {
     device_timings_.assign(n, DeviceTiming{});
     pending_kernel_events_.assign(n, {});
     pending_transfer_events_.assign(n, {});
-    kernel_busy_total_.assign(n, 0.0);
-    kernel_busy_window_.assign(n, 0.0);
-    kernel_busy_until_.assign(n, 0.0);
-    active_busy_total_.assign(n, 0.0);
-    active_busy_until_.assign(n, 0.0);
+    activity_.assign(n, detail::DeviceActivity{});
 
     simulated_devices_ = true;
     devices_discovered_ = true;
@@ -466,12 +453,18 @@ struct DeviceRecord {
     std::uint64_t global_memory;
     std::uint64_t max_buffer;
     char name[128];
+    char host[64];
 };
 
 } // namespace
 
 // Every rank learns the devices of every other rank (used by the tables).
 void Runtime::Impl::gather_global_device_info() {
+    char host[MPI_MAX_PROCESSOR_NAME] = {};
+    int host_len = 0;
+    MPI_Get_processor_name(host, &host_len);
+    for (DeviceInfo& d : devices_) d.host = host;
+
     std::vector<DeviceRecord> local(devices_.size());
     for (std::size_t i = 0; i < devices_.size(); ++i) {
         DeviceRecord& r = local[i];
@@ -484,6 +477,7 @@ void Runtime::Impl::gather_global_device_info() {
         r.global_memory = devices_[i].global_memory;
         r.max_buffer = devices_[i].max_buffer;
         std::strncpy(r.name, devices_[i].name.c_str(), sizeof(r.name) - 1);
+        std::snprintf(r.host, sizeof(r.host), "%s", host);
     }
 
     std::vector<int> counts(mpi_size_), displs(mpi_size_);
@@ -505,6 +499,7 @@ void Runtime::Impl::gather_global_device_info() {
         info.local_index = r.local_index;
         info.global_index = r.global_index;
         info.name = r.name;
+        info.host = r.host;
         info.kind = static_cast<DeviceKind>(r.kind);
         info.compute_units = r.compute_units;
         info.global_memory = r.global_memory;
@@ -515,18 +510,9 @@ void Runtime::Impl::gather_global_device_info() {
 
 void Runtime::Impl::print_devices(std::ostream& os) const {
     if (rank_ != 0) return;
-    detail::Table table({{"Dev", false}, {"Rank", false}, {"Type", false}, {"Compute units", true},
-                         {"Memory", true}, {"Largest buffer", true}, {"Name", false}});
-    for (const DeviceInfo& d : global_devices_) {
-        table.add_row({std::to_string(d.global_index), std::to_string(d.rank), detail::device_kind_name(d.kind),
-                       std::to_string(d.compute_units), detail::format_bytes(d.global_memory),
-                       detail::format_bytes(d.max_buffer), d.name});
-    }
     std::ostringstream out;
-    const int n_ranks = size();
-    out << "Devices: " << global_devices_.size() << " on " << n_ranks
-        << (n_ranks == 1 ? " MPI process" : " MPI processes") << "\n";
-    table.print(out, "  ");
+    out << "Devices\n";
+    device_table(false).print(out, "  ");
     os << out.str() << std::flush;
 }
 

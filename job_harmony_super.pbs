@@ -63,16 +63,12 @@ done
 # 3. Per-rank GPU & MIG check via upstream rank_wrapper.sh
 rank_wrapper="$HARMONY_ROOT/scripts/pbs/rank_wrapper.sh"
 echo "=== Checking Per-Rank GPUs and MIG Status ==="
-if ! run_mpi "$rank_wrapper" --gpu-pin "${GPU_PIN:-}" --check-gpus -- true < /dev/null; then
+if ! run_mpi bash "$rank_wrapper" --check-gpus -- true < /dev/null; then
     echo "Error: Per-rank GPU / MIG verification failed; aborting before preflight." >&2
     exit 1
 fi
 
-rank_prefix=("$rank_wrapper")
-if [[ -n "${GPU_PIN:-}" ]]; then
-    rank_prefix+=(--gpu-pin "$GPU_PIN")
-fi
-rank_prefix+=(--)
+rank_prefix=(bash "$rank_wrapper" --)
 
 # 4. Output directory isolation
 output_dir="$HARMONY_ROOT/results/variance_run_${PBS_JOBID:-manual_$(date +%Y%m%d_%H%M%S)}"

@@ -45,6 +45,9 @@ def parse_args(argv):
             break
 
     if binary_index == -1:
+        for i, arg in enumerate(argv):
+            if "rank_wrapper" in os.path.basename(arg):
+                return argv[i], argv[i + 1 :]
         if len(argv) > 0:
             return argv[0], argv[1:]
         return None, []

@@ -134,6 +134,7 @@ struct DeviceSelection {
 
 struct DeviceInfo {
     int rank{0};
+    std::string host;                // host name of the owning MPI process
     int local_index{-1};
     int global_index{-1};
     std::string name;
@@ -201,6 +202,12 @@ struct FieldSpec {
     BufferUsage usage = BufferUsage::read_write;
     const void* host_ptr = nullptr;  // optional initial data
     RedistributionDependency redistribution = RedistributionDependency::proportional;
+};
+
+// Description of the application, shown in the run header.
+struct RunInfo {
+    std::string application;                                      // e.g. "cardiac_tissue"
+    std::vector<std::pair<std::string, std::string>> parameters;  // name, value (in order)
 };
 
 struct KernelSpec {
@@ -324,17 +331,77 @@ struct ExecutionStep {
 // Every time covers the interval between start_timing() and stop_timing().
 // ---------------------------------------------------------------------------
 
-// What one device did. compute + transfer + idle = wall time (kernels and
-// transfers that overlap are counted once, as compute).
+// Exclusive activity of one device over an interval, from OpenCL profiling
+// events: kernel + halo + migration + gather + other + idle = the interval.
+// Commands that overlap are counted once, with priority to kernels, then
+// halo, migration, gather and other copies.
+struct DeviceActivityTimes {
+    double kernel_seconds{0.0};     // OpenCL kernels running
+    double halo_seconds{0.0};       // halo copies (reads, writes and device-to-device copies)
+    double migration_seconds{0.0};  // data migration after a rebalance
+    double gather_seconds{0.0};     // reads of Runtime::gather()
+    double other_seconds{0.0};      // other copies
+    double wait_seconds{0.0};       // idle: no command running (waiting for other devices, MPI or the host)
+
+    double transfer_seconds() const { return halo_seconds + migration_seconds + gather_seconds + other_seconds; }
+};
+
+// Kind of a copy between host and device memory (or between devices).
+enum class CopyKind : int {
+    halo_read,        // device -> host, halo for another process or context
+    halo_write,       // host -> device, halo from another process or context
+    halo_copy,        // device -> device, same OpenCL context
+    migration_read,   // device -> host, data migration
+    migration_write,  // host -> device, data migration
+    gather_read,      // device -> host, Runtime::gather()
+    other,
+    count
+};
+
+// One kernel on one device.
+struct KernelStats {
+    std::string name;
+    std::size_t launches{0};  // NDRange launches (a step may launch a kernel more than once per device)
+    double seconds{0.0};      // sum of the launch durations
+};
+
+// One kind of copy on one device.
+struct CopyStats {
+    CopyKind kind{CopyKind::other};
+    std::size_t count{0};
+    std::size_t bytes{0};
+    double seconds{0.0};  // sum of the copy durations
+};
+
+// What one device did between start_timing() and stop_timing() (or until now).
 struct DeviceReport {
     int global_index{-1};
     int rank{-1};
     std::string name;
     DeviceKind kind{DeviceKind::all};
     std::size_t elements{0};       // size of its partition at the end
-    double compute_seconds{0.0};   // OpenCL kernels running
-    double transfer_seconds{0.0};  // copies host <-> device (halos, migration)
-    double idle_seconds{0.0};      // neither
+    DeviceActivityTimes activity;  // adds up to the wall time
+    std::vector<KernelStats> kernels;  // every kernel launched on the device
+    std::vector<CopyStats> copies;     // every kind of copy made on the device
+    std::size_t commands{0};           // kernels and copies completed
+    double queue_seconds{0.0};         // sum over commands of (start - enqueue): time in the queue,
+                                       // including the wait for the commands it depends on
+    double queue_max_seconds{0.0};     // longest time in the queue of one command
+    // Same values grouped as before (kept for compatibility):
+    double compute_seconds{0.0};   // = activity.kernel_seconds
+    double transfer_seconds{0.0};  // = activity.transfer_seconds()
+    double idle_seconds{0.0};      // = activity.wait_seconds
+};
+
+// MPI traffic of one process.
+struct MpiTraffic {
+    std::size_t halo_messages_sent{0};
+    std::size_t halo_bytes_sent{0};
+    std::size_t halo_bytes_received{0};
+    std::size_t migration_bytes_sent{0};
+    std::size_t migration_bytes_received{0};
+    std::size_t gather_bytes_sent{0};
+    std::size_t gather_bytes_received{0};
 };
 
 // How the CPU of one MPI process spent the wall time. Every field is
@@ -352,7 +419,10 @@ struct RankReport {
     double migration_seconds{0.0};      // moving data after a rebalance (without MPI)
     double balance_seconds{0.0};        // measuring and deciding (without MPI)
     double gather_seconds{0.0};         // Runtime::gather()
+    double statistics_seconds{0.0};     // collecting and printing periodic statistics
     double unmeasured_seconds{0.0};     // outside the runtime (application code, ...)
+    std::size_t peak_memory_bytes{0};   // peak resident host memory (RAM) of the process
+    MpiTraffic traffic;
 
     double mpi_seconds() const {
         return mpi_halo_seconds + mpi_migration_seconds + mpi_balance_seconds + mpi_sync_seconds;
@@ -404,7 +474,27 @@ struct TimelineReport {
     double migration_seconds{0.0};
     double balance_seconds{0.0};
     double gather_seconds{0.0};
+    double statistics_seconds{0.0};     // collecting and printing periodic statistics
     double unmeasured_seconds{0.0};
+};
+
+// A named value reported by the application (Runtime::add_result()).
+struct ApplicationResult {
+    std::string name;
+    std::string value;
+};
+
+// Statistics of one interval of the run (Runtime::set_statistics_interval):
+// iterations (first_iteration, last_iteration], counted from start_timing().
+// Every time covers only that interval; it adds up to wall_seconds.
+struct ProgressRecord {
+    std::size_t first_iteration{0};  // last iteration of the previous interval (0 at the start)
+    std::size_t last_iteration{0};
+    double start_seconds{0.0};       // start of the interval, since start_timing()
+    double wall_seconds{0.0};        // duration of the interval
+    std::string trigger;             // "interval", "balancing" or "warm-up probe"
+    std::vector<DeviceReport> devices;
+    std::vector<RankReport> ranks;
 };
 
 struct TimingReport {
@@ -414,6 +504,8 @@ struct TimingReport {
     std::vector<RankReport> ranks;
     std::vector<BalanceRecord> balance;
     TimelineReport timeline;
+    std::vector<ApplicationResult> results;
+    std::vector<ProgressRecord> progress;  // statistics of every interval printed during the run
 };
 
 } // namespace harmony

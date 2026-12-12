@@ -12,13 +12,15 @@
 //   halo.cpp            halo exchange between neighbouring partitions
 //   redistribution.cpp  data migration after a repartition, rebalance_to()
 //   balancing.cpp       automatic load-balancing policies
-//   timing.cpp          phase timers and the timing report
+//   timing.cpp          phase timers and the timing report (data)
+//   logging.cpp         everything printed: run header, balancing log, summary, CSV
 
 #ifndef HARMONY_RUNTIME_IMPL_HPP
 #define HARMONY_RUNTIME_IMPL_HPP
 
 #include "harmony/runtime.hpp"
 #include "detail/checks.hpp"
+#include "detail/format.hpp"
 #include "detail/opencl_resources.hpp"
 
 #include <CL/cl.h>
@@ -49,10 +51,70 @@ enum class Phase : int {
     migration,      // moving data after a rebalance
     balance,        // measuring and deciding a rebalance
     gather,         // Runtime::gather()
+    statistics,     // collecting and printing periodic statistics
     count
 };
 
 namespace detail {
+
+// A command whose profiling information is collected once it completes.
+struct PendingCommand {
+    cl_event event{nullptr};
+    int kernel{-1};                       // kernel id, or -1 for a copy
+    CopyKind copy{CopyKind::other};       // kind of copy (copies only)
+    std::size_t bytes{0};                 // bytes copied (copies only)
+};
+
+// Activity of one device from OpenCL profiling events.
+//
+// Busy time is kept as nested unions of command intervals:
+//   [0] kernels  [1] + halo  [2] + migration  [3] + gather  [4] + other copies (all commands)
+// The exclusive time of each activity is the difference of two consecutive
+// unions, so overlapping commands are counted once, with priority to kernels.
+struct DeviceActivity {
+    static constexpr int kUnions = 5;
+    static constexpr int kCopyKinds = static_cast<int>(CopyKind::count);
+
+    std::array<double, kUnions> total{};   // since start_timing()
+    std::array<double, kUnions> window{};  // since the last balancing decision
+    std::array<double, kUnions> until{};   // end of the last counted interval of each union
+
+    std::vector<std::size_t> kernel_launches;  // by kernel id
+    std::vector<double> kernel_seconds;        // by kernel id (sum of durations)
+    std::array<std::size_t, kCopyKinds> copy_count{};
+    std::array<std::size_t, kCopyKinds> copy_bytes{};
+    std::array<double, kCopyKinds> copy_seconds{};
+    std::size_t commands{0};
+    double queue_seconds{0.0};
+    double queue_max_seconds{0.0};
+    double queue_max_interval_seconds{0.0};  // since the last periodic statistics
+
+    void clear_totals() {
+        total.fill(0.0);
+        std::fill(kernel_launches.begin(), kernel_launches.end(), 0);
+        std::fill(kernel_seconds.begin(), kernel_seconds.end(), 0.0);
+        copy_count.fill(0);
+        copy_bytes.fill(0);
+        copy_seconds.fill(0.0);
+        commands = 0;
+        queue_seconds = 0.0;
+        queue_max_seconds = 0.0;
+        queue_max_interval_seconds = 0.0;
+    }
+};
+
+// Union that a copy belongs to first (see DeviceActivity).
+inline int copy_category(CopyKind kind) {
+    switch (kind) {
+        case CopyKind::halo_read:
+        case CopyKind::halo_write:
+        case CopyKind::halo_copy: return 1;
+        case CopyKind::migration_read:
+        case CopyKind::migration_write: return 2;
+        case CopyKind::gather_read: return 3;
+        default: return 4;
+    }
+}
 
 // A field argument with its access and halo resolved for one step.
 struct ResolvedFieldArg {
@@ -62,6 +124,10 @@ struct ResolvedFieldArg {
 };
 
 } // namespace detail
+
+// Exclusive activity times from the nested unions of detail::DeviceActivity
+// (kUnions values) over an interval of `wall` seconds (timing.cpp).
+DeviceActivityTimes activity_times(const double* unions, double wall);
 
 class Runtime::Impl {
 public:
@@ -120,9 +186,17 @@ public:
     void start_timing();
     double stop_timing();
     TimingReport timing_report();
+    // With interval_queue_max, DeviceReport::queue_max_seconds is the maximum
+    // since the last periodic statistics (and that maximum is reset).
+    TimingReport collect_report(bool interval_queue_max);
     void print_timing_report(std::ostream& os);
     void write_timing_report(const std::string& path);
     void set_verbose(bool verbose) { verbose_ = verbose; }
+
+    // --- logging.cpp --------------------------------------------------------
+    void set_run_info(const RunInfo& info) { run_info_ = info; }
+    void add_result(const std::string& name, const std::string& value) { results_.push_back({name, value}); }
+    void set_statistics_interval(int iterations) { statistics_interval_ = iterations > 0 ? iterations : 0; }
 
 private:
     // While alive, the CPU time is charged to `phase` (the enclosing phase is
@@ -139,6 +213,12 @@ private:
     };
     void enter_phase(Phase phase);
     void leave_phase();
+    // Seconds charged to `phase` so far, including the running part when it
+    // is the current phase.
+    double phase_seconds_now(Phase phase) const;
+    // Seconds spent computing a balancing decision (without the waits for
+    // queued kernels and for the other ranks, which have their own phases).
+    double decision_seconds_now() const { return phase_seconds_now(Phase::balance); }
 
     // --- devices.cpp --------------------------------------------------------
     void release_opencl_objects();
@@ -153,6 +233,7 @@ private:
     int owner_rank_of_global_device(int g) const;
     int local_index_of_global_device(int g) const;
     void rebuild_partitions_equal_like_wrapper();
+    std::size_t cut_unit(std::size_t parts) const;
     std::vector<DevicePartition> partitions_from_loads(const std::vector<float>& loads,
                                                        bool allow_empty = false) const;
     std::vector<float> loads_from_partitions(const std::vector<DevicePartition>& parts) const;
@@ -183,6 +264,7 @@ private:
     void record_field_events(const std::vector<ResolvedFieldArg>& fields, std::size_t local_device,
                              LaunchPart part, cl_event ev);
     void bind_kernel_args(std::size_t local_device, cl_kernel kernel, const KernelBinding& binding);
+    std::size_t default_group_size(const KernelInvocation& ki, std::size_t local_device, cl_kernel kernel);
     void wait_before_halo_exchange(HaloSync sync);
     std::vector<FieldHandle> fields_with_role(const ExecutionStep& step, StepFieldRole role) const;
     std::vector<FieldHandle> fields_used_by(const ExecutionStep& step) const;
@@ -196,8 +278,8 @@ private:
 
     // Kernel statistics: durations (sum) and busy time (union of the kernel
     // intervals of a device) go to the totals and to the balance window.
-    void append_balance_window_kernel_events(std::size_t local_device, cl_event ev);
-    void track_transfer_event(std::size_t local_device, cl_event ev);
+    void append_balance_window_kernel_events(std::size_t local_device, cl_event ev, int kernel);
+    void track_transfer_event(std::size_t local_device, cl_event ev, CopyKind kind, std::size_t bytes);
     void update_balance_window_events(bool wait);
     void reset_balance_window_events();
     std::vector<double> compute_balance_window_elapsed_local();
@@ -263,9 +345,14 @@ private:
     void load_profiling_data(const std::string& profiling_file);
     double get_migration_overhead(std::size_t volume) const;
 
-    // --- timing.cpp ---------------------------------------------------------
-    void print_balance_policy(const AutoBalancePolicy& policy);
+    // --- logging.cpp --------------------------------------------------------
+    void print_run_header(const ExecutionStep& step);
     void print_balance_interval_metrics(BalanceRecord record);
+    // Collective: prints the cumulative statistics on rank 0 (and keeps them
+    // for the CSV report).
+    void print_statistics(const char* trigger);
+    void print_statistics_tables(std::ostream& out, const TimingReport& r, const std::string& indent) const;
+    detail::Table device_table(bool with_partition) const;
 
     // --- state --------------------------------------------------------------
     bool mpi_initialized_by_runtime_{false};
@@ -297,21 +384,17 @@ private:
 
     // Device statistics, per local device. "Busy" times are unions of the
     // profiled intervals (overlapping commands count once).
-    std::vector<std::deque<cl_event>> pending_kernel_events_;
-    std::vector<std::deque<cl_event>> pending_transfer_events_;
-    std::vector<double> kernel_busy_total_;
-    std::vector<double> kernel_busy_window_;   // since the last balancing attempt
-    std::vector<double> active_busy_total_;    // kernels or transfers
-    std::vector<double> kernel_busy_until_;    // end of the last counted interval
-    std::vector<double> active_busy_until_;
+    std::vector<std::deque<detail::PendingCommand>> pending_kernel_events_;
+    std::vector<std::deque<detail::PendingCommand>> pending_transfer_events_;
+    std::vector<detail::DeviceActivity> activity_;
 
     // Load balancing.
     std::vector<float> current_loads_;  // cumulative
     std::vector<DeviceTiming> device_timings_;
     bool static_balance_attempted_{false};  // static modes: one attempt per run
-    bool balance_policy_announced_{false};
     std::optional<AutoBalancePolicy> balance_policy_;  // last policy seen (for the report)
     std::size_t balance_window_start_iteration_{0};    // iteration the balance window started
+    double balance_window_start_time_{0.0};            // MPI_Wtime() when the balance window started
     std::vector<detail::ProfileSegment> profiling_data_;
     bool profiling_loaded_{false};
     std::string profiling_file_loaded_;
@@ -327,8 +410,8 @@ private:
     // leak into the report.
     struct TimingSnapshot {
         std::array<double, static_cast<int>(Phase::count)> phase_seconds{};
-        std::vector<double> kernel_busy;
-        std::vector<double> active_busy;
+        std::vector<detail::DeviceActivity> activity;
+        MpiTraffic traffic;
         std::size_t iterations{0};
         std::size_t balance_records{0};
     };
@@ -336,6 +419,14 @@ private:
     std::size_t timing_start_iteration_{0};
     std::vector<BalanceRecord> balance_log_;
     bool verbose_{true};
+    bool run_header_printed_{false};
+    int statistics_interval_{0};                 // iterations between statistics (0 = off)
+    std::size_t last_statistics_iteration_{static_cast<std::size_t>(-1)};
+    std::vector<ProgressRecord> progress_;       // statistics of every interval printed so far
+    std::optional<TimingReport> last_statistics_report_;  // cumulative counters at the last print
+    MpiTraffic mpi_traffic_;                     // this rank, since start_timing()
+    RunInfo run_info_;
+    std::vector<ApplicationResult> results_;
     int balance_attempts_{0};
     bool devices_discovered_{false};
     bool simulated_devices_{false};

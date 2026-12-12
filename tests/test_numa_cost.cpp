@@ -234,8 +234,8 @@ void test_numa_skip_rebalance_when_cost_high(int argc, char** argv) {
     std::cout.rdbuf(old_buf);
     const std::string out_str = captured.str();
 
-    assert(rt.partitions()[0].element_count == 500000);
-    assert(rt.partitions()[1].element_count == 500000);
+    assert(rt.partitions()[0].element_count == 499968);
+    assert(rt.partitions()[1].element_count == 500032);
     if (rank == 0) {
         assert(out_str.find("[NUMA] migration cost exceeds gain threshold, skipping rebalance") != std::string::npos);
     }
@@ -247,7 +247,7 @@ void test_numa_skip_rebalance_when_cost_high(int argc, char** argv) {
     rt.set_verbose(false);
     rt.set_simulated_times({0.001, 0.010});
     rt.execute(step);
-    assert(rt.partitions()[0].element_count > 500000);
+    assert(rt.partitions()[0].element_count > 499968);
     assert(rt.partitions()[0].element_count + rt.partitions()[1].element_count == 1000000);
 
     (void)rt.stop_timing();
@@ -305,8 +305,8 @@ void test_mpi_skip_rebalance_when_cost_high(int argc, char** argv) {
     rt.set_simulated_times({0.0010, 0.010});
     rt.execute(step);
 
-    assert(rt.partitions()[0].element_count == 500000);
-    assert(rt.partitions()[1].element_count == 500000);
+    assert(rt.partitions()[0].element_count == 499968);
+    assert(rt.partitions()[1].element_count == 500032);
     const auto report = rt.timing_report();
     assert(report.balance.size() == 1);
     assert(!report.balance[0].applied);
@@ -352,8 +352,8 @@ void test_divergent_numa_consensus(int argc, char** argv) {
     rt.set_simulated_times({0.0010, 0.010});
     rt.execute(step);
 
-    assert(rt.partitions()[0].element_count == 500000);
-    assert(rt.partitions()[1].element_count == 500000);
+    assert(rt.partitions()[0].element_count == 499968);
+    assert(rt.partitions()[1].element_count == 500032);
     const auto report = rt.timing_report();
     assert(report.balance.size() == 1);
     assert(!report.balance[0].applied);
@@ -392,8 +392,8 @@ void test_divergent_contention_proposal(int argc, char** argv) {
         .build();
 
     rt.execute(step);
-    assert(rt.partitions()[0].element_count == 500000);
-    assert(rt.partitions()[1].element_count == 500000);
+    assert(rt.partitions()[0].element_count == 499968);
+    assert(rt.partitions()[1].element_count == 500032);
 }
 
 void test_divergent_balance_inputs_fail_collectively(int argc, char** argv) {

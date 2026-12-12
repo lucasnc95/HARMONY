@@ -193,6 +193,9 @@ struct RegisteredKernel {
     KernelSpec spec;
     std::vector<cl_program> programs_per_platform;
     std::vector<cl_kernel> kernels_per_local_device;
+    // Work-group size used when the application does not give one, per local
+    // device (0 = not chosen yet). See Runtime::Impl::default_group_size.
+    std::vector<std::size_t> group_size_per_local_device;
 };
 
 // Linear segment of the migration-cost model: cost = m * bytes + b,
@@ -244,6 +247,18 @@ inline bool event_interval(cl_event ev, double& start, double& end) {
     if (e0 != CL_SUCCESS || e1 != CL_SUCCESS || t1 < t0) return false;
     start = static_cast<double>(t0) * 1.0e-9;
     end = static_cast<double>(t1) * 1.0e-9;
+    return true;
+}
+
+// Enqueue, start and end times of a completed command, in seconds of the
+// device clock. Returns false if the profiling information is unavailable.
+inline bool event_times(cl_event ev, double& queued, double& start, double& end) {
+    cl_ulong tq = 0;
+    if (clGetEventProfilingInfo(ev, CL_PROFILING_COMMAND_QUEUED, sizeof(cl_ulong), &tq, nullptr) != CL_SUCCESS) {
+        return false;
+    }
+    if (!event_interval(ev, start, end)) return false;
+    queued = static_cast<double>(tq) * 1.0e-9;
     return true;
 }
 

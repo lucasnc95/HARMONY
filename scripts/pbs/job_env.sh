@@ -85,9 +85,3 @@ run_mpi() {
     # shellcheck disable=SC2086
     $LAUNCHER "$@"
 }
-
-# Which CPUs each rank may use, and the RAM of its node (diagnostic only).
-echo "Per-rank CPU affinity and memory:"
-# shellcheck disable=SC2016
-run_mpi bash -c 'echo "  $(hostname): CPUs $(grep Cpus_allowed_list /proc/self/status | cut -f2), node RAM $(awk "/MemTotal/ {printf \"%.1f GB\", \$2/1048576}" /proc/meminfo)"' \
-    || echo "  (could not run the affinity check)"

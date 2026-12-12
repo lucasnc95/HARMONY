@@ -29,8 +29,8 @@ int main(int argc, char** argv) {
 
     const auto& parts = rt.partitions();
     assert(parts.size() == 2);
-    assert(parts[0].global_offset == 0 && parts[0].element_count == 500000);
-    assert(parts[1].global_offset == 500000 && parts[1].element_count == 500000);
+    assert(parts[0].global_offset == 0 && parts[0].element_count == 499968);
+    assert(parts[1].global_offset == 499968 && parts[1].element_count == 500032);
 
     if (rank == 0) {
         std::cout << "[PASS] test_hierarchical_1gpu\n";

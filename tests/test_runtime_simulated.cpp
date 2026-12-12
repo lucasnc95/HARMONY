@@ -199,25 +199,25 @@ void test_simulated_rebalance_to(int argc, char** argv) {
         auto rt = harmony::Runtime::create(argc, argv);
         rt.set_verbose(false);
         rt.set_simulated_devices_count(2);
-        rt.set_partition({1000, 1, sizeof(float), 1});
+        rt.set_partition({10240, 1, sizeof(float), 1});
 
-        auto prop = rt.create_field({"prop", 1000, 1, sizeof(float), harmony::BufferUsage::read_write, nullptr,
+        auto prop = rt.create_field({"prop", 10240, 1, sizeof(float), harmony::BufferUsage::read_write, nullptr,
                                      harmony::RedistributionDependency::proportional});
-        auto param = rt.create_field({"param", 1000, 1, sizeof(float), harmony::BufferUsage::read_only, nullptr,
+        auto param = rt.create_field({"param", 10240, 1, sizeof(float), harmony::BufferUsage::read_only, nullptr,
                                       harmony::RedistributionDependency::none});
         assert(prop.value >= 0 && param.value >= 0);
 
         rt.rebalance_to({0.25f, 1.0f});
         assert(rt.partitions().size() == 2);
-        assert(rt.partitions()[0].global_offset == 0 && rt.partitions()[0].element_count == 250);
-        assert(rt.partitions()[1].global_offset == 250 && rt.partitions()[1].element_count == 750);
+        assert(rt.partitions()[0].global_offset == 0 && rt.partitions()[0].element_count == 2560);
+        assert(rt.partitions()[1].global_offset == 2560 && rt.partitions()[1].element_count == 7680);
 
         auto report = rt.timing_report();
         assert(report.balance.size() == 1);
         assert(report.balance[0].applied);
-        assert(report.balance[0].bytes_moved == 250 * sizeof(float));
-        assert((report.balance[0].elements_before == std::vector<std::size_t>{500, 500}));
-        assert((report.balance[0].elements_after == std::vector<std::size_t>{250, 750}));
+        assert(report.balance[0].bytes_moved == 2560 * sizeof(float));
+        assert((report.balance[0].elements_before == std::vector<std::size_t>{5120, 5120}));
+        assert((report.balance[0].elements_after == std::vector<std::size_t>{2560, 7680}));
 
         // Same division -> not applied.
         rt.rebalance_to({0.25f, 1.0f});
@@ -245,15 +245,15 @@ void test_simulated_rebalance_to(int argc, char** argv) {
         rt.set_verbose(false);
         rt.set_simulated_ranks_for_testing(2);
         rt.set_simulated_devices_count(2);
-        rt.set_partition({1000, 1, sizeof(float), 1});
-        rt.create_field({"prop", 1000, 1, sizeof(float), harmony::BufferUsage::read_write, nullptr,
+        rt.set_partition({10240, 1, sizeof(float), 1});
+        rt.create_field({"prop", 10240, 1, sizeof(float), harmony::BufferUsage::read_write, nullptr,
                          harmony::RedistributionDependency::proportional});
         rt.rebalance_to({0.4f, 1.0f});
-        assert(rt.partitions()[0].owning_rank == 0 && rt.partitions()[0].element_count == 400);
-        assert(rt.partitions()[1].owning_rank == 1 && rt.partitions()[1].element_count == 600);
+        assert(rt.partitions()[0].owning_rank == 0 && rt.partitions()[0].element_count == 4096);
+        assert(rt.partitions()[1].owning_rank == 1 && rt.partitions()[1].element_count == 6144);
         auto report = rt.timing_report();
         assert(report.devices.size() == 2);
-        assert(report.balance.size() == 1 && report.balance[0].bytes_moved == 100 * sizeof(float));
+        assert(report.balance.size() == 1 && report.balance[0].bytes_moved == 1024 * sizeof(float));
     }
 }
 
@@ -286,11 +286,11 @@ void test_simulated_times_and_auto_rebalance(int argc, char** argv) {
         auto rt = harmony::Runtime::create(argc, argv);
         rt.set_verbose(false);
         rt.set_simulated_devices_count(2);
-        rt.set_partition({1000, 1, sizeof(float), 1});
+        rt.set_partition({10240, 1, sizeof(float), 1});
 
-        auto in_f = rt.create_field({"in", 1000, 1, sizeof(float), harmony::BufferUsage::read_write, nullptr,
+        auto in_f = rt.create_field({"in", 10240, 1, sizeof(float), harmony::BufferUsage::read_write, nullptr,
                                      harmony::RedistributionDependency::proportional});
-        auto out_f = rt.create_field({"out", 1000, 1, sizeof(float), harmony::BufferUsage::read_write, nullptr,
+        auto out_f = rt.create_field({"out", 10240, 1, sizeof(float), harmony::BufferUsage::read_write, nullptr,
                                       harmony::RedistributionDependency::proportional});
         auto kern = rt.create_kernel({kernel_path, "noop", ""});
 
@@ -309,12 +309,12 @@ void test_simulated_times_and_auto_rebalance(int argc, char** argv) {
         rt.set_simulated_times({0.01, 0.03});
         rt.start_timing();
         rt.execute(step);  // iter 1: before interval
-        assert(rt.partitions()[0].element_count == 500);
-        assert(rt.partitions()[1].element_count == 500);
+        assert(rt.partitions()[0].element_count == 5120);
+        assert(rt.partitions()[1].element_count == 5120);
 
-        rt.execute(step);  // iter 2: triggers rebalance (3x throughput on dev 0 -> 750 / 250)
-        assert(rt.partitions()[0].element_count == 750);
-        assert(rt.partitions()[1].element_count == 250);
+        rt.execute(step);  // iter 2: triggers rebalance (3x throughput on dev 0 -> 7680 / 2560)
+        assert(rt.partitions()[0].element_count == 7680);
+        assert(rt.partitions()[1].element_count == 2560);
         assert(!rt.device_timings().empty());
         if (comm_size == 1) {
             assert(std::fabs(rt.device_timings()[0].kernel_seconds_last - 0.01) < 1e-12);
@@ -324,21 +324,21 @@ void test_simulated_times_and_auto_rebalance(int argc, char** argv) {
             assert(std::fabs(rt.device_timings()[0].kernel_seconds_last - expected) < 1e-12);
         }
 
-        // Iter 4 with {0.01, 0.01}: throughputs are 750/0.01 (75k) vs 250/0.01 (25k), so layout stays {750, 250}.
+        // Iter 4 with {0.01, 0.01}: throughputs are 7680/0.01 vs 2560/0.01, so layout stays {7680, 2560}.
         rt.set_simulated_times({0.01, 0.01});
         rt.execute(step);  // iter 3
         rt.execute(step);  // iter 4
-        assert(rt.partitions()[0].element_count == 750);
-        assert(rt.partitions()[1].element_count == 250);
+        assert(rt.partitions()[0].element_count == 7680);
+        assert(rt.partitions()[1].element_count == 2560);
 
         // Reset to equal partition and clear_simulated_times() -> falls back to 0.0 window times.
         rt.rebalance_to({0.5f, 1.0f});
-        assert(rt.partitions()[0].element_count == 500);
+        assert(rt.partitions()[0].element_count == 5120);
         rt.clear_simulated_times();
         rt.execute(step);  // iter 5
         rt.execute(step);  // iter 6
-        assert(rt.partitions()[0].element_count == 500);
-        assert(rt.partitions()[1].element_count == 500);
+        assert(rt.partitions()[0].element_count == 5120);
+        assert(rt.partitions()[1].element_count == 5120);
 
         const double wall = rt.stop_timing();
         assert(wall >= 0.0);
@@ -348,7 +348,7 @@ void test_simulated_times_and_auto_rebalance(int argc, char** argv) {
         assert(report.ranks.size() == static_cast<std::size_t>(comm_size));
         assert(report.balance.size() == 4);
         assert(report.balance[0].applied);
-        assert(report.balance[0].bytes_moved == 250 * sizeof(float));
+        assert(report.balance[0].bytes_moved == 2560 * sizeof(float));
         assert((report.balance[0].window_seconds == std::vector<double>{0.01, 0.03}));
         assert(!report.balance[3].applied);
         assert((report.balance[3].window_seconds == std::vector<double>{0.0, 0.0}));
@@ -356,7 +356,7 @@ void test_simulated_times_and_auto_rebalance(int argc, char** argv) {
         std::ostringstream oss;
         rt.print_timing_report(oss);
         if (rank == 0) {
-            assert(oss.str().find("HARMONY - TIMING SUMMARY") != std::string::npos);
+            assert(oss.str().find("HARMONY  summary") != std::string::npos);
         }
     }
 
@@ -366,8 +366,8 @@ void test_simulated_times_and_auto_rebalance(int argc, char** argv) {
         rt.set_verbose(false);
         rt.set_simulated_ranks_for_testing(2);
         rt.set_simulated_devices_count(2);
-        rt.set_partition({1000, 1, sizeof(float), 1});
-        auto f = rt.create_field({"u", 1000, 1, sizeof(float), harmony::BufferUsage::read_write, nullptr,
+        rt.set_partition({10240, 1, sizeof(float), 1});
+        auto f = rt.create_field({"u", 10240, 1, sizeof(float), harmony::BufferUsage::read_write, nullptr,
                                   harmony::RedistributionDependency::proportional});
         auto step = rt.step("sim_only")
             .with_balance({harmony::BalanceMode::static_threshold, 1, 0.05f, 5, "", 0})
@@ -375,8 +375,8 @@ void test_simulated_times_and_auto_rebalance(int argc, char** argv) {
             .build();
         rt.set_simulated_times({0.01, 0.03});
         rt.execute(step);
-        assert(rt.partitions()[0].element_count == 750);
-        assert(rt.partitions()[1].element_count == 250);
+        assert(rt.partitions()[0].element_count == 7680);
+        assert(rt.partitions()[1].element_count == 2560);
     }
 }
 
@@ -387,8 +387,8 @@ void test_simulated_balance_off_counts_iterations(int argc, char** argv) {
     auto rt = harmony::Runtime::create(argc, argv);
     rt.set_verbose(false);
     rt.set_simulated_devices_count(2);
-    rt.set_partition({1000, 1, sizeof(float), 1});
-    auto f = rt.create_field({"u", 1000, 1, sizeof(float), harmony::BufferUsage::read_write, nullptr,
+    rt.set_partition({10240, 1, sizeof(float), 1});
+    auto f = rt.create_field({"u", 10240, 1, sizeof(float), harmony::BufferUsage::read_write, nullptr,
                               harmony::RedistributionDependency::proportional});
 
     harmony::AutoBalancePolicy off_policy;
@@ -410,8 +410,8 @@ void test_simulated_balance_off_counts_iterations(int argc, char** argv) {
     const auto report = rt.timing_report();
     assert(report.iterations == 5);
     assert(report.balance.empty());
-    assert(rt.partitions()[0].element_count == 500);
-    assert(rt.partitions()[1].element_count == 500);
+    assert(rt.partitions()[0].element_count == 5120);
+    assert(rt.partitions()[1].element_count == 5120);
 
     const std::string csv_path =
         "/tmp/harmony_sim_off_" + std::to_string(static_cast<long>(getpid())) + ".csv";

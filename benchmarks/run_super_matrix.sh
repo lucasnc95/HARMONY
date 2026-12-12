@@ -175,8 +175,8 @@ fi
 
 rank_wrapper="${root_dir}/scripts/pbs/rank_wrapper.sh"
 mpi_exec_cmd=("${launcher_cmd[@]}")
-if [[ ${#launcher_cmd[@]} -gt 0 && -n "${GPU_PIN:-}" && -x "$rank_wrapper" ]]; then
-    mpi_exec_cmd+=("$rank_wrapper" --gpu-pin "$GPU_PIN" --)
+if [[ ${#launcher_cmd[@]} -gt 0 && -f "$rank_wrapper" ]]; then
+    mpi_exec_cmd+=(bash "$rank_wrapper" --)
 fi
 
 if [[ "$bench_timeout" =~ ^[0-9]+$ ]]; then
