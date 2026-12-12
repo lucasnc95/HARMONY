@@ -17,6 +17,12 @@ class TestColabBootstrap(unittest.TestCase):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.mock_bin = os.path.join(self.temp_dir.name, "mock_bin")
         os.makedirs(self.mock_bin, exist_ok=True)
+        # Pass-through mock sudo so passwordless `sudo -n true` paths run
+        # unprivileged with mock_bin preserved on PATH instead of real sudo.
+        self._create_mock(
+            "sudo",
+            'while [[ "${1:-}" == -* ]]; do shift; done\nexec "$@"',
+        )
 
     def tearDown(self):
         self.temp_dir.cleanup()
@@ -33,6 +39,26 @@ class TestColabBootstrap(unittest.TestCase):
         env = os.environ.copy()
         env["BOOTSTRAP_SKIP_APT"] = "1"
         env["PATH"] = f"{self.mock_bin}:{env['PATH']}"
+
+        isolated_home = os.path.join(self.temp_dir.name, "home")
+        isolated_etc = os.path.join(self.temp_dir.name, "etc")
+        isolated_env_file = os.path.join(isolated_etc, "environment")
+        isolated_profile_dir = os.path.join(isolated_etc, "profile.d")
+        isolated_vendor_dir = os.path.join(isolated_etc, "OpenCL", "vendors")
+
+        os.makedirs(isolated_home, exist_ok=True)
+        os.makedirs(isolated_profile_dir, exist_ok=True)
+        os.makedirs(isolated_vendor_dir, exist_ok=True)
+        for path in (isolated_env_file, os.path.join(isolated_home, ".bashrc")):
+            if not os.path.exists(path):
+                with open(path, "a", encoding="utf-8"):
+                    pass
+
+        env["HOME"] = isolated_home
+        env["ENV_FILE"] = isolated_env_file
+        env["OPENMPI_PROFILE_DIR"] = isolated_profile_dir
+        env["OPENCL_VENDOR_DIR"] = isolated_vendor_dir
+
         if extra_env:
             env.update(extra_env)
 
@@ -265,6 +291,57 @@ class TestColabBootstrap(unittest.TestCase):
             "clinfo",
         ]:
             self.assertIn(pkg, apt_invocations, f"Package {pkg} was not requested via apt-get")
+
+    def test_passwordless_sudo_mock_isolates_apt_and_icd(self):
+        """With sudo -n true succeeding via mock sudo, apt-get mock runs and nvidia.icd is removable."""
+        sudo_log = os.path.join(self.temp_dir.name, "sudo.log")
+        apt_log = os.path.join(self.temp_dir.name, "apt.log")
+        vendor_dir = os.path.join(self.temp_dir.name, "sudo_vendors")
+
+        self._create_mock(
+            "sudo",
+            f"echo \"$*\" >> '{sudo_log}'\n"
+            'while [[ "${1:-}" == -* ]]; do shift; done\n'
+            'exec "$@"',
+        )
+        self._create_mock("apt-get", f"echo \"$*\" >> '{apt_log}'\nexit 0")
+        self._create_mock("nvidia-smi", "echo 'Tesla T4, 535.104.05, 15360 MiB'")
+        mock_clinfo = (
+            "if [[ \"${1:-}\" == \"-l\" ]]; then\n"
+            "  echo 'Platform #0: NVIDIA CUDA'\n"
+            "  echo ' `-- Device #0: Tesla T4'\n"
+            "else\n"
+            "  echo 'Device Type: CL_DEVICE_TYPE_GPU'\n"
+            "fi\n"
+        )
+        self._create_mock("clinfo", mock_clinfo)
+
+        res = self._run_bootstrap(
+            extra_env={
+                "BOOTSTRAP_SKIP_APT": "0",
+                "OPENCL_VENDOR_DIR": vendor_dir,
+            }
+        )
+        self.assertEqual(res.returncode, 0, f"Failed with: {res.stderr}\n{res.stdout}")
+
+        self.assertTrue(os.path.isfile(apt_log), "apt-get mock was not invoked")
+        with open(apt_log, "r", encoding="utf-8") as f:
+            apt_invocations = f.read()
+        self.assertIn("update -qq", apt_invocations)
+        self.assertIn("ocl-icd-opencl-dev", apt_invocations)
+
+        if os.geteuid() != 0:
+            self.assertTrue(os.path.isfile(sudo_log), "mock sudo was not invoked")
+            with open(sudo_log, "r", encoding="utf-8") as f:
+                sudo_invocations = f.read()
+            self.assertIn("-n true", sudo_invocations)
+            self.assertIn("-n apt-get", sudo_invocations)
+
+        icd_file = os.path.join(vendor_dir, "nvidia.icd")
+        self.assertTrue(os.path.isfile(icd_file), f"Expected {icd_file} to exist")
+        self.assertEqual(os.stat(icd_file).st_uid, os.geteuid())
+        os.remove(icd_file)
+        self.assertFalse(os.path.exists(icd_file))
 
 
 if __name__ == "__main__":
