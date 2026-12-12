@@ -1,0 +1,155 @@
+# sciflow-cicd workflow-template=profile-ci version=1
+# EVIDENCE DEMARCATION:
+# GitHub Actions hosted runners execute on virtual CPU-only environments.
+# Passing single-rank or multi-rank checks on CPU (including CPU-emulated OpenCL via POCL)
+# verifies host compilation and software execution only; it does NOT verify execution on
+# physical GPU hardware, accelerators, or multi-node cluster interconnects.
+# Real accelerator and device execution remain UNVERIFIED.
+name: "CMake MPI CI"
+on:
+  pull_request:
+  push:
+    branches:
+      - "master"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}"
+  cancel-in-progress: true
+jobs:
+  ci:
+    name: "CMake MPI CI (${{ matrix.compiler }}, ${{ matrix.ranks }}-rank)"
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: ["gcc"]
+        ranks: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: "Demarcate Host CPU vs Accelerator Verification Boundary"
+        run: |
+          echo "::notice title=Device Boundary Demarcation::GitHub Actions executes on hosted CPU runner. Device/GPU kernels tested under CPU fallbacks or OpenCL POCL do not constitute real GPU validation."
+          echo "Observed: Host compilation and CPU execution on ubuntu-24.04 with ${{ matrix.ranks }} MPI rank(s)."
+          echo "Unverified: Real GPU/accelerator hardware execution and multi-node interconnect scaling."
+      - name: "Demarcate OpenCL Runtime Boundary"
+        run: |
+          echo "::notice title=OpenCL Device Boundary::OpenCL tests execute via CPU runtime (POCL). Real GPU device kernel verification is UNVERIFIED."
+          echo "OpenCL execution uses CPU POCL runtime; physical GPU accelerator execution is unverified."
+      - name: "Set compiler environment"
+        run: |
+          if [ "${{ matrix.compiler }}" = "clang" ]; then
+            echo "CC=clang" >> "$GITHUB_ENV"
+            echo "CXX=clang++" >> "$GITHUB_ENV"
+          else
+            echo "CC=gcc" >> "$GITHUB_ENV"
+            echo "CXX=g++" >> "$GITHUB_ENV"
+          fi
+      - run: "sudo apt-get update && sudo apt-get install -y --no-install-recommends libopenmpi-dev openmpi-bin pocl-opencl-icd ocl-icd-opencl-dev opencl-headers clinfo"
+      - name: "Configure compiler cache (ccache)"
+        run: |
+          sudo apt-get install -y --no-install-recommends ccache
+          echo "/usr/lib/ccache" >> "$GITHUB_PATH"
+          echo "CCACHE_DIR=${{ github.workspace }}/.ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=500M" >> "$GITHUB_ENV"
+      - name: "Restore compiler cache (ccache)"
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: .ccache
+          key: ${{ runner.os }}-ccache-${{ matrix.compiler }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-ccache-${{ matrix.compiler }}-
+            ${{ runner.os }}-ccache-
+      - name: "Verify OpenCL CPU platform and devices"
+        run: clinfo
+      - run: "./build.sh -q lib tools examples"
+      - run: "if [ -f tests/build.sh ]; then ./build.sh -q benchmarks tests; fi"
+      - run: "mpirun --oversubscribe -np \"$MPI_RANKS\" ./examples/quickstart_stencil1d/bin/quickstart_stencil1d --n 20000 --iterations 120 --interval 20"
+        env:
+          MPI_RANKS: "${{ matrix.ranks }}"
+          OMP_NUM_THREADS: "2"
+      - run: "mpirun --oversubscribe -np \"$MPI_RANKS\" ./examples/multi_kernel/bin/multi_kernel --n 50000 --iterations 60 --interval 15"
+        env:
+          MPI_RANKS: "${{ matrix.ranks }}"
+          OMP_NUM_THREADS: "2"
+      - run: "if [ -x tests/run_tests.sh ]; then RANKS_LIST=\"$MPI_RANKS\" MPIRUN=\"mpirun --oversubscribe\" bash tests/run_tests.sh; fi"
+        env:
+          MPI_RANKS: "${{ matrix.ranks }}"
+          OMP_NUM_THREADS: "2"
+  status-check:
+    name: "status-check"
+    needs: [ci]
+    if: always()
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: "Evaluate status check"
+        env:
+          NEEDS_CONTEXT: ${{ toJson(needs) }}
+        run: |
+          python3 -c '
+          import json, sys, os
+          needs = json.loads(os.environ.get("NEEDS_CONTEXT", "{}"))
+          failed = [name for name, job in needs.items() if job.get("result") in ("failure", "cancelled")]
+          skipped = [name for name, job in needs.items() if job.get("result") == "skipped"]
+          success = [name for name, job in needs.items() if job.get("result") == "success"]
+          print(f"Status check results - success: {success}, skipped: {skipped}, failed: {failed}")
+          if failed:
+              sys.exit(f"Status check failed: {failed}")
+          print("Status check passed.")
+          '
+  extended-validation:
+    name: "Extended MPI Validation (${{ matrix.ranks }}-rank)"
+    runs-on: ubuntu-24.04
+    if: github.event_name == 'push'
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        ranks: [4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: "Demarcate OpenCL Runtime Boundary"
+        run: |
+          echo "::notice title=OpenCL Device Boundary::OpenCL tests execute via CPU runtime (POCL). Real GPU device kernel verification is UNVERIFIED."
+          echo "OpenCL execution uses CPU POCL runtime; physical GPU accelerator execution is unverified."
+      - name: "Set compiler environment"
+        run: |
+          echo "CC=gcc" >> "$GITHUB_ENV"
+          echo "CXX=g++" >> "$GITHUB_ENV"
+      - run: "sudo apt-get update && sudo apt-get install -y --no-install-recommends libopenmpi-dev openmpi-bin pocl-opencl-icd ocl-icd-opencl-dev opencl-headers clinfo"
+      - name: "Configure compiler cache (ccache)"
+        run: |
+          sudo apt-get install -y --no-install-recommends ccache
+          echo "/usr/lib/ccache" >> "$GITHUB_PATH"
+          echo "CCACHE_DIR=${{ github.workspace }}/.ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=500M" >> "$GITHUB_ENV"
+      - name: "Restore compiler cache (ccache)"
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: .ccache
+          key: ${{ runner.os }}-ccache-gcc-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-ccache-gcc-
+            ${{ runner.os }}-ccache-
+      - name: "Verify OpenCL CPU platform and devices"
+        run: clinfo
+      - run: "./build.sh -q lib tools examples"
+      - run: "if [ -f tests/build.sh ]; then ./build.sh -q benchmarks tests; fi"
+      - run: "mpirun --oversubscribe -np \"$MPI_RANKS\" ./examples/quickstart_stencil1d/bin/quickstart_stencil1d --n 20000 --iterations 120 --interval 20"
+        env:
+          MPI_RANKS: "${{ matrix.ranks }}"
+          OMP_NUM_THREADS: "2"
+      - run: "mpirun --oversubscribe -np \"$MPI_RANKS\" ./examples/multi_kernel/bin/multi_kernel --n 50000 --iterations 60 --interval 15"
+        env:
+          MPI_RANKS: "${{ matrix.ranks }}"
+          OMP_NUM_THREADS: "2"
+      - run: "if [ -x tests/run_tests.sh ]; then RANKS_LIST=\"$MPI_RANKS\" MPIRUN=\"mpirun --oversubscribe\" bash tests/run_tests.sh; fi"
+        env:
+          MPI_RANKS: "${{ matrix.ranks }}"
+          OMP_NUM_THREADS: "2"
