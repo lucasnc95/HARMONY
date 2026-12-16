@@ -22,6 +22,7 @@
 
 #include <mpi.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <iostream>
@@ -49,6 +50,8 @@ struct Options {
     float rebalance_threshold = 0.0003125f;
     std::string profiling_file = "profiling_results.txt";
     std::string output = "vtk";
+    std::string fields;  // fields to write (comma-separated; empty = all)
+    int stride = 1;      // write every stride-th point along each axis
     std::string kernel_file = KERNEL_FILE;
 };
 
@@ -58,6 +61,11 @@ const char* usage =
     "  --iterations              time steps (20000)\n"
     "  --every                   iterations between snapshots (1000)\n"
     "  --output                  output directory (vtk)\n"
+    "  --fields                  fields to write, comma-separated (all): A_antigen, MR_resting_macrophage,\n"
+    "                            MA_activated_macrophage, N_neutrophil, CH_proinflammatory_cytokine,\n"
+    "                            ND_apoptotic_neutrophil, G_protein_granules, CA_antiinflammatory_cytokine,\n"
+    "                            device, rank\n"
+    "  --stride                  write every n-th point along each axis (1): files about n^3 times smaller\n"
     "  --precision               float | double (float)\n"
     "  --device                  all | gpu | cpu (all)\n"
     "  --balance-mode            off | static | dynamic (dynamic)\n"
@@ -81,6 +89,8 @@ Options parse_options(int argc, char** argv) {
         else if (key == "--iterations") o.iterations = std::stoi(v);
         else if (key == "--every") o.every = std::stoi(v);
         else if (key == "--output") o.output = v;
+        else if (key == "--fields") o.fields = v;
+        else if (key == "--stride") o.stride = std::stoi(v);
         else if (key == "--rebalance-interval") o.rebalance_interval = std::stoi(v);
         else if (key == "--balance-warmup") o.balance_warmup = std::stoi(v);
         else if (key == "--rebalance-threshold") o.rebalance_threshold = std::stof(v);
@@ -109,7 +119,21 @@ Options parse_options(int argc, char** argv) {
 
     if (o.x <= 0 || o.y <= 0 || o.z <= 0) throw std::invalid_argument("mesh dimensions must be positive");
     if (o.iterations <= 0 || o.every <= 0) throw std::invalid_argument("--iterations and --every must be positive");
+    if (o.stride < 1) throw std::invalid_argument("--stride must be at least 1");
     return o;
+}
+
+
+// --fields: comma-separated list of the fields to write (empty = all).
+bool wanted(const std::string& fields, const std::string& name) {
+    if (fields.empty()) return true;
+    std::size_t start = 0;
+    while (start <= fields.size()) {
+        const std::size_t end = std::min(fields.find(',', start), fields.size());
+        if (fields.compare(start, end - start, name) == 0) return true;
+        start = end + 1;
+    }
+    return false;
 }
 
 template <typename T>
@@ -197,17 +221,18 @@ int run(const Options& opt, harmony::Runtime& runtime) {
             std::ostringstream title;
             title << "HARMONY HIS, iteration " << iteration;
             vtk::StructuredPoints out((std::filesystem::path(opt.output) / name).string(), title.str(), opt.x, opt.y,
-                                      opt.z, 0.1);  // deltaX = 0.1 in his.cl
+                                      opt.z, 0.1, opt.stride);  // deltaX = 0.1 in his.cl
             // Point g = x + X * (y + Y * z) stores its 8 values contiguously.
             std::vector<float> values(points);
             for (int c = 0; c < his::MALHA_TOTAL_CELULAS; ++c) {
+                if (!wanted(opt.fields, his::cell_name(c))) continue;
                 for (std::size_t g = 0; g < points; ++g) {
                     values[g] = static_cast<float>(mesh[g * his::MALHA_TOTAL_CELULAS + static_cast<std::size_t>(c)]);
                 }
                 out.add(his::cell_name(c), values);
             }
-            out.add("device", device);
-            out.add("rank", rank);
+            if (wanted(opt.fields, "device")) out.add("device", device);
+            if (wanted(opt.fields, "rank")) out.add("rank", rank);
             out.close();
         }
         ++index;

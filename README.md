@@ -1,7 +1,5 @@
 # HARMONY
 
-[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/lispz1610/HARMONY/blob/feature/migrate-to-upstream-harmony/colab/harmony_colab.ipynb)
-
 An abstraction layer over **OpenCL + MPI** that runs OpenCL kernels on a
 heterogeneous cluster (CPUs, GPUs and accelerators on several nodes) with
 **automatic load balancing**.
@@ -43,23 +41,17 @@ src/                   library (libharmony.a)
     balancing.cpp          balancing policies (threshold and profiled)
     timing.cpp             per-phase timers and the timing report (data)
     logging.cpp            run header, balancing log, summary and CSV report
+    execution_report.cpp   execution report (JSON with every measurement of a run)
   detail/                internal helpers (errors, load math, tables)
 tools/migration_profiler/  measures the migration cost (profiled policies)
-tools/topo_probe/          measures PCIe and MPI latency/bandwidth (JSON output)
-benchmarks/                kNeighbor, LeanMD, Super Job matrix runner, telemetry probe, and analyzer
-colab/                     optional Google Colab Pre-Cluster Validation scripts and notebook
-examples/                  standalone applications, each with its own build.sh
+tools/harmony_plot.py  profiler graphs of a run from its execution report (gnuplot)
+examples/              standalone applications, each with its own build.sh
   quickstart_stencil1d/  minimal example, checked against the CPU
   multi_kernel/          three kernels per step, checked against the CPU
   cardiac_tissue/        cardiac tissue with a ToR-ORd-like cell model, 2 kernels per step + VTK snapshots
   his/                   Human Immune System simulation (3D mesh) + VTK snapshots
   stencil2d/             2D stencils and a map kernel (ocean, lu, map): HARMONY vs. hand-written MPI+OpenCL
   run_checks.sh          builds and checks every example
-tests/                     C++ unit/preflight tests (tests/bin/test_*), Python harnesses, and check_invariants.sh
-docs/adr/                  Architectural Decision Records (Super Job & Pre-Cluster Validation)
-job_harmony_super.pbs      single-allocation PBS Super Job batch script
-GLOSSARY.md                domain ubiquitous language and prohibited synonyms
-CODING_STANDARDS.md        frozen core invariants, artifact names, and review standards
 ```
 
 ## Requirements
@@ -74,7 +66,7 @@ CODING_STANDARDS.md        frozen core invariants, artifact names, and review st
 ./build.sh
 ```
 
-Produces `lib/libharmony.a`, `bin/migration_profiler`, and `bin/topo_probe`. The build is
+Produces `lib/libharmony.a` and `bin/migration_profiler`. The build is
 incremental: only what changed (sources, included headers or flags) is
 recompiled.
 
@@ -83,13 +75,10 @@ Usage: ./build.sh [options] [targets]
 
 Targets (default: lib tools):
   lib        static library lib/libharmony.a
-  tools      bin/migration_profiler and bin/topo_probe
-  benchmarks bin/kneighbor and bin/leanmd (needs lib)
+  tools      bin/migration_profiler
   examples   builds every example with its own build.sh (needs lib)
-  tests      builds C++ tests into tests/bin/ with tests/build.sh (needs lib)
-  all        builds lib, tools, benchmarks, examples and tests
   install    copies include/ and lib/ to the prefix given with -p
-  clean      removes build/, lib/, bin/, examples/*/bin/ and tests/ build output
+  clean      removes build/, lib/, bin/ and the examples' build output
 
 Options:
   -r         release build (default): -O3
@@ -316,6 +305,10 @@ computation and halo exchange is unchanged.
 - `timing_report()` (collective) returns the measurements (`TimingReport`).
 - `print_timing_report()` (collective) prints the summary on rank 0.
 - `write_timing_report(path)` (collective) writes the same data as CSV.
+- `set_execution_report(path, sample_iterations = 0)` makes `print_timing_report()`
+  also write the execution report, a JSON file with every measurement of the run
+  (see [Execution report](#execution-report)); `write_execution_report(path)`
+  (collective) writes it at any time.
 
 CPU times of each MPI process are **exclusive**: when a phase starts inside
 another one, the outer phase is paused, so the phases of a process add up to
@@ -388,24 +381,37 @@ summary shows the same tables for the whole run.
 
 | Table | One row per | Content |
 |---|---|---|
-| Processes | MPI process | exclusive phases of its CPU: launching kernels, waiting for devices, preparing halos, MPI waits (halo, migration, balancing, barriers), migration, balancing decisions, gather, statistics and time outside HARMONY (they add up to the elapsed time), and peak resident memory |
-| Devices | device | elements and share of the domain; exclusive activities of the device: kernels, halo copies, migration copies, gather copies, other copies and idle time (they add up to the elapsed time); kernel time per iteration |
+| Processes | MPI process | exclusive phases of its CPU: launching kernels, waiting for devices, preparing halos, MPI waits (halo, migration, balancing, synchronization), migration, balancing decisions, gather, statistics and time outside HARMONY (they add up to the elapsed time), and peak resident memory |
+| Devices | device | elements and share of the domain; the time of the device in six exclusive parts (they add up to the elapsed time, see below); kernel time per iteration |
 | Kernels | kernel and device | launches, total and mean duration, share of the elapsed time |
 | Copies | kind of copy and device | count, volume, total and mean duration, bandwidth; kinds: halo read, halo write, halo device-to-device copy, migration read and write, gather read |
 | Command queues | device | commands completed and their time in the queue (enqueue to start, including the wait for the commands they depend on): mean, maximum and total |
 | MPI traffic | MPI process | halo messages and bytes sent and received, migration and gather bytes |
 
 Device times come from OpenCL profiling events. Commands that overlap are
-counted once in the exclusive activities, with priority to kernels, then
-halo, migration, gather and other copies. A device with a large idle time
-waits for the slowest device, for MPI or for its host process.
+counted once, with priority to kernels, then halo, migration, gather and other
+copies. The time of a device is split in six exclusive parts, the same in the
+text report, the execution report and the graphs:
+
+| Part | The device |
+|---|---|
+| `OpenCL kernels` | runs kernels |
+| `OpenCL copies` | runs copies: halo, data migration, gather, other |
+| `Wait OpenCL` | is idle while its MPI process is in OpenCL calls: enqueuing kernels and copies (halo, migration, gather) or waiting for another device |
+| `Wait MPI halo` | is idle while its MPI process waits for the halo exchange |
+| `Wait MPI other` | is idle while its MPI process waits for other MPI: load balancing (measurements, migrated data) and synchronization (barriers) |
+| `Wait host` | is idle while its MPI process runs host code: balancing decisions and statistics of HARMONY, or the application |
+
+The idle intervals of a device are placed on the clock of its process (with
+the offset measured from completed commands) and matched with the phase of the
+process at that moment.
 
 ### Summary
 
 | Section | Content |
 |---|---|
-| Run | wall time, iterations, load-balancing totals |
-| Critical path | the MPI process that drives the device with the most kernel time, with its wall time split into exclusive parts: `Kernels` (kernel time of that device), `OpenCL other` (rest of the time blocked in OpenCL: launches, copies, driver latency), `Halo` (preparing halo copies), MPI waits (`MPI halo`, `MPI migration`, `MPI balancing`, `MPI barriers`), `Migration`, `Balancing`, `Gather` and `Outside` (time outside HARMONY calls) |
+| Run | wall time, iterations, load balancing: result of the warm-up probe, balancing attempts applied, data moved and migration time |
+| Critical path | the time of the slowest device (the one with the most kernel time) in the six parts above |
 | Statistics | the tables of the statistics for the whole run (processes, devices, kernels, copies, command queues, MPI traffic) |
 | Load balancing | every decision (time per iteration measured and predicted, data moved, migration and decision time, reason) and the share of each device after every applied change |
 | Results | the values given with `add_result()` |
@@ -418,222 +424,286 @@ the slowest one.
 ### CSV report
 
 `write_timing_report(path)` writes one row type per line, each preceded by a
-header line starting with `#`: `run`, `timeline` (critical path), `device`
-(exclusive activities and command queues), `kernel`, `copy`, `process`
+header line starting with `#`: `run`, `timeline` (critical path, in the six parts), `device`
+(exclusive activities, command queues and the six parts), `kernel`, `copy`, `process`
 (phases and MPI traffic), `balance`, `progress_device`, `progress_process`,
 `progress_kernel` and `progress_copy` (the statistics of every interval
 printed during the run: first and last iteration, trigger, start and
 duration) and `result`.
 
+### Execution report
+
+`Runtime::set_execution_report(path)` (`--execution-report FILE` in every
+example) writes one JSON file per run, on rank 0, when
+`print_timing_report()` is called. It holds every measurement of the run and is
+the input of `tools/harmony_plot.py`. Times are in seconds (`_s`), sizes in
+bytes, partitions in elements. The whole run is the interval between
+`start_timing()` and `stop_timing()`.
+
+| Key | Content |
+|---|---|
+| `format`, `version`, `created` | `"harmony-execution-report"`, format version (2), UTC time of writing |
+| `application` | `name`, `command_line` (arguments of rank 0), `parameters` and `results` (`set_run_info`, `add_result`) |
+| `run` | wall time, iterations, time per iteration, MPI processes, devices, domain elements and granularity, balancing decisions and applied divisions, in total and split into warm-up probes (`warmup_probes`, `warmup_probes_applied`) and balancing attempts (`balancing_attempts`, `balancing_attempts_applied`), bytes migrated and migration time |
+| `fields` | name, elements, bytes per element, bytes, `partitioned` or `replicated` |
+| `step` | first step executed: kernels (name, source, offset, size), halos (width, fields), halo synchronization, balancing policy (mode, interval, threshold, warm-up, total iterations, migration profile) |
+| `processes` | per MPI process: rank, host, `phases` (exclusive, add up to the wall time), `cpu_s` (user + system time of all threads), `cpu_cores` (CPUs in its affinity mask), `peak_ram_bytes`, `mpi_traffic` |
+| `devices` | per device: index, rank, host, type, name, compute units, memory, largest buffer, `elements_start`, `elements` (at the end), `time` (the six parts, add up to the wall time), `activity` (exclusive, adds up to the wall time), `idle_while` (`activity.idle_s` split by the phase of its MPI process: enqueuing, waiting for another device, MPI halo, migration, balancing, ...), commands, time in the queue (sum and maximum), `kernels` (launches and time of each kernel), `copies` (count, bytes and time of each kind) |
+| `partitions_start`, `partitions_end` | device, rank, first element and number of elements of every partition |
+| `critical_path` | the slowest device: rank, device, wall time and `time` (the six parts) |
+| `balancing` | every decision: iteration, warm-up probe, policy, applied, reason, measured window (iterations and kernel time of each device), time per iteration before and expected after, elements of each device before and after, bytes moved, decision and migration time |
+| `intervals` | consecutive intervals that cover the whole run: first and last iteration, `trigger` (`interval`, `balancing`, `warm-up probe` or `end`), start, duration and the same `processes` and `devices` counters measured in that interval only; the `end` interval can hold no iteration (first > last): the wait for the last commands in `stop_timing()` |
+
+Time of a device: `opencl_kernels_s`, `opencl_copies_s`, `wait_opencl_s`,
+`wait_mpi_halo_s`, `wait_mpi_other_s`, `wait_host_s`.
+Phases of a process: `opencl_launch_s`, `opencl_wait_s`, `halo_s`,
+`mpi_halo_s`, `mpi_migration_s`, `mpi_balance_s`, `mpi_sync_s`,
+`migration_s`, `balance_s`, `gather_s`, `statistics_s`, `outside_harmony_s`.
+Device activity: `kernel_s`, `halo_s`, `migration_s`, `gather_s`,
+`other_copies_s`, `idle_s`. Kinds of copy: `halo_read`, `halo_write`,
+`halo_copy`, `migration_read`, `migration_write`, `gather_read`, `other`.
+
+Intervals end every `sample_iterations` iterations and at every balancing
+decision. With `sample_iterations = 0` the statistics interval is used if set,
+otherwise 1/20 of the iterations given in the balancing policy
+(`total_iterations`), otherwise 100. Without periodic statistics, every process keeps its counters
+at the end of each interval and the processes exchange them only when the
+report is written, so sampling does not synchronize the processes. With
+periodic statistics, every interval gathers the counters of every process
+(MPI collectives, reported as `mpi_sync_s`) to print them.
+
+### Graphs
+
+```bash
+tools/harmony_plot.py run.json -o graphs/
+tools/harmony_plot.py off.json dyn.json --label "2 nodes: No balancing" --label "2 nodes: Dynamic, threshold" \
+    --title "Cardiac (ToR-ORd)" -o graphs/
+```
+
+Needs Python 3 and gnuplot (cairo terminals). It draws, in PDF and PNG:
+
+- `critical_path`: the time of the slowest device of every configuration;
+- `devices`: the time of every device of every configuration;
+- `intervals_<label>`: the time of every device in each iteration interval,
+  in % of the interval; ◇ marks the interval ended by the warm-up probe and
+  ◆ the intervals ended by a balancing attempt;
+- `load_balancing`: the domain share of every device over the iterations,
+  with the warm-up probe (dashed line) and the balancing attempts (applied:
+  solid line, kept: dotted line).
+
+The first three graphs split the time of a device in the six parts of the
+reports, with the same colors and the same legend.
+
+Reports with the same `--label` are runs of one configuration: the graphs use
+the run closest to the mean time. The default label is
+`<N> node(s): <balancing policy>`.
+
 ### Example
 
-HIS, 8 × 8 × 40 points, 2 MPI processes, warm-up probe at iteration 10,
-dynamic threshold balancing every 50 iterations, statistics every 50
-iterations:
+stencil2d lu, 512 × 512 elements, 100 iterations, 2 MPI processes on one
+machine, each with one CPU device (PoCL with 1 and 2 compute units), warm-up
+probe at iteration 10, dynamic threshold balancing every 50 iterations,
+statistics every 50 iterations:
+
+```bash
+mpirun -np 1 -x POCL_CPU_MAX_CU_COUNT=1 $APP : -np 1 -x POCL_CPU_MAX_CU_COUNT=2 $APP
+```
+
+with `APP="stencil2d/bin/stencil2d --impl harmony --gather 0 --kernel lu --nx 512 --ny 512 --iters 100 --balance-mode dynamic --balance-strategy threshold --rebalance-threshold 0.05 --balance-warmup 10 --rebalance-interval 50 --stats-interval 50"`.
 
 ```
 ====================================================================================================
-HARMONY  his
+HARMONY  stencil2d lu
 ====================================================================================================
 Application
-  Mesh                    8 x 8 x 40 points
-  Cell types              8 per point
+  Kernel                  lu_update_2d_heavy_flat
+  Grid                    512 x 512
   Precision               float
+  Flops per element       256 (64 x 1 chains)
   Iterations              100
 Execution
   MPI processes           2
   Devices                 2
-  Domain                  2,560 elements, granularity 64
-  Data per device         160.0 KiB (3 fields)
-  Step                    his-step-a-from-b: ProcessarPontos
-  Halo exchange           64 elements: malha_b
+  Domain                  262,144 elements, granularity 512
+  Data per device         2.0 MiB (2 fields)
+  Step                    a_to_b: lu_update_2d_heavy_flat
+  Halo exchange           512 elements: a
   Halo synchronization    overlap
   Load balancing          dynamic threshold
   Warm-up probe           iteration 10
   Balancing schedule      every 50 iterations
   Threshold               0.05
 Devices
-  Dev  Rank  Host  Type  Compute units   Memory  Max buffer  Elements   Share  Name
-  ---  ----  ----  ----  -------------  -------  ----------  --------  ------  ------------------------------------
-  0    0     vm    CPU               4  3.1 GiB     1.0 GiB     1,280  50.0 %  cpu-skylake-avx512-Intel(R) Xeon(...
-  1    1     vm    CPU               4  3.1 GiB     1.0 GiB     1,280  50.0 %  cpu-skylake-avx512-Intel(R) Xeon(...
+  Dev  Rank  Host  Type  Compute units    Memory  Max buffer  Elements   Share  Name
+  ---  ----  ----  ----  -------------  --------  ----------  --------  ------  ------------------------------------
+  0    0     vm    CPU               1  13.7 GiB     4.0 GiB   131,072  50.0 %  cpu-skylake-avx512-Intel(R) Xeon(...
+  1    1     vm    CPU               2  13.7 GiB     4.0 GiB   131,072  50.0 %  cpu-skylake-avx512-Intel(R) Xeon(...
 ====================================================================================================
-[HARMONY] Iteration 10 | Warm-up probe (dynamic threshold) | applied | change 0.1 >= threshold 0.05
-          Time per iteration: 194.8 us measured over 10 iterations, 179.9 us predicted
+[HARMONY] Iteration 10 | Warm-up probe (dynamic threshold) | applied | change 0.141 >= threshold 0.05
+          Time per iteration: 15.19 ms measured over 10 iterations, 10.95 ms predicted
           Dev  Type  Name                                  Kernel time/iteration  Elements before  Elements after  Share before  Share after
           ---  ----  ------------------------------------  ---------------------  ---------------  --------------  ------------  -----------  -------
-          0    CPU   cpu-skylake-avx512-Intel(R) Xeon(...               194.8 us            1,280           1,024        50.0 %       40.0 %  slowest
-          1    CPU   cpu-skylake-avx512-Intel(R) Xeon(...               149.9 us            1,280           1,536        50.0 %       60.0 %
-          Migration: 8.0 KiB in 163.3 us | Decision: 18.0 us
-[HARMONY] Statistics | iterations 1 to 10 of 100 | warm-up probe | 5.47 ms (547.0 us per iteration) | elapsed 5.47 ms
+          0    CPU   cpu-skylake-avx512-Intel(R) Xeon(...               15.19 ms          131,072          94,208        50.0 %       35.9 %  slowest
+          1    CPU   cpu-skylake-avx512-Intel(R) Xeon(...                8.55 ms          131,072         167,936        50.0 %       64.1 %
+          Migration: 144.0 KiB in 346.7 us | Decision: 21.4 us
+[HARMONY] Statistics | iterations 1 to 10 of 100 | warm-up probe | 156.91 ms (15.69 ms per iteration) | elapsed 156.91 ms
           Processes (exclusive phases of the CPU of each MPI process)
-            Rank  Host             Launch       Device wait         Halo prep           MPI halo    MPI migration     MPI balancing    MPI barriers         Migration        Balancing           Outside  Peak RAM
-            ----  ----  -----------------  ----------------  ----------------  -----------------  ---------------  ----------------  --------------  ----------------  ---------------  ----------------  --------
-            0     vm     328.8 us (6.0 %)  4.45 ms (81.4 %)  116.8 us (2.1 %)   152.6 us (2.8 %)  27.1 us (0.5 %)   49.2 us (0.9 %)  7.6 us (0.1 %)  124.9 us (2.3 %)  88.9 us (1.6 %)  119.7 us (2.2 %)  86.4 MiB
-            1     vm    877.1 us (16.0 %)  3.09 ms (56.6 %)  171.5 us (3.1 %)  961.8 us (17.6 %)  58.9 us (1.1 %)  112.5 us (2.1 %)  6.0 us (0.1 %)   95.1 us (1.7 %)  19.9 us (0.4 %)   72.2 us (1.3 %)  86.2 MiB
-          Devices (exclusive activities of each device)
-            Dev  Rank  Type  Name                                  Elements   Share           Kernels     Halo copies  Migration copies              Idle  Kernel time/iteration
-            ---  ----  ----  ------------------------------------  --------  ------  ----------------  --------------  ----------------  ----------------  ---------------------
-            0    0     CPU   cpu-skylake-avx512-Intel(R) Xeon(...     1,024  40.0 %  1.95 ms (35.6 %)  5.9 us (0.1 %)    0.4 us (0.0 %)  3.52 ms (64.3 %)               194.8 us
-            1    1     CPU   cpu-skylake-avx512-Intel(R) Xeon(...     1,536  60.0 %  1.50 ms (27.4 %)  5.1 us (0.1 %)    1.1 us (0.0 %)  3.96 ms (72.5 %)               149.9 us
+            Rank  Host            Launch         Device wait         Halo prep            MPI halo     MPI migration     MPI balancing         MPI sync         Migration         Balancing           Outside  Peak RAM
+            ----  ----  ----------------  ------------------  ----------------  ------------------  ----------------  ----------------  ---------------  ----------------  ----------------  ----------------  --------
+            0     vm    420.4 us (0.3 %)  155.60 ms (99.2 %)  204.8 us (0.1 %)     72.1 us (0.0 %)  188.7 us (0.1 %)   49.8 us (0.0 %)  20.0 us (0.0 %)  131.4 us (0.1 %)  111.8 us (0.1 %)  109.1 us (0.1 %)  86.9 MiB
+            1     vm    886.1 us (0.6 %)    15.20 ms (9.7 %)  417.4 us (0.3 %)  126.54 ms (80.6 %)  112.8 us (0.1 %)  13.40 ms (8.5 %)   9.8 us (0.0 %)  203.3 us (0.1 %)   20.3 us (0.0 %)  119.3 us (0.1 %)  86.9 MiB
+          Devices (exclusive parts of the time of each device)
+            Dev  Rank  Type  Name                                  Elements   Share      OpenCL kernels    OpenCL copies      Wait OpenCL      Wait MPI halo    Wait MPI other         Wait host  Kernel time/iteration
+            ---  ----  ----  ------------------------------------  --------  ------  ------------------  ---------------  ---------------  -----------------  ----------------  ----------------  ---------------------
+            0    0     CPU   cpu-skylake-avx512-Intel(R) Xeon(...    94,208  35.9 %  151.86 ms (96.8 %)  32.4 us (0.0 %)  4.52 ms (2.9 %)    15.1 us (0.0 %)  258.6 us (0.2 %)  219.9 us (0.1 %)               15.19 ms
+            1    1     CPU   cpu-skylake-avx512-Intel(R) Xeon(...   167,936  64.1 %   85.49 ms (54.5 %)  41.6 us (0.0 %)  2.08 ms (1.3 %)  55.71 ms (35.5 %)  13.54 ms (8.6 %)   43.3 us (0.0 %)                8.55 ms
           Kernels
-            Dev  Kernel           Launches    Total     Mean  Share of elapsed
-            ---  ---------------  --------  -------  -------  ----------------
-            0    ProcessarPontos        37  1.95 ms  52.6 us            35.6 %
-            1    ProcessarPontos        37  1.50 ms  40.5 us            27.4 %
+            Dev  Kernel                   Launches      Total     Mean  Share of elapsed
+            ---  -----------------------  --------  ---------  -------  ----------------
+            0    lu_update_2d_heavy_flat        28  151.86 ms  5.42 ms            96.8 %
+            1    lu_update_2d_heavy_flat        28   85.49 ms  3.05 ms            54.5 %
           Copies
-            Dev  Kind                              Count    Volume   Total    Mean   Bandwidth
-            ---  --------------------------------  -----  --------  ------  ------  ----------
-            0    halo read (device to host)            9  18.0 KiB  3.1 us  0.3 us   5.95 GB/s
-            0    halo write (host to device)           9  18.0 KiB  2.8 us  0.3 us   6.61 GB/s
-            0    migration read (device to host)       1   8.0 KiB  0.4 us  0.4 us  19.32 GB/s
-            1    halo read (device to host)            9  18.0 KiB  2.7 us  0.3 us   6.91 GB/s
-            1    halo write (host to device)           9  18.0 KiB  2.5 us  0.3 us   7.43 GB/s
-            1    migration write (host to device)      1   8.0 KiB  1.1 us  1.1 us   7.63 GB/s
+            Dev  Kind                              Count     Volume    Total     Mean   Bandwidth
+            ---  --------------------------------  -----  ---------  -------  -------  ----------
+            0    halo read (device to host)            9   18.0 KiB   7.3 us   0.8 us   2.54 GB/s
+            0    halo write (host to device)           9   18.0 KiB  12.0 us   1.3 us   1.54 GB/s
+            0    migration read (device to host)       1  144.0 KiB  13.1 us  13.1 us  11.24 GB/s
+            1    halo read (device to host)            9   18.0 KiB   8.7 us   1.0 us   2.13 GB/s
+            1    halo write (host to device)           9   18.0 KiB  14.6 us   1.6 us   1.26 GB/s
+            1    migration write (host to device)      1  144.0 KiB  20.5 us  20.5 us   7.20 GB/s
           Command queues (time from enqueue to start, including the wait for dependencies)
-            Dev  Commands      Mean      Max     Total
-            ---  --------  --------  -------  --------
-            0          56  248.0 us  2.37 ms  13.89 ms
-            1          56  197.3 us  2.41 ms  11.05 ms
+            Dev  Commands      Mean       Max      Total
+            ---  --------  --------  --------  ---------
+            0          47   3.83 ms  21.77 ms  180.19 ms
+            1          47  563.9 us   9.56 ms   26.50 ms
           MPI traffic
             Rank  Halo messages sent  Halo sent  Halo received  Migration sent  Migration received  Gather sent  Gather received
             ----  ------------------  ---------  -------------  --------------  ------------------  -----------  ---------------
-            0                      9   18.0 KiB       18.0 KiB         8.0 KiB                 0 B          0 B              0 B
-            1                      9   18.0 KiB       18.0 KiB             0 B             8.0 KiB          0 B              0 B
-[HARMONY] Iteration 50 | Balancing 1 (dynamic threshold) | applied | change 0.2 >= threshold 0.05
-          Time per iteration: 540.5 us measured over 40 iterations, 360.4 us predicted
-          Dev  Type  Name                                  Kernel time/iteration  Elements before  Elements after  Share before  Share after
-          ---  ----  ------------------------------------  ---------------------  ---------------  --------------  ------------  -----------  -------
-          0    CPU   cpu-skylake-avx512-Intel(R) Xeon(...               231.5 us            1,024           1,536        40.0 %       60.0 %
-          1    CPU   cpu-skylake-avx512-Intel(R) Xeon(...               540.5 us            1,536           1,024        60.0 %       40.0 %  slowest
-          Migration: 16.0 KiB in 183.2 us | Decision: 17.7 us
-[HARMONY] Statistics | iterations 11 to 50 of 100 | balancing | 24.10 ms (602.4 us per iteration) | elapsed 29.57 ms
+            0                      9   18.0 KiB       18.0 KiB       144.0 KiB                 0 B          0 B              0 B
+            1                      9   18.0 KiB       18.0 KiB             0 B           144.0 KiB          0 B              0 B
+[HARMONY] Iteration 50 | Balancing 1 (dynamic threshold) | kept | change 0.00977 < threshold 0.05
+          Time per iteration: 9.88 ms measured over 40 iterations, 9.77 ms with the proposed division
+[HARMONY] Statistics | iterations 11 to 50 of 100 | balancing | 403.46 ms (10.09 ms per iteration) | elapsed 560.37 ms
           Processes (exclusive phases of the CPU of each MPI process)
-            Rank  Host             Launch        Device wait         Halo prep          MPI halo    MPI migration    MPI balancing     MPI barriers        Migration        Balancing        Statistics          Outside  Peak RAM
-            ----  ----  -----------------  -----------------  ----------------  ----------------  ---------------  ---------------  ---------------  ---------------  ---------------  ----------------  ---------------  --------
-            0     vm    10.78 ms (44.8 %)   798.9 us (3.3 %)  3.08 ms (12.8 %)  8.99 ms (37.3 %)  44.1 us (0.2 %)   8.7 us (0.0 %)  37.4 us (0.2 %)  97.6 us (0.4 %)  83.7 us (0.3 %)  155.0 us (0.6 %)  15.1 us (0.1 %)  86.4 MiB
-            1     vm     988.2 us (4.1 %)  22.22 ms (92.2 %)  366.2 us (1.5 %)  192.6 us (0.8 %)  62.5 us (0.3 %)  62.6 us (0.3 %)   3.1 us (0.0 %)  79.6 us (0.3 %)  19.1 us (0.1 %)  101.7 us (0.4 %)   2.3 us (0.0 %)  86.2 MiB
-          Devices (exclusive activities of each device)
-            Dev  Rank  Type  Name                                  Elements   Share            Kernels      Halo copies  Migration copies               Idle  Kernel time/iteration
-            ---  ----  ----  ------------------------------------  --------  ------  -----------------  ---------------  ----------------  -----------------  ---------------------
-            0    0     CPU   cpu-skylake-avx512-Intel(R) Xeon(...     1,536  60.0 %   9.26 ms (38.4 %)  41.9 us (0.2 %)    2.2 us (0.0 %)  14.79 ms (61.4 %)               231.5 us
-            1    1     CPU   cpu-skylake-avx512-Intel(R) Xeon(...     1,024  40.0 %  21.62 ms (89.7 %)  19.8 us (0.1 %)    0.5 us (0.0 %)   2.45 ms (10.2 %)               540.5 us
+            Rank  Host           Launch         Device wait         Halo prep            MPI halo  MPI migration    MPI balancing         MPI sync    Migration        Balancing        Statistics          Outside  Peak RAM
+            ----  ----  ---------------  ------------------  ----------------  ------------------  -------------  ---------------  ---------------  -----------  ---------------  ----------------  ---------------  --------
+            0     vm    1.47 ms (0.4 %)  240.95 ms (59.7 %)  797.6 us (0.2 %)  152.57 ms (37.8 %)    0 s (0.0 %)  7.36 ms (1.8 %)  11.1 us (0.0 %)  0 s (0.0 %)  67.6 us (0.0 %)  212.6 us (0.1 %)  15.2 us (0.0 %)  86.9 MiB
+            1     vm    1.90 ms (0.5 %)  317.11 ms (78.6 %)  784.0 us (0.2 %)   83.49 ms (20.7 %)    0 s (0.0 %)   8.2 us (0.0 %)  99.7 us (0.0 %)  0 s (0.0 %)  21.5 us (0.0 %)   24.5 us (0.0 %)  17.5 us (0.0 %)  86.9 MiB
+          Devices (exclusive parts of the time of each device)
+            Dev  Rank  Type  Name                                  Elements   Share      OpenCL kernels    OpenCL copies       Wait OpenCL    Wait MPI halo    Wait MPI other         Wait host  Kernel time/iteration
+            ---  ----  ----  ------------------------------------  --------  ------  ------------------  ---------------  ----------------  ---------------  ----------------  ----------------  ---------------------
+            0    0     CPU   cpu-skylake-avx512-Intel(R) Xeon(...    94,208  35.9 %  380.36 ms (94.3 %)  63.9 us (0.0 %)  14.23 ms (3.5 %)  1.13 ms (0.3 %)   7.37 ms (1.8 %)  295.8 us (0.1 %)                9.51 ms
+            1    1     CPU   cpu-skylake-avx512-Intel(R) Xeon(...   167,936  64.1 %  395.30 ms (98.0 %)  36.1 us (0.0 %)   3.92 ms (1.0 %)  4.04 ms (1.0 %)  107.9 us (0.0 %)   46.4 us (0.0 %)                9.88 ms
           Kernels
-            Dev  Kernel           Launches     Total      Mean  Share of elapsed
-            ---  ---------------  --------  --------  --------  ----------------
-            0    ProcessarPontos       160   9.26 ms   57.9 us            38.4 %
-            1    ProcessarPontos       160  21.62 ms  135.1 us            89.7 %
+            Dev  Kernel                   Launches      Total     Mean  Share of elapsed
+            ---  -----------------------  --------  ---------  -------  ----------------
+            0    lu_update_2d_heavy_flat       120  380.36 ms  3.17 ms            94.3 %
+            1    lu_update_2d_heavy_flat       120  395.30 ms  3.29 ms            98.0 %
           Copies
-            Dev  Kind                              Count    Volume    Total    Mean   Bandwidth
-            ---  --------------------------------  -----  --------  -------  ------  ----------
-            0    halo read (device to host)           40  80.0 KiB  18.0 us  0.4 us   4.55 GB/s
-            0    halo write (host to device)          40  80.0 KiB  23.9 us  0.6 us   3.43 GB/s
-            0    migration write (host to device)      1  16.0 KiB   2.2 us  2.2 us   7.55 GB/s
-            1    halo read (device to host)           40  80.0 KiB   8.2 us  0.2 us  10.05 GB/s
-            1    halo write (host to device)          40  80.0 KiB  11.7 us  0.3 us   7.03 GB/s
-            1    migration read (device to host)       1  16.0 KiB   0.5 us  0.5 us  30.62 GB/s
+            Dev  Kind                         Count    Volume    Total    Mean  Bandwidth
+            ---  ---------------------------  -----  --------  -------  ------  ---------
+            0    halo read (device to host)      40  80.0 KiB  27.6 us  0.7 us  2.97 GB/s
+            0    halo write (host to device)     40  80.0 KiB  36.3 us  0.9 us  2.26 GB/s
+            1    halo read (device to host)      40  80.0 KiB  39.0 us  1.0 us  2.10 GB/s
+            1    halo write (host to device)     40  80.0 KiB  50.8 us  1.3 us  1.61 GB/s
           Command queues (time from enqueue to start, including the wait for dependencies)
-            Dev  Commands      Mean       Max     Total
-            ---  --------  --------  --------  --------
-            0         241   31.1 us  518.5 us   7.49 ms
-            1         241  145.6 us  880.6 us  35.09 ms
+            Dev  Commands     Mean       Max      Total
+            ---  --------  -------  --------  ---------
+            0         200  1.22 ms  15.70 ms  244.68 ms
+            1         200  1.90 ms  16.28 ms  380.64 ms
           MPI traffic
             Rank  Halo messages sent  Halo sent  Halo received  Migration sent  Migration received  Gather sent  Gather received
             ----  ------------------  ---------  -------------  --------------  ------------------  -----------  ---------------
-            0                     40   80.0 KiB       80.0 KiB             0 B            16.0 KiB          0 B              0 B
-            1                     40   80.0 KiB       80.0 KiB        16.0 KiB                 0 B          0 B              0 B
-[HARMONY] Statistics | iterations 51 to 100 of 100 | interval | 38.39 ms (767.8 us per iteration) | elapsed 67.96 ms
+            0                     40   80.0 KiB       80.0 KiB             0 B                 0 B          0 B              0 B
+            1                     40   80.0 KiB       80.0 KiB             0 B                 0 B          0 B              0 B
+[HARMONY] Statistics | iterations 51 to 100 of 100 | interval | 503.77 ms (10.08 ms per iteration) | elapsed 1.064 s
           Processes (exclusive phases of the CPU of each MPI process)
-            Rank  Host             Launch        Device wait        Halo prep           MPI halo  MPI migration  MPI balancing  MPI barriers    Migration    Balancing        Statistics           Outside  Peak RAM
-            ----  ----  -----------------  -----------------  ---------------  -----------------  -------------  -------------  ------------  -----------  -----------  ----------------  ----------------  --------
-            0     vm     738.9 us (1.9 %)  34.76 ms (90.5 %)  1.23 ms (3.2 %)    1.31 ms (3.4 %)    0 s (0.0 %)    0 s (0.0 %)   0 s (0.0 %)  0 s (0.0 %)  0 s (0.0 %)  163.4 us (0.4 %)  187.5 us (0.5 %)  86.4 MiB
-            1     vm    13.16 ms (34.3 %)   205.3 us (0.5 %)  3.17 ms (8.2 %)  21.71 ms (56.5 %)    0 s (0.0 %)    0 s (0.0 %)   0 s (0.0 %)  0 s (0.0 %)  0 s (0.0 %)  110.4 us (0.3 %)   40.5 us (0.1 %)  86.2 MiB
-          Devices (exclusive activities of each device)
-            Dev  Rank  Type  Name                                  Elements   Share            Kernels      Halo copies  Migration copies               Idle  Kernel time/iteration
-            ---  ----  ----  ------------------------------------  --------  ------  -----------------  ---------------  ----------------  -----------------  ---------------------
-            0    0     CPU   cpu-skylake-avx512-Intel(R) Xeon(...     1,536  60.0 %  34.44 ms (89.7 %)  23.8 us (0.1 %)       0 s (0.0 %)   3.92 ms (10.2 %)               688.8 us
-            1    1     CPU   cpu-skylake-avx512-Intel(R) Xeon(...     1,024  40.0 %   8.15 ms (21.2 %)  57.0 us (0.1 %)       0 s (0.0 %)  30.18 ms (78.6 %)               163.1 us
+            Rank  Host           Launch         Device wait         Halo prep            MPI halo  MPI migration  MPI balancing          MPI sync    Migration    Balancing        Statistics           Outside  Peak RAM
+            ----  ----  ---------------  ------------------  ----------------  ------------------  -------------  -------------  ----------------  -----------  -----------  ----------------  ----------------  --------
+            0     vm    1.93 ms (0.4 %)  449.91 ms (89.3 %)  834.8 us (0.2 %)   50.62 ms (10.0 %)    0 s (0.0 %)    0 s (0.0 %)  114.1 us (0.0 %)  0 s (0.0 %)  0 s (0.0 %)  191.9 us (0.0 %)  154.6 us (0.0 %)  86.9 MiB
+            1     vm    2.78 ms (0.6 %)  289.16 ms (57.4 %)   1.20 ms (0.2 %)  203.75 ms (40.4 %)    0 s (0.0 %)    0 s (0.0 %)   96.3 us (0.0 %)  0 s (0.0 %)  0 s (0.0 %)   57.4 us (0.0 %)   6.72 ms (1.3 %)  86.9 MiB
+          Devices (exclusive parts of the time of each device)
+            Dev  Rank  Type  Name                                  Elements   Share      OpenCL kernels    OpenCL copies       Wait OpenCL     Wait MPI halo    Wait MPI other         Wait host  Kernel time/iteration
+            ---  ----  ----  ------------------------------------  --------  ------  ------------------  ---------------  ----------------  ----------------  ----------------  ----------------  ---------------------
+            0    0     CPU   cpu-skylake-avx512-Intel(R) Xeon(...    94,208  35.9 %  498.12 ms (98.9 %)  79.9 us (0.0 %)   4.98 ms (1.0 %)  197.0 us (0.0 %)  114.7 us (0.0 %)  271.3 us (0.1 %)                9.96 ms
+            1    1     CPU   cpu-skylake-avx512-Intel(R) Xeon(...   167,936  64.1 %  479.01 ms (95.1 %)  42.0 us (0.0 %)  10.20 ms (2.0 %)  14.18 ms (2.8 %)  131.3 us (0.0 %)  205.8 us (0.0 %)                9.58 ms
           Kernels
-            Dev  Kernel           Launches     Total      Mean  Share of elapsed
-            ---  ---------------  --------  --------  --------  ----------------
-            0    ProcessarPontos       200  34.44 ms  172.2 us            89.7 %
-            1    ProcessarPontos       200   8.15 ms   40.8 us            21.2 %
+            Dev  Kernel                   Launches      Total     Mean  Share of elapsed
+            ---  -----------------------  --------  ---------  -------  ----------------
+            0    lu_update_2d_heavy_flat       150  498.12 ms  3.32 ms            98.9 %
+            1    lu_update_2d_heavy_flat       150  479.01 ms  3.19 ms            95.1 %
           Copies
-            Dev  Kind                         Count     Volume    Total    Mean   Bandwidth
-            ---  ---------------------------  -----  ---------  -------  ------  ----------
-            0    halo read (device to host)      50  100.0 KiB   8.2 us  0.2 us  12.42 GB/s
-            0    halo write (host to device)     50  100.0 KiB  15.5 us  0.3 us   6.59 GB/s
-            1    halo read (device to host)      50  100.0 KiB  28.3 us  0.6 us   3.62 GB/s
-            1    halo write (host to device)     50  100.0 KiB  28.7 us  0.6 us   3.57 GB/s
+            Dev  Kind                         Count     Volume    Total    Mean  Bandwidth
+            ---  ---------------------------  -----  ---------  -------  ------  ---------
+            0    halo read (device to host)      50  100.0 KiB  32.8 us  0.7 us  3.12 GB/s
+            0    halo write (host to device)     50  100.0 KiB  47.2 us  0.9 us  2.17 GB/s
+            1    halo read (device to host)      50  100.0 KiB  41.5 us  0.8 us  2.47 GB/s
+            1    halo write (host to device)     50  100.0 KiB  60.3 us  1.2 us  1.70 GB/s
           Command queues (time from enqueue to start, including the wait for dependencies)
-            Dev  Commands      Mean       Max     Total
-            ---  --------  --------  --------  --------
-            0         300  149.2 us   1.05 ms  44.76 ms
-            1         300   22.3 us  146.1 us   6.70 ms
+            Dev  Commands     Mean       Max      Total
+            ---  --------  -------  --------  ---------
+            0         250  1.81 ms  14.13 ms  453.69 ms
+            1         250  1.19 ms  11.10 ms  296.92 ms
           MPI traffic
             Rank  Halo messages sent  Halo sent  Halo received  Migration sent  Migration received  Gather sent  Gather received
             ----  ------------------  ---------  -------------  --------------  ------------------  -----------  ---------------
             0                     50  100.0 KiB      100.0 KiB             0 B                 0 B          0 B              0 B
             1                     50  100.0 KiB      100.0 KiB             0 B                 0 B          0 B              0 B
 ====================================================================================================
-HARMONY  summary  his
+HARMONY  summary  stencil2d lu
 ====================================================================================================
 Run
-  Wall time               68.15 ms
-  Iterations              100 (681.5 us per iteration)
-  Load balancing          dynamic threshold: 2 decisions (warm-up probe + 1 attempt), 2 applied, 24.0 KiB moved in 346.5 us
-Critical path: rank 0, device 0 (CPU, cpu-skylake-avx512-Intel(R) Xeon(...)
-      Wall            Kernels     OpenCL other        Halo prep           MPI halo    MPI migration    MPI balancing     MPI barriers         Migration         Balancing        Statistics           Outside
-  --------  -----------------  ---------------  ---------------  -----------------  ---------------  ---------------  ---------------  ----------------  ----------------  ----------------  ----------------
-  68.15 ms  45.65 ms (67.0 %)  6.22 ms (9.1 %)  4.43 ms (6.5 %)  10.45 ms (15.3 %)  71.1 us (0.1 %)  57.9 us (0.1 %)  47.7 us (0.1 %)  222.5 us (0.3 %)  172.5 us (0.3 %)  688.2 us (1.0 %)  144.4 us (0.2 %)
+  Wall time               1.064 s
+  Iterations              100 (10.64 ms per iteration)
+  Load balancing          dynamic threshold: warm-up probe applied, 0 of 1 attempt applied, 144.0 KiB moved in 346.7 us
+Critical path (time of the slowest device): device 0 (CPU, cpu-skylake-avx512-Intel(R) Xeon(...), rank 0
+     Wall    OpenCL kernels     OpenCL copies       Wait OpenCL    Wait MPI halo   Wait MPI other         Wait host
+  -------  ----------------  ----------------  ----------------  ---------------  ---------------  ----------------
+  1.064 s  1.030 s (96.8 %)  176.2 us (0.0 %)  23.71 ms (2.2 %)  1.34 ms (0.1 %)  7.81 ms (0.7 %)  985.9 us (0.1 %)
 Processes (exclusive phases of the CPU of each MPI process)
-  Rank  Host             Launch        Device wait        Halo prep           MPI halo     MPI migration     MPI balancing      MPI barriers         Migration         Balancing        Statistics           Outside   Peak RAM
-  ----  ----  -----------------  -----------------  ---------------  -----------------  ----------------  ----------------  ----------------  ----------------  ----------------  ----------------  ----------------  ---------
-  0     vm    11.85 ms (17.4 %)  40.02 ms (58.7 %)  4.43 ms (6.5 %)  10.45 ms (15.3 %)   71.1 us (0.1 %)   57.9 us (0.1 %)   47.7 us (0.1 %)  222.5 us (0.3 %)  172.5 us (0.3 %)  688.2 us (1.0 %)  144.4 us (0.2 %)   86.4 MiB
-  1     vm    15.02 ms (22.0 %)  25.52 ms (37.4 %)  3.70 ms (5.4 %)  22.86 ms (33.5 %)  121.4 us (0.2 %)  175.1 us (0.3 %)  137.3 us (0.2 %)  174.7 us (0.3 %)   39.0 us (0.1 %)  361.1 us (0.5 %)   31.8 us (0.0 %)  149.1 MiB
-Devices (exclusive activities of each device)
-  Dev  Rank  Type  Name                                  Elements   Share            Kernels      Halo copies  Migration copies               Idle  Kernel time/iteration
-  ---  ----  ----  ------------------------------------  --------  ------  -----------------  ---------------  ----------------  -----------------  ---------------------
-  0    0     CPU   cpu-skylake-avx512-Intel(R) Xeon(...     1,536  60.0 %  45.65 ms (67.0 %)  71.5 us (0.1 %)    2.6 us (0.0 %)  22.43 ms (32.9 %)               456.5 us
-  1    1     CPU   cpu-skylake-avx512-Intel(R) Xeon(...     1,024  40.0 %  31.27 ms (45.9 %)  81.9 us (0.1 %)    1.6 us (0.0 %)  36.80 ms (54.0 %)               312.7 us
+  Rank  Host           Launch         Device wait        Halo prep            MPI halo     MPI migration     MPI balancing          MPI sync         Migration         Balancing        Statistics           Outside  Peak RAM
+  ----  ----  ---------------  ------------------  ---------------  ------------------  ----------------  ----------------  ----------------  ----------------  ----------------  ----------------  ----------------  --------
+  0     vm    3.83 ms (0.4 %)  846.47 ms (79.5 %)  1.84 ms (0.2 %)  203.27 ms (19.1 %)  188.7 us (0.0 %)   7.41 ms (0.7 %)  211.6 us (0.0 %)  131.4 us (0.0 %)  179.4 us (0.0 %)  711.5 us (0.1 %)  142.5 us (0.0 %)  86.9 MiB
+  1     vm    5.57 ms (0.5 %)  621.48 ms (58.4 %)  2.40 ms (0.2 %)  413.78 ms (38.9 %)  112.8 us (0.0 %)  13.41 ms (1.3 %)   7.03 ms (0.7 %)  203.3 us (0.0 %)   41.8 us (0.0 %)  289.3 us (0.0 %)   56.2 us (0.0 %)  86.9 MiB
+Devices (exclusive parts of the time of each device)
+  Dev  Rank  Type  Name                                  Elements   Share      OpenCL kernels     OpenCL copies       Wait OpenCL     Wait MPI halo    Wait MPI other         Wait host  Kernel time/iteration
+  ---  ----  ----  ------------------------------------  --------  ------  ------------------  ----------------  ----------------  ----------------  ----------------  ----------------  ---------------------
+  0    0     CPU   cpu-skylake-avx512-Intel(R) Xeon(...    94,208  35.9 %    1.030 s (96.8 %)  176.2 us (0.0 %)  23.71 ms (2.2 %)   1.34 ms (0.1 %)   7.81 ms (0.7 %)  985.9 us (0.1 %)               10.30 ms
+  1    1     CPU   cpu-skylake-avx512-Intel(R) Xeon(...   167,936  64.1 %  959.80 ms (90.2 %)  119.7 us (0.0 %)  13.49 ms (1.3 %)  70.09 ms (6.6 %)  20.55 ms (1.9 %)  324.4 us (0.0 %)                9.60 ms
 Kernels
-  Dev  Kernel           Launches     Total      Mean  Share of elapsed
-  ---  ---------------  --------  --------  --------  ----------------
-  0    ProcessarPontos       397  45.65 ms  115.0 us            67.0 %
-  1    ProcessarPontos       397  31.27 ms   78.8 us            45.9 %
+  Dev  Kernel                   Launches      Total     Mean  Share of elapsed
+  ---  -----------------------  --------  ---------  -------  ----------------
+  0    lu_update_2d_heavy_flat       298    1.030 s  3.46 ms            96.8 %
+  1    lu_update_2d_heavy_flat       298  959.80 ms  3.22 ms            90.2 %
 Copies
-  Dev  Kind                              Count     Volume    Total    Mean   Bandwidth
-  ---  --------------------------------  -----  ---------  -------  ------  ----------
-  0    halo read (device to host)           99  198.0 KiB  29.3 us  0.3 us   6.91 GB/s
-  0    halo write (host to device)          99  198.0 KiB  42.2 us  0.4 us   4.80 GB/s
-  0    migration read (device to host)       1    8.0 KiB   0.4 us  0.4 us  19.32 GB/s
-  0    migration write (host to device)      1   16.0 KiB   2.2 us  2.2 us   7.55 GB/s
-  1    halo read (device to host)           99  198.0 KiB  39.1 us  0.4 us   5.19 GB/s
-  1    halo write (host to device)          99  198.0 KiB  42.9 us  0.4 us   4.73 GB/s
-  1    migration read (device to host)       1   16.0 KiB   0.5 us  0.5 us  30.62 GB/s
-  1    migration write (host to device)      1    8.0 KiB   1.1 us  1.1 us   7.63 GB/s
+  Dev  Kind                              Count     Volume     Total     Mean   Bandwidth
+  ---  --------------------------------  -----  ---------  --------  -------  ----------
+  0    halo read (device to host)           99  198.0 KiB   67.6 us   0.7 us   3.00 GB/s
+  0    halo write (host to device)          99  198.0 KiB   95.5 us   1.0 us   2.12 GB/s
+  0    migration read (device to host)       1  144.0 KiB   13.1 us  13.1 us  11.24 GB/s
+  1    halo read (device to host)           99  198.0 KiB   89.2 us   0.9 us   2.27 GB/s
+  1    halo write (host to device)          99  198.0 KiB  125.7 us   1.3 us   1.61 GB/s
+  1    migration write (host to device)      1  144.0 KiB   20.5 us  20.5 us   7.20 GB/s
 Command queues (time from enqueue to start, including the wait for dependencies)
-  Dev  Commands      Mean      Max     Total
-  ---  --------  --------  -------  --------
-  0         597  110.8 us  2.37 ms  66.14 ms
-  1         597   88.5 us  2.41 ms  52.83 ms
+  Dev  Commands     Mean       Max      Total
+  ---  --------  -------  --------  ---------
+  0         497  1.77 ms  21.77 ms  878.56 ms
+  1         497  1.42 ms  16.28 ms  704.07 ms
 MPI traffic
   Rank  Halo messages sent  Halo sent  Halo received  Migration sent  Migration received  Gather sent  Gather received
   ----  ------------------  ---------  -------------  --------------  ------------------  -----------  ---------------
-  0                     99  198.0 KiB      198.0 KiB         8.0 KiB            16.0 KiB          0 B              0 B
-  1                     99  198.0 KiB      198.0 KiB        16.0 KiB             8.0 KiB          0 B              0 B
+  0                     99  198.0 KiB      198.0 KiB       144.0 KiB                 0 B          0 B              0 B
+  1                     99  198.0 KiB      198.0 KiB             0 B           144.0 KiB          0 B              0 B
 Load balancing
   Decision  Iteration  Result         Time/iteration  Migration  Migration time  Decision time  Reason
-  --------  ---------  -------  --------------------  ---------  --------------  -------------  ----------------------------
-  warm-up          10  applied  194.8 us -> 179.9 us    8.0 KiB        163.3 us        18.0 us  change 0.1 >= threshold 0.05
-  1                50  applied  540.5 us -> 360.4 us   16.0 KiB        183.2 us        17.7 us  change 0.2 >= threshold 0.05
+  --------  ---------  -------  --------------------  ---------  --------------  -------------  -------------------------------
+  warm-up          10  applied  15.19 ms -> 10.95 ms  144.0 KiB        346.7 us        21.4 us  change 0.141 >= threshold 0.05
+  1                50  kept       9.88 ms -> 9.77 ms          -               -        15.3 us  change 0.00977 < threshold 0.05
 Division (share of the domain per device)
-  Dev  Type   Start  warm-up @10  #1 @50
-  ---  ----  ------  -----------  ------
-  0    CPU   50.0 %       40.0 %  60.0 %
-  1    CPU   50.0 %       60.0 %  40.0 %
-Results
-  Checksum                5d5fdb58d0684263
+  Dev  Type   Start  warm-up @10
+  ---  ----  ------  -----------
+  0    CPU   50.0 %       35.9 %
+  1    CPU   50.0 %       64.1 %
 ====================================================================================================
 ```
 
@@ -773,6 +843,7 @@ tissues only) and reports the verification.
 | `--device` | `all` | `all`, `gpu` or `cpu`: OpenCL devices used |
 | `--cpu-host-cores` | `0` | cores of each CPU device left to the MPI process |
 | `--report-csv` | — | timing report as CSV |
+| `--execution-report` | — | execution report as JSON (input of `tools/harmony_plot.py`) |
 | `--stats-interval` | `0` | steps between statistics (also after every balancing decision); `0` = only the summary |
 | `--halo-sync`, `--verbose`, `--timing-file`, `--check` | | as in the other examples |
 
@@ -802,6 +873,7 @@ mpirun -np 2 examples/his/bin/his --x 50 --y 50 --z 3200 --iterations 10000 \
 | `--device` | `all` | `all`, `gpu` or `cpu` |
 | `--cpu-host-cores` | `0` | cores of each CPU device left to the MPI process |
 | `--report-csv` | — | timing report as CSV |
+| `--execution-report` | — | execution report as JSON (input of `tools/harmony_plot.py`) |
 | `--stats-interval` | `0` | iterations between statistics (also after every balancing decision); `0` = only the summary |
 
 Note on the model: in the equation of the anti-inflammatory cytokine (CA),
@@ -842,6 +914,7 @@ comparison of the results (they must be bit-identical).
 | `--halo-sync` | `overlap` | `overlap`, `local` or `global` (HARMONY only) |
 | `--timing-file` | — | appends the wall time (with `--impl both`: HARMONY and MPI+OpenCL) |
 | `--report-csv` | — | timing report as CSV |
+| `--execution-report` | — | execution report as JSON (input of `tools/harmony_plot.py`) |
 | `--verbose` | `1` | `0` omits the balancing entries of the log |
 | `--stats-interval` | `0` | iterations between statistics (also after every balancing decision); `0` = only the summary |
 | `--gather` | `1` | collects the result on rank 0 (`0` for benchmarks; required by `--impl both`) |
@@ -916,57 +989,3 @@ Note: POCL 5.0 has an internal bug (`pocl_release_dlhandle_cache: Assertion
 'found->ref_count > 0'`) when it exposes more than one device
 (`POCL_DEVICES="cpu cpu"`). To emulate several devices per rank, also set
 `POCL_KERNEL_CACHE=0`.
-
-Run the C++ and Python unit/integration test suites and repository invariant gate:
-
-```bash
-./build.sh all
-bash tests/run_tests.sh
-bash tests/check_invariants.sh
-```
-
-## Pre-Cluster Validation and PBS Super Job Evaluation
-
-### Pre-Cluster Validation on Google Colab (Optional)
-
-For developers without local access to a physical OpenCL-compatible GPU, HARMONY provides an optional **Pre-Cluster Validation** testbed on Google Colab. This workflow validates C++17 compilation via `./build.sh`, OpenCL GPU device discovery, multi-rank MPI asynchronous halo exchange, and finite numerical outputs (`std::isfinite` checks) before submitting jobs to the HPC cluster PBS queue.
-
-> **Operational Boundary**: Google Colab runs on a single-node virtualized GPU with MPI ranks oversubscribed on one GPU. It validates functional correctness and fail-fast toolchain readiness, and **cannot substitute multi-node cluster benchmark measurements, interconnect latency evaluations, or speedup claims** (see [ADR-0001](docs/adr/0001-non-invasive-pbs-super-job.md) and [ADR-0002](docs/adr/0002-colab-pre-cluster-validation.md)).
-
-Run Pre-Cluster Validation in two ways:
-
-1. **Interactive Notebook (1-click)**:
-   Open [`colab/harmony_colab.ipynb`](colab/harmony_colab.ipynb) via the Colab badge at the top of this README, select a GPU runtime (`Runtime -> Change runtime type -> T4 GPU`), and run the cells sequentially.
-2. **Modular CLI Scripts**:
-   - `bash colab/bootstrap.sh`: Provisions Open MPI, OpenCL headers, ICD loader, and `clinfo`, and verifies an OpenCL GPU via `nvidia-smi` and `clinfo` (rejecting CPU-only fallback).
-   - `bash colab/build.sh`: Compiles `lib/libharmony.a`, `bin/topo_probe`, `bin/kneighbor`, `bin/leanmd`, and `tests/bin/test_*` via `./build.sh lib tools benchmarks tests`.
-   - `bash colab/run_validation.sh`: Executes the 3-phase validation suite (Phase 1 R1-R5 unit tests, Phase 2 1- and 2-rank `tests/bin/test_async_halo_opencl`, Phase 3 short `bin/kneighbor` and `bin/leanmd` runs under `erad` and `hwtopolb`), writing logs and `colab_status.json`.
-
-### Super Job Variance Investigation Workflow
-
-To evaluate multi-GPU load-balancing variance (`erad` vs. `hwtopolb`) on the HPC cluster while keeping the core runtime (`include/harmony/` and `src/`) 100% frozen against baseline `a861c8609436fd6bfc022bfffdb4d613e5518a02`, HARMONY provides a single-allocation PBS Super Job (`job_harmony_super.pbs`). It runs Preflight Verification, an untimed warm-up, a 5-repetition Rotated Matrix, an isolated A/B/A Test for seed 123, and multi-node GPU telemetry.
-
-1. **Pre-build on frontend** (compute-node compilation is strictly forbidden):
-   ```bash
-   ./build.sh all
-   ```
-2. **Submit Super Job**:
-   ```bash
-   qsub job_harmony_super.pbs
-   ```
-3. **Monitor job**:
-   ```bash
-   qstat -u $USER
-   ```
-4. **Artifacts generated in `results/variance_run_<JOBID>/`**:
-   - `SUPER_JOB_REPORT.md`: Markdown report with paired speedup ratios, dispersion analysis, and telemetry diagnostics.
-   - `super_matrix_summary.csv`: Aggregated per-sample wall times, loop durations, balance metrics, and boundary shifts.
-   - `super_matrix_paired.csv`: Paired comparison speedups (`erad` vs. `hwtopolb`) and repetition classification per seed.
-   - `hardware_telemetry.log`: Raw multi-node `nvidia-smi` telemetry snapshots.
-   - `hardware_telemetry.json`: Structured per-node and per-rank telemetry aggregated by `benchmarks/analyze_super_matrix.py`.
-   - `run_manifest.json`: Machine-readable manifest tracking every sample execution, seed schedule, and exit status.
-5. **Offline recovery command**:
-   Regenerate reports idempotently from raw CSVs and logs without re-running cluster workloads:
-   ```bash
-   python3 benchmarks/analyze_super_matrix.py --output-dir results/variance_run_<JOBID> --summarize-only
-   ```

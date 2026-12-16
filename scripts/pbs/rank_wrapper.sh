@@ -38,7 +38,7 @@ done
 host=$(hostname -s)
 if [ "$check" = "1" ]; then
     allowed=$(grep Cpus_allowed_list /proc/self/status | cut -f2)
-    echo "[rank_wrapper] $host: CPUs allowed: $allowed ($(nproc) of $(nproc --all)), node RAM: $(awk '/MemTotal/ {printf "%.1f GiB", $2 / 1048576}' /proc/meminfo), available: $(awk '/MemAvailable/ {printf "%.1f GiB", $2 / 1048576}' /proc/meminfo)" >&2
+    echo "[rank_wrapper] $host: CPUs allowed: $allowed ($(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc) of $(nproc --all)), node RAM: $(awk '/MemTotal/ {printf "%.1f GiB", $2 / 1048576}' /proc/meminfo), available: $(awk '/MemAvailable/ {printf "%.1f GiB", $2 / 1048576}' /proc/meminfo)" >&2
     echo "[rank_wrapper] $host: CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-<all>}" >&2
 fi
 

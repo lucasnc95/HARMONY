@@ -36,6 +36,7 @@ struct Options {
     std::string halo_sync = "overlap";  // overlap | local | global
     bool verbose = true;                // log every load-balancing decision
     std::string report_csv;             // timing report as CSV (write_timing_report)
+    std::string execution_report;       // complete execution report as JSON (set_execution_report)
     bool gather = true;                 // collect the result on rank 0 (needed by --impl both)
     std::string balance_mode = "off";   // off | static | dynamic
     std::string balance_strategy = "profiled";  // threshold | profiled

@@ -1,0 +1,32 @@
+#!/bin/bash
+#----------------------------------------------------------------------------
+# HARMONY paper tests, scenario a100: compute-1-0, only the A100 GPU, no balancing
+# (configuration "gpu", the same as the gpu1 scenario with the A2000).
+#
+# Node: compute-1-0, all 128 cores: vnode 0 (64 cores, the A100 without MIG) and
+# vnode 1 (64 cores), 32 GB each. The two chunks are on the same host
+# (place=free) with a single MPI process (mpiprocs=0 on the second chunk;
+# ONE_RANK_PER_NODE=1).
+#
+# Submit from the HARMONY directory:
+#   qsub scripts/pbs/paper_a100.pbs                      # every benchmark, 10 runs each
+#   qsub -v BENCHES=map scripts/pbs/paper_a100.pbs       # one benchmark per job
+#
+# Results: results/paper/<bench>/double/a100/gpu/
+# Variables: see scripts/pbs/paper_run.sh. Statistics: scripts/pbs/paper_stats.sh
+#----------------------------------------------------------------------------
+#PBS -N HARMONY_a100
+#PBS -j oe
+#PBS -l select=1:vnode=compute-1-0[0]:ncpus=64:ngpus=1:mem=32gb:mpiprocs=1+1:vnode=compute-1-0[1]:ncpus=64:mem=32gb:mpiprocs=0
+#PBS -l place=free
+
+set -euo pipefail
+export ONE_RANK_PER_NODE=${ONE_RANK_PER_NODE:-1}
+export CONFIGS=${CONFIGS:-gpu}
+# shellcheck disable=SC1091
+source "${HARMONY_ROOT:-${PBS_O_WORKDIR:-$(pwd)}}/scripts/pbs/job_env.sh"
+
+SCENARIO=a100
+# shellcheck disable=SC1091
+source "$HARMONY_ROOT/scripts/pbs/paper_run.sh"
+paper_main

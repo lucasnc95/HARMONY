@@ -168,6 +168,7 @@ RunResult run_harmony(const Options& o, int argc, char** argv, const RunResult* 
     runtime.discover_devices({to_harmony(o.device), 0, 4, o.cpu_host_cores});
     runtime.set_verbose(o.verbose);
     runtime.set_statistics_interval(o.stats_interval);
+    if (!o.execution_report.empty()) runtime.set_execution_report(o.execution_report);
     set_run_info(o, runtime);
     return o.is_double() ? run_typed<double>(o, runtime, baseline) : run_typed<float>(o, runtime, baseline);
 }

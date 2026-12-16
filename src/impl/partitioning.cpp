@@ -26,24 +26,22 @@ void Runtime::Impl::set_partition(const PartitionSpec& spec) {
 // Global devices are numbered rank by rank, so the owner of global device g
 // is found by walking the per-rank device counts.
 int Runtime::Impl::owner_rank_of_global_device(int g) const {
-    const int n_ranks = size();
     int acc = 0;
-    for (int r = 0; r < n_ranks && static_cast<std::size_t>(r) < all_device_counts_.size(); ++r) {
-        if (g < acc + all_device_counts_[static_cast<std::size_t>(r)]) return r;
-        acc += all_device_counts_[static_cast<std::size_t>(r)];
+    for (int r = 0; r < size_; ++r) {
+        if (g < acc + all_device_counts_[r]) return r;
+        acc += all_device_counts_[r];
     }
-    return n_ranks - 1;
+    return size_ - 1;
 }
 
 // Local index of global device g on this rank, or -1 if another rank owns it.
 int Runtime::Impl::local_index_of_global_device(int g) const {
-    const int n_ranks = size();
     int acc = 0;
-    for (int r = 0; r < n_ranks && static_cast<std::size_t>(r) < all_device_counts_.size(); ++r) {
-        if (g < acc + all_device_counts_[static_cast<std::size_t>(r)]) {
+    for (int r = 0; r < size_; ++r) {
+        if (g < acc + all_device_counts_[r]) {
             return (r == rank_) ? (g - acc) : -1;
         }
-        acc += all_device_counts_[static_cast<std::size_t>(r)];
+        acc += all_device_counts_[r];
     }
     return -1;
 }
@@ -74,8 +72,7 @@ std::size_t Runtime::Impl::cut_unit(std::size_t parts) const {
     return gran;
 }
 
-std::vector<DevicePartition> Runtime::Impl::partitions_from_loads(const std::vector<float>& loads,
-                                                                  bool allow_empty) const {
+std::vector<DevicePartition> Runtime::Impl::partitions_from_loads(const std::vector<float>& loads) const {
     std::vector<DevicePartition> out;
     if (!partition_.has_value() || loads.empty()) return out;
 
@@ -98,13 +95,12 @@ std::vector<DevicePartition> Runtime::Impl::partitions_from_loads(const std::vec
     const std::size_t total_units = n / unit;
 
     if (total_units >= parts) {
-        // Cuts in whole units, at least one unit per partition unless empty
-        // partitions are allowed; the last partition also takes the elements
-        // after the last whole unit.
+        // Cuts in whole units, at least one unit per partition; the last
+        // partition also takes the elements after the last whole unit.
         for (std::size_t i = 0; i + 1 < parts; ++i) {
             const double raw = static_cast<double>(cumulative[i]) * static_cast<double>(total_units);
-            const std::size_t min_cut = allow_empty ? (cuts[i] / unit) : (cuts[i] / unit + 1);
-            const std::size_t max_cut = allow_empty ? total_units : (total_units - (parts - (i + 1)));
+            const std::size_t min_cut = cuts[i] / unit + 1;
+            const std::size_t max_cut = total_units - (parts - (i + 1));
             cuts[i + 1] = std::clamp<std::size_t>(static_cast<std::size_t>(std::llround(raw)), min_cut, max_cut) * unit;
         }
     } else {

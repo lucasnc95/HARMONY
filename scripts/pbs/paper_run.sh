@@ -38,6 +38,7 @@
 #   timings.txt         wall time of each run, one per line
 #   run_<N>.log         HARMONY log of run N
 #   report_run<N>.csv   timing report of run N (CSV)
+#   report_run<N>.json  execution report of run N (input of tools/harmony_plot.py)
 #   monitor_run<N>_<host>_cpu.csv    CPU use of the node and of the program, every 2 s
 #   monitor_run<N>_<host>_gpu.csv    GPU state, every 2 s
 #   monitor_run<N>_<host>_procs.txt  busiest processes of the node, every 15 s
@@ -148,6 +149,7 @@ paper_run() {
                 "$app" $problem $length_option --precision "$precision" $args $stats_args --halo-sync "$HALO_SYNC" \
                 --profiling-file "$PROFILE" --timing-file "$dir/timings.txt" \
                 --report-csv "$dir/report_run${run}.csv" \
+                --execution-report "$dir/report_run${run}.json" \
                 < /dev/null > "$dir/run_${run}.log" 2>&1; then
                 status="$(tail -n 1 "$dir/timings.txt") s"
             else

@@ -69,6 +69,7 @@ void Runtime::Impl::append_balance_window_kernel_events(std::size_t d, cl_event 
     detail::check_cl(clRetainEvent(ev), "clRetainEvent(kernel statistics)");
     detail::PendingCommand cmd;
     cmd.event = ev;
+    cmd.enqueued = MPI_Wtime();
     cmd.kernel = kernel;
     pending_kernel_events_[d].push_back(cmd);
     if (pending_kernel_events_[d].size() >= kHarvestThreshold) update_balance_window_events(false);
@@ -79,6 +80,7 @@ void Runtime::Impl::track_transfer_event(std::size_t d, cl_event ev, CopyKind ki
     detail::check_cl(clRetainEvent(ev), "clRetainEvent(transfer statistics)");
     detail::PendingCommand cmd;
     cmd.event = ev;
+    cmd.enqueued = MPI_Wtime();
     cmd.copy = kind;
     cmd.bytes = bytes;
     pending_transfer_events_[d].push_back(cmd);
@@ -91,17 +93,6 @@ void Runtime::Impl::track_transfer_event(std::size_t d, cl_event ev, CopyKind ki
 // belongs to (see detail::DeviceActivity), and to the statistics of its
 // kernel or kind of copy.
 void Runtime::Impl::update_balance_window_events(bool wait) {
-    if (wait) {
-        for (detail::LocalDevice& ld : local_devices_) {
-            for (cl_command_queue q : ld.kernel_queues) {
-                if (q != nullptr) detail::check_cl(clFlush(q), "clFlush(statistics kernel queue)");
-            }
-            if (ld.transfer_queue != nullptr) {
-                detail::check_cl(clFlush(ld.transfer_queue), "clFlush(statistics transfer queue)");
-            }
-        }
-    }
-
     struct Interval {
         double start;
         double end;
@@ -121,8 +112,15 @@ void Runtime::Impl::update_balance_window_events(bool wait) {
                 } else if (!is_complete(cmd.event)) {
                     break;
                 }
+                const double seen = MPI_Wtime();  // the command had finished by now
                 double queued = 0.0, start = 0.0, end = 0.0;
                 if (detail::event_times(cmd.event, queued, start, end)) {
+                    // A command ends before the host sees it finished: the
+                    // largest end - seen is the best lower bound of the offset
+                    // between the device and host clocks.
+                    const double offset = end - seen;
+                    if (!act.has_clock_offset || offset > act.clock_offset) act.clock_offset = offset;
+                    act.has_clock_offset = true;
                     const double duration = end - start;
                     const double in_queue = std::max(0.0, start - queued);
                     ++act.commands;
@@ -163,6 +161,18 @@ void Runtime::Impl::update_balance_window_events(bool wait) {
                 }
                 act.until[u] = std::max(act.until[u], it.end);
             }
+        }
+
+        // Idle time by host phase, up to the earliest moment a command still
+        // pending could have started (its enqueue), or now.
+        if (phase_log_active_) {
+            for (const Interval& it : done) act.busy_host.emplace_back(it.start - act.clock_offset, it.end - act.clock_offset);
+            double horizon = MPI_Wtime();
+            if (!pending_kernel_events_[d].empty()) horizon = std::min(horizon, pending_kernel_events_[d].front().enqueued);
+            if (!pending_transfer_events_[d].empty()) {
+                horizon = std::min(horizon, pending_transfer_events_[d].front().enqueued);
+            }
+            attribute_idle(d, horizon);
         }
     }
 }
@@ -234,24 +244,20 @@ void Runtime::Impl::synchronize_all_local_devices(bool force_finish) {
             if (q != nullptr) detail::check_cl(clFinish(q), "clFinish");
         }
     } else {
-        detail::ScopedEventList markers;
-        markers.reserve(queues.size());
+        std::vector<cl_event> markers;
         for (cl_command_queue q : queues) {
             if (q == nullptr) continue;
-            detail::ScopedEvent ev;
+            cl_event ev = nullptr;
 #if CL_TARGET_OPENCL_VERSION >= 120
-            detail::check_cl(clEnqueueMarkerWithWaitList(q, 0, nullptr, ev.out_ptr()), "enqueue marker");
+            detail::check_cl(clEnqueueMarkerWithWaitList(q, 0, nullptr, &ev), "enqueue marker");
 #else
-            detail::check_cl(clEnqueueMarker(q, ev.out_ptr()), "enqueue marker");
+            detail::check_cl(clEnqueueMarker(q, &ev), "enqueue marker");
 #endif
-            markers.push_back(std::move(ev));
-            detail::check_cl(clFlush(q), "clFlush(queue marker)");
+            markers.push_back(ev);
         }
-        for (detail::ScopedEvent& ev : markers) {
-            if (!ev) continue;
-            cl_event raw = ev.get();
-            detail::check_cl(clWaitForEvents(1, &raw), "clWaitForEvents(queue marker)");
-            ev.reset();
+        for (cl_event ev : markers) {
+            detail::check_cl(clWaitForEvents(1, &ev), "clWaitForEvents(queue marker)");
+            clReleaseEvent(ev);
         }
     }
 

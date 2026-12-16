@@ -42,6 +42,7 @@ struct Options {
     float c = 0.2f;
     std::string kernel_file = KERNEL_FILE;
     bool verbose = true;  // log every balancing attempt (--verbose 0 to silence)
+    std::string execution_report;  // complete execution report as JSON (empty = off)
 };
 
 Options parse_options(int argc, char** argv) {
@@ -56,7 +57,8 @@ Options parse_options(int argc, char** argv) {
         else if (key == "--warmup") o.warmup = std::stoi(value);
         else if (key == "--kernel-file") o.kernel_file = value;
         else if (key == "--verbose") o.verbose = (value == "1");
-        else throw std::invalid_argument("unknown option " + key + " (use --n --iterations --interval --warmup --verbose)");
+        else if (key == "--execution-report") o.execution_report = value;
+        else throw std::invalid_argument("unknown option " + key + " (use --n --iterations --interval --warmup --verbose --execution-report)");
     }
     if (o.n < 3 || o.iterations <= 0) throw std::invalid_argument("--n must be >= 3 and --iterations > 0");
     return o;
@@ -85,6 +87,7 @@ int main(int argc, char** argv) {
 
         runtime.discover_devices({harmony::DeviceKind::all, 0, /*kernel_queues=*/4});
         runtime.set_verbose(opt.verbose);
+        if (!opt.execution_report.empty()) runtime.set_execution_report(opt.execution_report);
         runtime.set_run_info({"multi_kernel",
                               {{"Elements", std::to_string(opt.n)}, {"Iterations", std::to_string(opt.iterations)}}});
 

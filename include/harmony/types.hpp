@@ -56,14 +56,7 @@ enum class BalanceMode {
     static_threshold,   // a single rebalance attempt (after the warm-up)
     dynamic_threshold,  // a rebalance attempt every `interval` iterations
     static_profiled,    // like static_threshold, decided by the cost model
-    dynamic_profiled,   // like dynamic_threshold, decided by the cost model
-    hierarchical        // two-phase intra-node + hysteresis-gated inter-node
-};
-
-// Load-calculation algorithm used by automatic balancing (R4).
-enum class BalanceAlgorithm {
-    erad,     // deterministic throughput-proportional shares
-    hwtopolb  // bounded stochastic perturbation around throughput shares
+    dynamic_profiled    // like dynamic_threshold, decided by the cost model
 };
 
 // How a kernel uses a field argument. The runtime derives from it the
@@ -161,34 +154,6 @@ struct DeviceTiming {
 };
 
 // ---------------------------------------------------------------------------
-// Hardware topology metrics
-// ---------------------------------------------------------------------------
-
-struct TopoMetrics {
-    // Per-device PCIe round-trip latency in nanoseconds (ns).
-    std::vector<double> pcie_latency_ns;
-    // Per-device PCIe peak bandwidth in gigabytes per second (GB/s).
-    std::vector<double> pcie_bandwidth_gbps;
-    // Rank-to-rank MPI latency in nanoseconds, indexed by [src_rank * rank_count + dst_rank].
-    std::vector<double> mpi_latency_ns;
-    // Rank-to-rank MPI bandwidth in gigabytes per second with the same indexing.
-    std::vector<double> mpi_bandwidth_gbps;
-    bool synthetic{false};
-
-    // Flat N x N matrix of NUMA distances (where N is the number of NUMA nodes).
-    std::vector<int> numa_distance;
-    // Mapping from global device index to NUMA node index.
-    std::vector<int> device_numa_node;
-
-    // Per-device memory contention factor in [1.0, inf), where 1.0 = no contention.
-    std::vector<double> memory_contention_factor;
-    // Per-device Thermal Design Power in watts (W).
-    std::vector<double> thermal_tdp_watts;
-    // Per-device current measured power draw in watts (W).
-    std::vector<double> current_power_watts;
-};
-
-// ---------------------------------------------------------------------------
 // Specifications
 // ---------------------------------------------------------------------------
 
@@ -282,20 +247,6 @@ struct AutoBalancePolicy {
     // a balancing attempt: the attempts keep their schedule (multiples of
     // `interval`) and a static policy still makes its single attempt.
     int warmup{0};
-
-    // Load-calculation algorithm (R4).
-    BalanceAlgorithm algorithm{BalanceAlgorithm::erad};
-    float perturbation_factor{0.0f};
-    unsigned int seed{0};  // 0 = auto-generate on rank 0 and broadcast via MPI_Bcast
-
-    // Contention and power-capping controls (R5).
-    bool use_contention_adjustment{false};
-    bool use_power_cap{false};
-    double power_budget_watts{0.0};
-
-    // NUMA migration cost-to-gain ratio threshold (R2, default 0.50).
-    // If < 0.0, falls back to Runtime::numa_cost_gain_ratio_threshold().
-    double numa_cost_gain_ratio_threshold{0.50};
 };
 
 // Extra meaning of a field in a step (Runtime::step().tag_field()).
@@ -374,6 +325,25 @@ struct CopyStats {
 };
 
 // What one device did between start_timing() and stop_timing() (or until now).
+// Idle time of a device (DeviceActivityTimes::wait_seconds) split by what its
+// MPI process was doing meanwhile. Device intervals are placed on the host
+// clock with the offset measured from completed commands; the parts are
+// scaled to add up to wait_seconds.
+struct DeviceIdleTimes {
+    double launch_seconds{0.0};         // enqueuing kernels and copies
+    double device_wait_seconds{0.0};    // waiting for another device of the process
+    double halo_seconds{0.0};           // preparing halo copies
+    double mpi_halo_seconds{0.0};       // MPI: waiting for halos of another process
+    double mpi_migration_seconds{0.0};  // MPI: migrated data
+    double mpi_balance_seconds{0.0};    // MPI: balancing measurements
+    double mpi_sync_seconds{0.0};       // MPI: synchronization (barriers, collectives of statistics)
+    double migration_seconds{0.0};      // data migration (local part)
+    double balance_seconds{0.0};        // balancing decision
+    double gather_seconds{0.0};         // Runtime::gather()
+    double statistics_seconds{0.0};     // periodic statistics
+    double unmeasured_seconds{0.0};     // outside the runtime (application code)
+};
+
 struct DeviceReport {
     int global_index{-1};
     int rank{-1};
@@ -381,6 +351,7 @@ struct DeviceReport {
     DeviceKind kind{DeviceKind::all};
     std::size_t elements{0};       // size of its partition at the end
     DeviceActivityTimes activity;  // adds up to the wall time
+    DeviceIdleTimes idle;          // activity.wait_seconds split by what the process was doing
     std::vector<KernelStats> kernels;  // every kernel launched on the device
     std::vector<CopyStats> copies;     // every kind of copy made on the device
     std::size_t commands{0};           // kernels and copies completed
@@ -392,6 +363,35 @@ struct DeviceReport {
     double transfer_seconds{0.0};  // = activity.transfer_seconds()
     double idle_seconds{0.0};      // = activity.wait_seconds
 };
+
+// Time of one device in six exclusive parts that add up to the wall time:
+// what the device did (OpenCL kernels and copies) and, while it was idle,
+// what held it: its MPI process enqueuing commands or waiting for another
+// device (OpenCL), waiting for MPI, or running host code.
+struct DeviceTimeBreakdown {
+    double kernel_seconds{0.0};          // OpenCL kernels running
+    double copy_seconds{0.0};            // OpenCL copies: halo, data migration, gather, other
+    double wait_opencl_seconds{0.0};     // idle while the process enqueued commands or waited for another device
+    double wait_mpi_halo_seconds{0.0};   // idle while the process waited for the MPI halo exchange
+    double wait_mpi_other_seconds{0.0};  // idle during other MPI: load balancing (measurements, migrated data), synchronization
+    double wait_host_seconds{0.0};       // idle while the process ran host code: HARMONY (balancing
+                                         // decision, statistics) or the application
+};
+
+// Breakdown of a device of a TimingReport (or of an interval of one).
+inline DeviceTimeBreakdown time_breakdown(const DeviceReport& d) {
+    const DeviceActivityTimes& a = d.activity;
+    const DeviceIdleTimes& i = d.idle;
+    DeviceTimeBreakdown b;
+    b.kernel_seconds = a.kernel_seconds;
+    b.copy_seconds = a.transfer_seconds();
+    b.wait_opencl_seconds =
+        i.launch_seconds + i.device_wait_seconds + i.halo_seconds + i.migration_seconds + i.gather_seconds;
+    b.wait_mpi_halo_seconds = i.mpi_halo_seconds;
+    b.wait_mpi_other_seconds = i.mpi_migration_seconds + i.mpi_balance_seconds + i.mpi_sync_seconds;
+    b.wait_host_seconds = i.balance_seconds + i.statistics_seconds + i.unmeasured_seconds;
+    return b;
+}
 
 // MPI traffic of one process.
 struct MpiTraffic {
@@ -415,13 +415,15 @@ struct RankReport {
     double mpi_halo_seconds{0.0};       // MPI waits: halo exchange
     double mpi_migration_seconds{0.0};  // MPI waits: data migration
     double mpi_balance_seconds{0.0};    // MPI waits: balancing decisions
-    double mpi_sync_seconds{0.0};       // MPI waits: barriers
+    double mpi_sync_seconds{0.0};       // MPI waits: synchronization (barriers, collectives of statistics)
     double migration_seconds{0.0};      // moving data after a rebalance (without MPI)
     double balance_seconds{0.0};        // measuring and deciding (without MPI)
     double gather_seconds{0.0};         // Runtime::gather()
     double statistics_seconds{0.0};     // collecting and printing periodic statistics
     double unmeasured_seconds{0.0};     // outside the runtime (application code, ...)
     std::size_t peak_memory_bytes{0};   // peak resident host memory (RAM) of the process
+    double cpu_seconds{0.0};            // CPU time of the process (user + system, all threads)
+    int cpu_cores{0};                   // CPUs the process may run on (its affinity mask)
     MpiTraffic traffic;
 
     double mpi_seconds() const {
@@ -447,35 +449,14 @@ struct BalanceRecord {
     std::size_t bytes_moved{0};
     double decision_seconds{0.0};
     double migration_seconds{0.0};
-    std::string algorithm{"erad"};        // "erad", "hwtopolb", or "manual"
-    float perturbation_factor{0.0f};
-    unsigned int seed{0};
-    bool contention_adjusted{false};
-    bool power_capped{false};
-    double power_budget_watts{0.0};
-    double throttle_factor{1.0};
 };
 
-// The wall time of the critical path in one line: the MPI process that
-// drives the slowest device (the one with most kernel time), split in
-// exclusive parts that add up to the wall time. The time that process spent
-// blocked in OpenCL (launch + waits) is split in the kernel time of the
-// slowest device ("compute") and the rest ("launch and copies").
+// The critical path: the time of the slowest device (the one with most
+// kernel time), split as in DeviceTimeBreakdown. It adds up to the wall time.
 struct TimelineReport {
-    int rank{-1};    // critical process
+    int rank{-1};    // process of the slowest device
     int device{-1};  // slowest device (global index)
-    double opencl_compute_seconds{0.0};
-    double opencl_other_seconds{0.0};   // overhead: launching kernels, copies, driver latency
-    double halo_seconds{0.0};           // preparing halo copies (without waits)
-    double mpi_halo_seconds{0.0};
-    double mpi_migration_seconds{0.0};
-    double mpi_balance_seconds{0.0};
-    double mpi_sync_seconds{0.0};
-    double migration_seconds{0.0};
-    double balance_seconds{0.0};
-    double gather_seconds{0.0};
-    double statistics_seconds{0.0};     // collecting and printing periodic statistics
-    double unmeasured_seconds{0.0};
+    DeviceTimeBreakdown time;
 };
 
 // A named value reported by the application (Runtime::add_result()).

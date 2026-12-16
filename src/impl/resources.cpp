@@ -34,9 +34,6 @@ FieldHandle Runtime::Impl::create_field(const FieldSpec& spec) {
     const std::size_t total_bytes = rf.total_bytes();
     const cl_mem_flags flags = detail::to_opencl_flags(spec.usage);
 
-    detail::ScopedBufferList guarded_replicas;
-    guarded_replicas.reserve(local_devices_.size());
-
     for (std::size_t d = 0; d < local_devices_.size(); ++d) {
         // Every device keeps the whole field in ONE buffer, so the field must
         // fit in the device's largest buffer (on NVIDIA usually 1/4 of the memory).
@@ -47,35 +44,18 @@ FieldHandle Runtime::Impl::create_field(const FieldSpec& spec) {
                       << detail::format_bytes(static_cast<std::size_t>(ld.max_buffer)) << ")" << std::endl;
         }
         cl_int err = CL_SUCCESS;
-        detail::ScopedBuffer buf(clCreateBuffer(ld.context, flags, total_bytes, nullptr, &err));
-        if (err != CL_SUCCESS || !buf) {
+        rf.replicas[d] = clCreateBuffer(ld.context, flags, total_bytes, nullptr, &err);
+        if (err != CL_SUCCESS) {
             throw Error("clCreateBuffer(create_field): field '" + spec.name + "' of " +
                         detail::format_bytes(total_bytes) + " on " + ld.name + " failed with OpenCL error " +
                         std::to_string(err) + " (device memory " +
                         detail::format_bytes(static_cast<std::size_t>(ld.global_memory)) + ", largest buffer " +
                         detail::format_bytes(static_cast<std::size_t>(ld.max_buffer)) + ")");
         }
-        guarded_replicas.push_back(std::move(buf));
     }
 
-    auto [it, inserted] = fields_.emplace(h.value, std::move(rf));
-    (void)inserted;
-    auto rollback = detail::make_scope_exit([&]() {
-        auto fit = fields_.find(h.value);
-        if (fit != fields_.end()) {
-            for (cl_mem mem : fit->second.replicas) {
-                if (mem != nullptr) clReleaseMemObject(mem);
-            }
-            fields_.erase(fit);
-        }
-    });
-
-    for (std::size_t d = 0; d < local_devices_.size(); ++d) {
-        it->second.replicas[d] = guarded_replicas[d].release();
-    }
-
+    fields_.emplace(h.value, std::move(rf));
     if (spec.host_ptr != nullptr) write_initial_field_data(h, spec.host_ptr);
-    rollback.dismiss();
     return h;
 }
 
@@ -116,18 +96,14 @@ KernelHandle Runtime::Impl::create_kernel(const KernelSpec& spec) {
     const char* src_ptr = src.c_str();
     const std::size_t src_len = src.size();
 
-    std::vector<detail::ScopedProgram> programs;
-    programs.reserve(platforms_.size());
-
     // Build one program per platform context.
     for (std::size_t p = 0; p < platforms_.size(); ++p) {
         const detail::PlatformContext& pc = platforms_[p];
         cl_int err = CL_SUCCESS;
-        detail::ScopedProgram program(
-            clCreateProgramWithSource(pc.context, 1, &src_ptr, &src_len, &err));
+        cl_program program = clCreateProgramWithSource(pc.context, 1, &src_ptr, &src_len, &err);
         detail::check_cl(err, "clCreateProgramWithSource");
 
-        err = clBuildProgram(program.get(), static_cast<cl_uint>(pc.devices.size()), pc.devices.data(),
+        err = clBuildProgram(program, static_cast<cl_uint>(pc.devices.size()), pc.devices.data(),
                              spec.build_options.empty() ? nullptr : spec.build_options.c_str(),
                              nullptr, nullptr);
 
@@ -136,36 +112,30 @@ KernelHandle Runtime::Impl::create_kernel(const KernelSpec& spec) {
             oss << "clBuildProgram failed for kernel " << spec.entry_point << "\n";
             for (std::size_t i = 0; i < pc.devices.size(); ++i) {
                 std::size_t log_size = 0;
-                clGetProgramBuildInfo(program.get(), pc.devices[i], CL_PROGRAM_BUILD_LOG, 0, nullptr, &log_size);
+                clGetProgramBuildInfo(program, pc.devices[i], CL_PROGRAM_BUILD_LOG, 0, nullptr, &log_size);
                 std::vector<char> log(log_size + 1, '\0');
-                clGetProgramBuildInfo(program.get(), pc.devices[i], CL_PROGRAM_BUILD_LOG, log_size, log.data(), nullptr);
+                clGetProgramBuildInfo(program, pc.devices[i], CL_PROGRAM_BUILD_LOG, log_size, log.data(), nullptr);
                 oss << "---- device " << i << " ----\n" << log.data() << "\n";
+            }
+            clReleaseProgram(program);
+            for (cl_program built : rk.programs_per_platform) {
+                if (built != nullptr) clReleaseProgram(built);
             }
             throw Error(oss.str());
         }
-        programs.push_back(std::move(program));
+        rk.programs_per_platform[p] = program;
     }
 
     // One kernel object per local device (arguments are set per device).
-    std::vector<detail::ScopedKernel> kernels;
-    kernels.reserve(local_devices_.size());
     for (std::size_t d = 0; d < local_devices_.size(); ++d) {
         const int p = local_devices_[d].platform_index;
         cl_int err = CL_SUCCESS;
-        detail::ScopedKernel kernel(
-            clCreateKernel(programs[static_cast<std::size_t>(p)].get(), spec.entry_point.c_str(), &err));
+        rk.kernels_per_local_device[d] =
+            clCreateKernel(rk.programs_per_platform[p], spec.entry_point.c_str(), &err);
         detail::check_cl(err, "clCreateKernel");
-        kernels.push_back(std::move(kernel));
     }
 
-    auto [it, inserted] = kernels_.emplace(h.value, std::move(rk));
-    (void)inserted;
-    for (std::size_t p = 0; p < programs.size(); ++p) {
-        it->second.programs_per_platform[p] = programs[p].release();
-    }
-    for (std::size_t d = 0; d < kernels.size(); ++d) {
-        it->second.kernels_per_local_device[d] = kernels[d].release();
-    }
+    kernels_.emplace(h.value, std::move(rk));
     return h;
 }
 

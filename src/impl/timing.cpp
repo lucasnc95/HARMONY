@@ -13,7 +13,10 @@
 #include "detail/format.hpp"
 
 #include <algorithm>
+#include <optional>
 #include <sys/resource.h>
+#include <sched.h>
+#include <unistd.h>
 #include <cstring>
 #include <fstream>
 #include <iomanip>
@@ -24,6 +27,25 @@ namespace harmony {
 namespace {
 
 int index_of(Phase p) { return static_cast<int>(p); }
+
+// CPU time of the process: user + system, every thread.
+double process_cpu_seconds() {
+    struct rusage usage {};
+    getrusage(RUSAGE_SELF, &usage);
+    return static_cast<double>(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) +
+           1e-6 * static_cast<double>(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec);
+}
+
+// CPUs the process may run on (its affinity mask, as set by the batch system).
+int available_cpus() {
+#ifdef __linux__
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    if (sched_getaffinity(0, sizeof(set), &set) == 0) return CPU_COUNT(&set);
+#endif
+    const long n = sysconf(_SC_NPROCESSORS_ONLN);
+    return n > 0 ? static_cast<int>(n) : 1;
+}
 
 } // namespace
 
@@ -54,6 +76,7 @@ Runtime::Impl::PhaseTimer::~PhaseTimer() { impl_.leave_phase(); }
 
 void Runtime::Impl::enter_phase(Phase phase) {
     const double now = MPI_Wtime();
+    log_phase_segment(now);
     if (!phase_stack_.empty()) phase_seconds_[index_of(phase_stack_.back())] += now - phase_mark_;
     phase_stack_.push_back(phase);
     phase_mark_ = now;
@@ -67,11 +90,65 @@ double Runtime::Impl::phase_seconds_now(Phase phase) const {
 
 void Runtime::Impl::leave_phase() {
     const double now = MPI_Wtime();
+    log_phase_segment(now);
     if (!phase_stack_.empty()) {
         phase_seconds_[index_of(phase_stack_.back())] += now - phase_mark_;
         phase_stack_.pop_back();
     }
     phase_mark_ = now;
+}
+
+// Closes the segment of the current phase (or of the time outside the
+// runtime) at `now`.
+void Runtime::Impl::log_phase_segment(double now) {
+    if (!phase_log_active_ || now <= phase_mark_) return;
+    const int slot = current_phase_slot();
+    if (!phase_log_.empty() && phase_log_.back().slot == slot && phase_log_.back().end == phase_mark_) {
+        phase_log_.back().end = now;
+    } else {
+        phase_log_.push_back({phase_mark_, now, slot});
+    }
+}
+
+// Splits the idle time of local device d between attributed_until and
+// `horizon` (host clock) by the host phase running at the same time, and
+// drops the phase segments that no device needs any more. Busy intervals
+// that reach past the horizon are kept for the next call.
+void Runtime::Impl::attribute_idle(std::size_t d, double horizon) {
+    detail::DeviceActivity& act = activity_[d];
+    const double from = act.attributed_until;
+    if (horizon > from) {
+        auto& busy = act.busy_host;
+        std::sort(busy.begin(), busy.end());
+        const double now = MPI_Wtime();
+        auto add_idle = [&](double a, double b) {
+            if (b <= a) return;
+            // Closed segments, then the open one (phase_mark_ .. now).
+            auto it = std::lower_bound(phase_log_.begin(), phase_log_.end(), a,
+                                       [](const PhaseSegment& s, double t) { return s.end <= t; });
+            for (; it != phase_log_.end() && it->start < b; ++it) {
+                const double lo = std::max(a, it->start), hi = std::min(b, it->end);
+                if (hi > lo) act.idle[static_cast<std::size_t>(it->slot)] += hi - lo;
+            }
+            const double lo = std::max(a, phase_mark_), hi = std::min(b, now);
+            if (hi > lo) act.idle[static_cast<std::size_t>(current_phase_slot())] += hi - lo;
+        };
+        double cursor = from;
+        for (const auto& [s, e] : busy) {
+            if (s >= horizon) break;
+            if (s > cursor) add_idle(cursor, s);
+            cursor = std::max(cursor, e);
+            if (cursor >= horizon) break;
+        }
+        if (cursor < horizon) add_idle(cursor, horizon);
+        act.attributed_until = horizon;
+        busy.erase(std::remove_if(busy.begin(), busy.end(), [&](const auto& iv) { return iv.second <= horizon; }),
+                   busy.end());
+    }
+
+    double oldest = act.attributed_until;
+    for (const detail::DeviceActivity& a : activity_) oldest = std::min(oldest, a.attributed_until);
+    while (!phase_log_.empty() && phase_log_.front().end <= oldest) phase_log_.pop_front();
 }
 
 // ---------------------------------------------------------------------------
@@ -87,6 +164,7 @@ void Runtime::Impl::start_timing() {
     mpi_traffic_ = MpiTraffic{};
     progress_.clear();
     last_statistics_report_.reset();
+    pending_samples_.clear();
     for (detail::DeviceActivity& act : activity_) act.queue_max_interval_seconds = 0.0;
     last_statistics_iteration_ = static_cast<std::size_t>(-1);
     // A balance window without iterations yet starts with the measurement, so
@@ -102,6 +180,14 @@ void Runtime::Impl::start_timing() {
     timing_start_iteration_ = iteration_counter_;
     timing_start_ = MPI_Wtime();
     phase_mark_ = timing_start_;
+    phase_log_.clear();
+    phase_log_active_ = true;
+    for (detail::DeviceActivity& act : activity_) {
+        act.attributed_until = timing_start_;
+        act.busy_host.clear();
+    }
+    cpu_time_start_ = process_cpu_seconds();
+    initial_partitions_ = partitions_;
 }
 
 double Runtime::Impl::stop_timing() {
@@ -119,7 +205,10 @@ double Runtime::Impl::stop_timing() {
     snap.traffic = mpi_traffic_;
     snap.iterations = iteration_counter_ - timing_start_iteration_;
     snap.balance_records = balance_log_.size();
+    snap.cpu_seconds = process_cpu_seconds() - cpu_time_start_;
     timing_snapshot_ = std::move(snap);
+    phase_log_active_ = false;
+    phase_log_.clear();
     return wall;
 }
 
@@ -127,9 +216,31 @@ double Runtime::Impl::stop_timing() {
 // Report
 // ---------------------------------------------------------------------------
 
-TimingReport Runtime::Impl::timing_report() { return collect_report(false); }
+// collect_report() keeps the idle split of every device unscaled, so that
+// intervals can be subtracted; the public report scales it.
+TimingReport Runtime::Impl::timing_report() {
+    TimingReport r = collect_report(false);
+    for (DeviceReport& d : r.devices) detail::scale_idle(d.idle, d.activity.wait_seconds);
+    return r;
+}
 
-TimingReport Runtime::Impl::collect_report(bool interval_queue_max) {
+// ---- Counters of this process ----------------------------------------------
+// Layout: wall since start_timing(), phase seconds, peak RAM, CPU time, CPUs,
+// MPI traffic (kTraffic), then per local device: global index, kUnions
+// unions, commands, queue sum, queue max, (count, bytes, seconds) per kind of
+// copy, idle seconds per slot, (launches, seconds) per kernel id, elements.
+namespace {
+constexpr int kPhases = static_cast<int>(Phase::count);
+constexpr int kTraffic = 7;
+constexpr int kHeader = 1 + kPhases + 3 + kTraffic;
+constexpr int kUnions = detail::DeviceActivity::kUnions;
+constexpr int kCopies = detail::DeviceActivity::kCopyKinds;
+constexpr int kIdle = detail::DeviceActivity::kIdleSlots;
+
+int values_per_device(int kernel_count) { return 1 + kUnions + 3 + 3 * kCopies + kIdle + 2 * kernel_count + 1; }
+} // namespace
+
+std::vector<double> Runtime::Impl::pack_counters(bool interval_queue_max, int kernel_count) {
     update_balance_window_events(true);
 
     // After stop_timing() the frozen counters are reported.
@@ -137,57 +248,84 @@ TimingReport Runtime::Impl::collect_report(bool interval_queue_max) {
     const auto& activity = timing_snapshot_ ? timing_snapshot_->activity : activity_;
     const MpiTraffic& traffic = timing_snapshot_ ? timing_snapshot_->traffic : mpi_traffic_;
 
-    TimingReport report;
-    report.iterations = timing_snapshot_ ? timing_snapshot_->iterations : iteration_counter_ - timing_start_iteration_;
-    if (timing_wall_.has_value()) {
-        report.wall_seconds = *timing_wall_;
-    } else {
-        const double local = MPI_Wtime() - timing_start_;
-        detail::check_mpi(MPI_Allreduce(&local, &report.wall_seconds, 1, MPI_DOUBLE, MPI_MAX, comm_),
-                          "MPI_Allreduce(wall time)");
+    std::vector<double> v;
+    v.reserve(kHeader + local_devices_.size() * static_cast<std::size_t>(values_per_device(kernel_count)));
+    v.push_back(timing_wall_ ? *timing_wall_ : MPI_Wtime() - timing_start_);
+    for (double x : seconds) v.push_back(x);
+    // Peak resident memory (ru_maxrss is in KiB on Linux), CPU time and CPUs of the process.
+    struct rusage usage {};
+    getrusage(RUSAGE_SELF, &usage);
+    v.push_back(static_cast<double>(usage.ru_maxrss) * 1024.0);
+    v.push_back(timing_snapshot_ ? timing_snapshot_->cpu_seconds : process_cpu_seconds() - cpu_time_start_);
+    v.push_back(static_cast<double>(available_cpus()));
+    for (std::size_t x : {traffic.halo_messages_sent, traffic.halo_bytes_sent, traffic.halo_bytes_received,
+                          traffic.migration_bytes_sent, traffic.migration_bytes_received, traffic.gather_bytes_sent,
+                          traffic.gather_bytes_received}) {
+        v.push_back(static_cast<double>(x));
     }
-    const double wall = report.wall_seconds;
 
-    // ---- Processes: phase times and host name of every rank -----------------
-    constexpr int kPhases = static_cast<int>(Phase::count);
-    std::vector<double> all_phases(static_cast<std::size_t>(kPhases) * mpi_size_);
-    detail::check_mpi(MPI_Allgather(seconds.data(), kPhases, MPI_DOUBLE, all_phases.data(), kPhases, MPI_DOUBLE,
-                                    comm_),
-                      "MPI_Allgather(phase times)");
+    for (std::size_t d = 0; d < local_devices_.size(); ++d) {
+        const detail::DeviceActivity& act = activity[d];
+        const int global = local_devices_[d].global_index;
+        v.push_back(static_cast<double>(global));
+        for (double u : act.total) v.push_back(u);
+        v.push_back(static_cast<double>(act.commands));
+        v.push_back(act.queue_seconds);
+        v.push_back(interval_queue_max ? act.queue_max_interval_seconds : act.queue_max_seconds);
+        for (int c = 0; c < kCopies; ++c) {
+            v.push_back(static_cast<double>(act.copy_count[c]));
+            v.push_back(static_cast<double>(act.copy_bytes[c]));
+            v.push_back(act.copy_seconds[c]);
+        }
+        for (double x : act.idle) v.push_back(x);
+        for (int k = 0; k < kernel_count; ++k) {
+            const std::size_t kk = static_cast<std::size_t>(k);
+            v.push_back(kk < act.kernel_launches.size() ? static_cast<double>(act.kernel_launches[kk]) : 0.0);
+            v.push_back(kk < act.kernel_seconds.size() ? act.kernel_seconds[kk] : 0.0);
+        }
+        std::size_t elements = 0;
+        for (const DevicePartition& p : partitions_) {
+            if (p.device_global_index == global) elements = p.element_count;
+        }
+        v.push_back(static_cast<double>(elements));
+    }
+    if (interval_queue_max && !timing_snapshot_) {
+        for (detail::DeviceActivity& act : activity_) act.queue_max_interval_seconds = 0.0;
+    }
+    return v;
+}
 
+// Host names of every process (they do not change): gathered once.
+void Runtime::Impl::gather_host_names() {
+    if (!host_names_.empty()) return;
     char host[MPI_MAX_PROCESSOR_NAME] = {};
     int host_len = 0;
     MPI_Get_processor_name(host, &host_len);
-    std::vector<char> hosts(static_cast<std::size_t>(MPI_MAX_PROCESSOR_NAME) * mpi_size_);
+    std::vector<char> hosts(static_cast<std::size_t>(MPI_MAX_PROCESSOR_NAME) * size_);
     detail::check_mpi(MPI_Allgather(host, MPI_MAX_PROCESSOR_NAME, MPI_CHAR, hosts.data(), MPI_MAX_PROCESSOR_NAME,
                                     MPI_CHAR, comm_),
                       "MPI_Allgather(host names)");
+    for (int r = 0; r < size_; ++r) host_names_.emplace_back(&hosts[static_cast<std::size_t>(r) * MPI_MAX_PROCESSOR_NAME]);
+}
 
-    // Peak resident memory of each process (ru_maxrss is in KiB on Linux).
-    struct rusage usage {};
-    getrusage(RUSAGE_SELF, &usage);
-    const double local_peak = static_cast<double>(usage.ru_maxrss) * 1024.0;
-    std::vector<double> all_peaks(static_cast<std::size_t>(mpi_size_));
-    detail::check_mpi(MPI_Allgather(&local_peak, 1, MPI_DOUBLE, all_peaks.data(), 1, MPI_DOUBLE, comm_),
-                      "MPI_Allgather(peak memory)");
+// The cumulative report from the counters of every process (rank_data[r]
+// points to the counters of rank r). The wall time is `measured_wall` when
+// given (after stop_timing()), otherwise the longest of the processes.
+TimingReport Runtime::Impl::build_report(const std::vector<const double*>& rank_data, int kernel_count,
+                                         std::size_t iterations, std::optional<double> measured_wall) const {
+    TimingReport report;
+    report.iterations = iterations;
+    double wall = 0.0;
+    for (const double* h : rank_data) wall = std::max(wall, h[0]);
+    if (measured_wall) wall = *measured_wall;
+    report.wall_seconds = wall;
 
-    // MPI traffic of each process.
-    constexpr int kTraffic = 7;
-    const double local_traffic[kTraffic] = {
-        static_cast<double>(traffic.halo_messages_sent), static_cast<double>(traffic.halo_bytes_sent),
-        static_cast<double>(traffic.halo_bytes_received), static_cast<double>(traffic.migration_bytes_sent),
-        static_cast<double>(traffic.migration_bytes_received), static_cast<double>(traffic.gather_bytes_sent),
-        static_cast<double>(traffic.gather_bytes_received)};
-    std::vector<double> all_traffic(static_cast<std::size_t>(kTraffic) * mpi_size_);
-    detail::check_mpi(MPI_Allgather(local_traffic, kTraffic, MPI_DOUBLE, all_traffic.data(), kTraffic, MPI_DOUBLE,
-                                    comm_),
-                      "MPI_Allgather(MPI traffic)");
-
-    for (int r = 0; r < mpi_size_; ++r) {
-        const double* p = &all_phases[static_cast<std::size_t>(r) * kPhases];
+    // ---- Processes ------------------------------------------------------------
+    for (int r = 0; r < size_; ++r) {
+        const double* p = rank_data[static_cast<std::size_t>(r)] + 1;
         RankReport rr;
         rr.rank = r;
-        rr.host = std::string(&hosts[static_cast<std::size_t>(r) * MPI_MAX_PROCESSOR_NAME]);
+        rr.host = static_cast<std::size_t>(r) < host_names_.size() ? host_names_[static_cast<std::size_t>(r)] : "";
         rr.launch_seconds = p[index_of(Phase::launch)];
         rr.device_wait_seconds = p[index_of(Phase::device_wait)];
         rr.halo_seconds = p[index_of(Phase::halo)];
@@ -199,7 +337,14 @@ TimingReport Runtime::Impl::collect_report(bool interval_queue_max) {
         rr.balance_seconds = p[index_of(Phase::balance)];
         rr.gather_seconds = p[index_of(Phase::gather)];
         rr.statistics_seconds = p[index_of(Phase::statistics)];
-        const double* t = &all_traffic[static_cast<std::size_t>(r) * kTraffic];
+        double measured = 0.0;
+        for (int k = 0; k < kPhases; ++k) measured += p[k];
+        rr.unmeasured_seconds = std::max(0.0, wall - measured);
+        const double* h = p + kPhases;
+        rr.peak_memory_bytes = static_cast<std::size_t>(h[0]);
+        rr.cpu_seconds = h[1];
+        rr.cpu_cores = static_cast<int>(h[2]);
+        const double* t = h + 3;
         rr.traffic.halo_messages_sent = static_cast<std::size_t>(t[0]);
         rr.traffic.halo_bytes_sent = static_cast<std::size_t>(t[1]);
         rr.traffic.halo_bytes_received = static_cast<std::size_t>(t[2]);
@@ -207,86 +352,15 @@ TimingReport Runtime::Impl::collect_report(bool interval_queue_max) {
         rr.traffic.migration_bytes_received = static_cast<std::size_t>(t[4]);
         rr.traffic.gather_bytes_sent = static_cast<std::size_t>(t[5]);
         rr.traffic.gather_bytes_received = static_cast<std::size_t>(t[6]);
-        double measured = 0.0;
-        for (int k = 0; k < kPhases; ++k) measured += p[k];
-        rr.unmeasured_seconds = std::max(0.0, wall - measured);
-        rr.peak_memory_bytes = static_cast<std::size_t>(all_peaks[static_cast<std::size_t>(r)]);
         report.ranks.push_back(rr);
     }
 
-    // ---- Devices: every counter of every device of every rank ---------------
-    // Layout per device: global index, kUnions unions, commands, queue sum,
-    // queue max, (count, bytes, seconds) per kind of copy, (launches,
-    // seconds) per kernel id. Every rank creates the same kernels.
-    if (local_devices_.empty() && simulated_ranks_ > 0 && simulated_ranks_ != mpi_size_) {
-        for (const DeviceInfo& info : global_devices_) {
-            DeviceReport dr;
-            dr.global_index = info.global_index;
-            dr.rank = info.rank;
-            dr.name = info.name;
-            dr.kind = info.kind;
-            if (info.rank == rank_ && info.local_index >= 0 &&
-                static_cast<std::size_t>(info.local_index) < activity.size()) {
-                const detail::DeviceActivity& act = activity[static_cast<std::size_t>(info.local_index)];
-                dr.activity = activity_times(act.total.data(), wall);
-                dr.compute_seconds = dr.activity.kernel_seconds;
-                dr.transfer_seconds = dr.activity.transfer_seconds();
-                dr.idle_seconds = dr.activity.wait_seconds;
-                dr.commands = act.commands;
-                dr.queue_seconds = act.queue_seconds;
-                dr.queue_max_seconds = interval_queue_max ? act.queue_max_interval_seconds : act.queue_max_seconds;
-            } else {
-                dr.activity.wait_seconds = wall;
-                dr.idle_seconds = wall;
-            }
-            for (const DevicePartition& p : partitions_) {
-                if (p.device_global_index == dr.global_index) dr.elements = p.element_count;
-            }
-            report.devices.push_back(dr);
-        }
-    } else {
-        constexpr int kUnions = detail::DeviceActivity::kUnions;
-        constexpr int kCopies = detail::DeviceActivity::kCopyKinds;
-        const int kernel_count = next_kernel_id_;
-        const int per_device = 1 + kUnions + 3 + 3 * kCopies + 2 * kernel_count;
-        std::vector<double> local_dev;
-        const std::size_t dev_count = !local_devices_.empty() ? local_devices_.size() : devices_.size();
-        for (std::size_t d = 0; d < dev_count; ++d) {
-            const int g_idx = !local_devices_.empty() ? local_devices_[d].global_index : devices_[d].global_index;
-            const detail::DeviceActivity empty_act{};
-            const detail::DeviceActivity& act = d < activity.size() ? activity[d] : empty_act;
-            local_dev.push_back(static_cast<double>(g_idx));
-            for (double u : act.total) local_dev.push_back(u);
-            local_dev.push_back(static_cast<double>(act.commands));
-            local_dev.push_back(act.queue_seconds);
-            local_dev.push_back(interval_queue_max ? act.queue_max_interval_seconds : act.queue_max_seconds);
-            for (int c = 0; c < kCopies; ++c) {
-                local_dev.push_back(static_cast<double>(act.copy_count[c]));
-                local_dev.push_back(static_cast<double>(act.copy_bytes[c]));
-                local_dev.push_back(act.copy_seconds[c]);
-            }
-            for (int k = 0; k < kernel_count; ++k) {
-                const std::size_t kk = static_cast<std::size_t>(k);
-                local_dev.push_back(kk < act.kernel_launches.size() ? static_cast<double>(act.kernel_launches[kk]) : 0.0);
-                local_dev.push_back(kk < act.kernel_seconds.size() ? act.kernel_seconds[kk] : 0.0);
-            }
-        }
-        std::vector<int> counts(mpi_size_), displs(mpi_size_);
-        int total = 0;
-        for (int r = 0; r < mpi_size_; ++r) {
-            counts[r] = (all_device_counts_.size() == static_cast<std::size_t>(mpi_size_))
-                            ? all_device_counts_[static_cast<std::size_t>(r)] * per_device
-                            : 0;
-            displs[r] = total;
-            total += counts[r];
-        }
-        std::vector<double> all_dev(static_cast<std::size_t>(total));
-        detail::check_mpi(MPI_Allgatherv(local_dev.data(), static_cast<int>(local_dev.size()), MPI_DOUBLE,
-                                         all_dev.data(), counts.data(), displs.data(), MPI_DOUBLE, comm_),
-                          "MPI_Allgatherv(device statistics)");
-
-        for (std::size_t i = 0; i + static_cast<std::size_t>(per_device) <= all_dev.size(); i += per_device) {
-            const double* v = &all_dev[i];
+    // ---- Devices ----------------------------------------------------------------
+    const int per_device = values_per_device(kernel_count);
+    for (int r = 0; r < size_; ++r) {
+        const int devices = all_device_counts_.empty() ? 0 : all_device_counts_[static_cast<std::size_t>(r)];
+        for (int i = 0; i < devices; ++i) {
+            const double* v = rank_data[static_cast<std::size_t>(r)] + kHeader + i * per_device;
             DeviceReport dr;
             dr.global_index = static_cast<int>(v[0]);
             dr.activity = activity_times(v + 1, wall);
@@ -303,61 +377,148 @@ TimingReport Runtime::Impl::collect_report(bool interval_queue_max) {
                 dr.copies.push_back({static_cast<CopyKind>(k), static_cast<std::size_t>(c[0]),
                                      static_cast<std::size_t>(c[1]), c[2]});
             }
+            {
+                const double* s = c;  // idle time by host phase (Phase order, then outside)
+                DeviceIdleTimes& it = dr.idle;
+                it.launch_seconds = s[index_of(Phase::launch)];
+                it.device_wait_seconds = s[index_of(Phase::device_wait)];
+                it.halo_seconds = s[index_of(Phase::halo)];
+                it.mpi_halo_seconds = s[index_of(Phase::mpi_halo)];
+                it.mpi_migration_seconds = s[index_of(Phase::mpi_migration)];
+                it.mpi_balance_seconds = s[index_of(Phase::mpi_balance)];
+                it.mpi_sync_seconds = s[index_of(Phase::mpi_sync)];
+                it.migration_seconds = s[index_of(Phase::migration)];
+                it.balance_seconds = s[index_of(Phase::balance)];
+                it.gather_seconds = s[index_of(Phase::gather)];
+                it.statistics_seconds = s[index_of(Phase::statistics)];
+                it.unmeasured_seconds = s[kIdle - 1];
+                c += kIdle;
+            }
             for (int k = 0; k < kernel_count; ++k, c += 2) {
                 if (c[0] <= 0.0) continue;
                 auto it = kernels_.find(k);
                 dr.kernels.push_back({it != kernels_.end() ? it->second.spec.entry_point : "kernel " + std::to_string(k),
                                       static_cast<std::size_t>(c[0]), c[1]});
             }
+            dr.elements = static_cast<std::size_t>(c[0]);
             for (const DeviceInfo& info : global_devices_) {
                 if (info.global_index != dr.global_index) continue;
                 dr.rank = info.rank;
                 dr.name = info.name;
                 dr.kind = info.kind;
             }
-            for (const DevicePartition& p : partitions_) {
-                if (p.device_global_index == dr.global_index) dr.elements = p.element_count;
-            }
             report.devices.push_back(dr);
         }
     }
 
-    // ---- Critical path: the process of the slowest device ---------------------
+    // ---- Critical path: the slowest device -------------------------------------
     TimelineReport& tl = report.timeline;
-    double slowest = -1.0;
+    const DeviceReport* slowest = nullptr;
     for (const DeviceReport& d : report.devices) {
-        if (d.compute_seconds > slowest) {
-            slowest = d.compute_seconds;
-            tl.device = d.global_index;
-            tl.rank = d.rank;
+        if (slowest == nullptr || d.activity.kernel_seconds > slowest->activity.kernel_seconds) slowest = &d;
+    }
+    if (slowest != nullptr) {
+        tl.rank = slowest->rank;
+        tl.device = slowest->global_index;
+        DeviceReport scaled = *slowest;  // the idle parts are raw here
+        detail::scale_idle(scaled.idle, scaled.activity.wait_seconds);
+        tl.time = time_breakdown(scaled);
+    } else if (!report.ranks.empty()) {
+        tl.rank = 0;
+    }
+    return report;
+}
+
+TimingReport Runtime::Impl::collect_report(bool interval_queue_max) {
+    flush_samples();
+    const int kernel_count = next_kernel_id_;
+    const std::vector<double> local = pack_counters(interval_queue_max, kernel_count);
+
+    // The collectives wait for the other processes: MPI synchronization.
+    std::vector<double> all;
+    std::vector<int> displs(static_cast<std::size_t>(size_));
+    {
+        PhaseTimer sync(*this, Phase::mpi_sync);
+        gather_host_names();
+        std::vector<int> counts(static_cast<std::size_t>(size_));
+        int total = 0;
+        for (int r = 0; r < size_; ++r) {
+            const int devices = all_device_counts_.empty() ? 0 : all_device_counts_[static_cast<std::size_t>(r)];
+            counts[static_cast<std::size_t>(r)] = kHeader + devices * values_per_device(kernel_count);
+            displs[static_cast<std::size_t>(r)] = total;
+            total += counts[static_cast<std::size_t>(r)];
         }
+        all.resize(static_cast<std::size_t>(total));
+        detail::check_mpi(MPI_Allgatherv(local.data(), static_cast<int>(local.size()), MPI_DOUBLE, all.data(),
+                                         counts.data(), displs.data(), MPI_DOUBLE, comm_),
+                          "MPI_Allgatherv(statistics)");
     }
-    if (tl.rank < 0 && !report.ranks.empty()) tl.rank = 0;
-    for (const RankReport& p : report.ranks) {
-        if (p.rank != tl.rank) continue;
-        const double opencl = p.launch_seconds + p.device_wait_seconds;
-        tl.opencl_compute_seconds = std::min(opencl, std::max(0.0, slowest));
-        tl.opencl_other_seconds = opencl - tl.opencl_compute_seconds;
-        tl.halo_seconds = p.halo_seconds;
-        tl.mpi_halo_seconds = p.mpi_halo_seconds;
-        tl.mpi_migration_seconds = p.mpi_migration_seconds;
-        tl.mpi_balance_seconds = p.mpi_balance_seconds;
-        tl.mpi_sync_seconds = p.mpi_sync_seconds;
-        tl.migration_seconds = p.migration_seconds;
-        tl.balance_seconds = p.balance_seconds;
-        tl.gather_seconds = p.gather_seconds;
-        tl.statistics_seconds = p.statistics_seconds;
-        tl.unmeasured_seconds = p.unmeasured_seconds;
-    }
+    std::vector<const double*> rank_data;
+    for (int r = 0; r < size_; ++r) rank_data.push_back(all.data() + displs[static_cast<std::size_t>(r)]);
+    TimingReport report = build_report(
+        rank_data, kernel_count,
+        timing_snapshot_ ? timing_snapshot_->iterations : iteration_counter_ - timing_start_iteration_, timing_wall_);
 
     const std::size_t records = timing_snapshot_ ? timing_snapshot_->balance_records : balance_log_.size();
     report.balance.assign(balance_log_.begin(), balance_log_.begin() + static_cast<std::ptrdiff_t>(records));
     report.results = results_;
     report.progress = progress_;
-    if (interval_queue_max && !timing_snapshot_) {
-        for (detail::DeviceActivity& act : activity_) act.queue_max_interval_seconds = 0.0;
-    }
     return report;
+}
+
+// ---- Samples of the execution report ------------------------------------------
+// Without periodic statistics, every process keeps its counters at each
+// sample and the processes exchange them only when the report is needed:
+// sampling adds no synchronization between the processes.
+void Runtime::Impl::record_sample(const char* trigger) {
+    PhaseTimer timer(*this, Phase::statistics);
+    LocalSample sample;
+    sample.trigger = trigger;
+    sample.iterations = iteration_counter_ - timing_start_iteration_;
+    sample.kernel_count = next_kernel_id_;
+    sample.counters = pack_counters(true, sample.kernel_count);
+    pending_samples_.push_back(std::move(sample));
+    last_statistics_iteration_ = pending_samples_.back().iterations;
+}
+
+void Runtime::Impl::flush_samples() {
+    if (pending_samples_.empty()) return;  // the same samples on every process
+    std::vector<double> local;
+    for (const LocalSample& s : pending_samples_) local.insert(local.end(), s.counters.begin(), s.counters.end());
+
+    std::vector<double> all;
+    std::vector<int> displs(static_cast<std::size_t>(size_));
+    {
+        PhaseTimer sync(*this, Phase::mpi_sync);
+        gather_host_names();
+        std::vector<int> counts(static_cast<std::size_t>(size_));
+        int total = 0;
+        for (int r = 0; r < size_; ++r) {
+            const int devices = all_device_counts_.empty() ? 0 : all_device_counts_[static_cast<std::size_t>(r)];
+            int count = 0;
+            for (const LocalSample& s : pending_samples_) count += kHeader + devices * values_per_device(s.kernel_count);
+            counts[static_cast<std::size_t>(r)] = count;
+            displs[static_cast<std::size_t>(r)] = total;
+            total += count;
+        }
+        all.resize(static_cast<std::size_t>(total));
+        detail::check_mpi(MPI_Allgatherv(local.data(), static_cast<int>(local.size()), MPI_DOUBLE, all.data(),
+                                         counts.data(), displs.data(), MPI_DOUBLE, comm_),
+                          "MPI_Allgatherv(samples)");
+    }
+
+    std::vector<std::size_t> cursor(displs.begin(), displs.end());
+    for (const LocalSample& s : pending_samples_) {
+        std::vector<const double*> rank_data;
+        for (int r = 0; r < size_; ++r) {
+            const std::size_t rr = static_cast<std::size_t>(r);
+            rank_data.push_back(all.data() + cursor[rr]);
+            const int devices = all_device_counts_.empty() ? 0 : all_device_counts_[rr];
+            cursor[rr] += static_cast<std::size_t>(kHeader + devices * values_per_device(s.kernel_count));
+        }
+        append_interval(build_report(rank_data, s.kernel_count, s.iterations, std::nullopt), s.trigger.c_str());
+    }
+    pending_samples_.clear();
 }
 
 } // namespace harmony

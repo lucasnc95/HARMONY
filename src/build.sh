@@ -10,6 +10,7 @@ HARMONY_SOURCES="
     src/impl/devices.cpp
     src/impl/events.cpp
     src/impl/execution.cpp
+    src/impl/execution_report.cpp
     src/impl/halo.cpp
     src/impl/logging.cpp
     src/impl/partitioning.cpp

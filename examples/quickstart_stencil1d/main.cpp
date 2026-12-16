@@ -31,6 +31,7 @@ struct Options {
     std::string kernel_file = KERNEL_FILE;
     harmony::HaloSync halo_sync = harmony::HaloSync::overlap;
     bool verbose = true;  // log every balancing attempt (--verbose 0 to silence)
+    std::string execution_report;  // complete execution report as JSON (empty = off)
 };
 
 Options parse_options(int argc, char** argv) {
@@ -45,6 +46,7 @@ Options parse_options(int argc, char** argv) {
         else if (key == "--warmup") o.warmup = std::stoi(value);
         else if (key == "--kernel-file") o.kernel_file = value;
         else if (key == "--verbose") o.verbose = (value == "1");
+        else if (key == "--execution-report") o.execution_report = value;
         else if (key == "--halo-sync") {
             if (value == "overlap") o.halo_sync = harmony::HaloSync::overlap;
             else if (value == "local") o.halo_sync = harmony::HaloSync::local;
@@ -52,7 +54,7 @@ Options parse_options(int argc, char** argv) {
             else throw std::invalid_argument("--halo-sync must be overlap, local or global");
         } else {
             throw std::invalid_argument("unknown option " + key +
-                                        " (use --n --iterations --interval --warmup --halo-sync --verbose --kernel-file)");
+                                        " (use --n --iterations --interval --warmup --halo-sync --verbose --kernel-file --execution-report)");
         }
     }
     if (o.n < 3 || o.iterations <= 0) throw std::invalid_argument("--n must be >= 3 and --iterations > 0");
@@ -81,6 +83,7 @@ int main(int argc, char** argv) {
 
         runtime.discover_devices({harmony::DeviceKind::all, 0});
         runtime.set_verbose(opt.verbose);
+        if (!opt.execution_report.empty()) runtime.set_execution_report(opt.execution_report);
         runtime.set_run_info({"quickstart_stencil1d",
                               {{"Elements", std::to_string(opt.n)}, {"Iterations", std::to_string(opt.iterations)}}});
 

@@ -47,6 +47,7 @@ struct Options {
     std::string profiling_file = "profiling_results.txt";
     std::string timing_file;
     std::string report_csv;  // timing report as CSV (write_timing_report)
+    std::string execution_report;  // complete execution report as JSON (set_execution_report)
     std::string kernel_file = KERNEL_FILE;
     harmony::HaloSync halo_sync = harmony::HaloSync::overlap;
     bool gather_final = true;
@@ -98,6 +99,7 @@ Options parse_options(int argc, char** argv) {
         else if (key == "--profiling-file") o.profiling_file = v;
         else if (key == "--timing-file") o.timing_file = v;
         else if (key == "--report-csv") o.report_csv = v;
+        else if (key == "--execution-report") o.execution_report = v;
         else if (key == "--kernel-file") o.kernel_file = v;
         else if (key == "--gather-final") o.gather_final = parse_bool(v);
         else if (key == "--halo-sync") o.halo_sync = parse_halo_sync(v);
@@ -270,6 +272,7 @@ int main(int argc, char** argv) {
         runtime.discover_devices({opt.device, 0, 4, opt.cpu_host_cores});
         runtime.set_verbose(opt.verbose);
         runtime.set_statistics_interval(opt.stats_interval);
+        if (!opt.execution_report.empty()) runtime.set_execution_report(opt.execution_report);
 
         return opt.use_double ? run<double>(opt, runtime) : run<float>(opt, runtime);
     } catch (const std::exception& e) {

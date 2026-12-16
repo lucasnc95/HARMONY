@@ -101,16 +101,13 @@ std::string bandwidth(std::size_t bytes, double seconds) {
     return buf;
 }
 
-bool is_dynamic(BalanceMode m) {
-    return m == BalanceMode::hierarchical || m == BalanceMode::dynamic_threshold || m == BalanceMode::dynamic_profiled;
-}
+bool is_dynamic(BalanceMode m) { return m == BalanceMode::dynamic_threshold || m == BalanceMode::dynamic_profiled; }
 bool is_threshold(BalanceMode m) {
     return m == BalanceMode::dynamic_threshold || m == BalanceMode::static_threshold;
 }
 
 std::string policy_name(BalanceMode m) {
     if (m == BalanceMode::off) return "off";
-    if (m == BalanceMode::hierarchical) return "hierarchical";
     return std::string(is_dynamic(m) ? "dynamic" : "static") + " " + (is_threshold(m) ? "threshold" : "profiled");
 }
 
@@ -135,8 +132,27 @@ std::size_t minus(std::size_t a, std::size_t b) { return a > b ? a - b : 0; }
 double minus(double a, double b) { return std::max(0.0, a - b); }
 
 DeviceReport device_interval(const DeviceReport& now, const DeviceReport* prev) {
-    if (prev == nullptr) return now;
     DeviceReport d = now;
+    if (prev == nullptr) {
+        detail::scale_idle(d.idle, d.activity.wait_seconds);
+        return d;
+    }
+    {
+        DeviceIdleTimes& i = d.idle;
+        const DeviceIdleTimes& j = prev->idle;
+        i.launch_seconds = minus(i.launch_seconds, j.launch_seconds);
+        i.device_wait_seconds = minus(i.device_wait_seconds, j.device_wait_seconds);
+        i.halo_seconds = minus(i.halo_seconds, j.halo_seconds);
+        i.mpi_halo_seconds = minus(i.mpi_halo_seconds, j.mpi_halo_seconds);
+        i.mpi_migration_seconds = minus(i.mpi_migration_seconds, j.mpi_migration_seconds);
+        i.mpi_balance_seconds = minus(i.mpi_balance_seconds, j.mpi_balance_seconds);
+        i.mpi_sync_seconds = minus(i.mpi_sync_seconds, j.mpi_sync_seconds);
+        i.migration_seconds = minus(i.migration_seconds, j.migration_seconds);
+        i.balance_seconds = minus(i.balance_seconds, j.balance_seconds);
+        i.gather_seconds = minus(i.gather_seconds, j.gather_seconds);
+        i.statistics_seconds = minus(i.statistics_seconds, j.statistics_seconds);
+        i.unmeasured_seconds = minus(i.unmeasured_seconds, j.unmeasured_seconds);
+    }
     DeviceActivityTimes& a = d.activity;
     const DeviceActivityTimes& b = prev->activity;
     a.kernel_seconds = minus(a.kernel_seconds, b.kernel_seconds);
@@ -171,6 +187,7 @@ DeviceReport device_interval(const DeviceReport& now, const DeviceReport* prev) 
         }
         if (i.count > 0) d.copies.push_back(i);
     }
+    detail::scale_idle(d.idle, d.activity.wait_seconds);
     return d;
 }
 
@@ -189,6 +206,7 @@ RankReport rank_interval(const RankReport& now, const RankReport* prev) {
     r.gather_seconds = minus(now.gather_seconds, prev->gather_seconds);
     r.statistics_seconds = minus(now.statistics_seconds, prev->statistics_seconds);
     r.unmeasured_seconds = minus(now.unmeasured_seconds, prev->unmeasured_seconds);
+    r.cpu_seconds = minus(now.cpu_seconds, prev->cpu_seconds);
     MpiTraffic& t = r.traffic;
     const MpiTraffic& p = prev->traffic;
     t.halo_messages_sent = minus(t.halo_messages_sent, p.halo_messages_sent);
@@ -229,6 +247,10 @@ TimingReport interval_report(const TimingReport& now, const TimingReport* prev) 
 }
 
 } // namespace
+
+TimingReport detail::interval_statistics(const TimingReport& now, const TimingReport* prev) {
+    return interval_report(now, prev);
+}
 
 // ---------------------------------------------------------------------------
 // Devices
@@ -278,7 +300,7 @@ void Runtime::Impl::print_run_header(const ExecutionStep& step) {
     }
 
     out << "Execution\n";
-    key_value(out, "MPI processes", std::to_string(size()));
+    key_value(out, "MPI processes", std::to_string(size_));
     key_value(out, "Devices", std::to_string(global_devices_.size()));
     if (partition_.has_value()) {
         key_value(out, "Domain", detail::format_count(partition_->global_elements) + " elements, granularity " +
@@ -316,26 +338,12 @@ void Runtime::Impl::print_run_header(const ExecutionStep& step) {
     const AutoBalancePolicy& p = step.balance;
     key_value(out, "Load balancing", policy_name(p.mode));
     if (p.mode != BalanceMode::off) {
-        key_value(out, "Algorithm", p.algorithm == BalanceAlgorithm::hwtopolb ? "hwtopolb" : "erad");
-        if (p.algorithm == BalanceAlgorithm::hwtopolb) {
-            key_value(out, "Perturbation", detail::format_number(p.perturbation_factor, 4));
-            key_value(out, "Seed", std::to_string(p.seed));
-        }
-        if (p.use_contention_adjustment) key_value(out, "Contention", "on");
-        if (p.use_power_cap) {
-            key_value(out, "Power cap",
-                      p.power_budget_watts > 0.0
-                          ? "on (" + detail::format_number(p.power_budget_watts, 1) + " W)"
-                          : "on");
-        }
         const std::string interval = detail::format_count(static_cast<std::size_t>(std::max(1, p.interval)));
         key_value(out, "Warm-up probe",
                   p.warmup > 0 ? "iteration " + detail::format_count(static_cast<std::size_t>(p.warmup)) : "none");
         key_value(out, "Balancing schedule",
                   is_dynamic(p.mode) ? "every " + interval + " iterations" : "iteration " + interval);
-        if (p.mode == BalanceMode::hierarchical) {
-            key_value(out, "Inter-node gain gate", "5%");
-        } else if (is_threshold(p.mode)) {
+        if (is_threshold(p.mode)) {
             key_value(out, "Threshold", detail::format_number(p.threshold, 4));
         } else {
             key_value(out, "Migration profile", p.profiling_file.empty() ? "default" : p.profiling_file);
@@ -428,7 +436,7 @@ void Runtime::Impl::print_statistics_tables(std::ostream& out, const TimingRepor
     std::vector<detail::Table::Column> pcols = {
         {"Rank", false},          {"Host", false},           {"Launch", true},        {"Device wait", true},
         {"Halo prep", true},      {"MPI halo", true},        {"MPI migration", true}, {"MPI balancing", true},
-        {"MPI barriers", true},   {"Migration", true},       {"Balancing", true}};
+        {"MPI sync", true},       {"Migration", true},       {"Balancing", true}};
     if (any_gather) pcols.push_back({"Gather", true});
     if (any_stats) pcols.push_back({"Statistics", true});
     pcols.insert(pcols.end(), {{"Outside", true}, {"Peak RAM", true}});
@@ -453,36 +461,31 @@ void Runtime::Impl::print_statistics_tables(std::ostream& out, const TimingRepor
     procs.print(out, table_indent);
 
     // ---- Devices ------------------------------------------------------------
-    bool dev_gather = false, dev_other = false;
     double total_elements = 0.0;
+    for (const DeviceReport& d : r.devices) total_elements += static_cast<double>(d.elements);
+    out << indent << "Devices (exclusive parts of the time of each device)\n";
+    detail::Table devices({{"Dev", false},
+                           {"Rank", false},
+                           {"Type", false},
+                           {"Name", false},
+                           {"Elements", true},
+                           {"Share", true},
+                           {"OpenCL kernels", true},
+                           {"OpenCL copies", true},
+                           {"Wait OpenCL", true},
+                           {"Wait MPI halo", true},
+                           {"Wait MPI other", true},
+                           {"Wait host", true},
+                           {"Kernel time/iteration", true}});
     for (const DeviceReport& d : r.devices) {
-        total_elements += static_cast<double>(d.elements);
-        dev_gather = dev_gather || d.activity.gather_seconds > 0.0;
-        dev_other = dev_other || d.activity.other_seconds > 0.0;
-    }
-    out << indent << "Devices (exclusive activities of each device)\n";
-    std::vector<detail::Table::Column> dcols = {
-        {"Dev", false},      {"Rank", false},    {"Type", false},          {"Name", false},
-        {"Elements", true},  {"Share", true},    {"Kernels", true},        {"Halo copies", true},
-        {"Migration copies", true}};
-    if (dev_gather) dcols.push_back({"Gather copies", true});
-    if (dev_other) dcols.push_back({"Other copies", true});
-    dcols.insert(dcols.end(), {{"Idle", true}, {"Kernel time/iteration", true}});
-    detail::Table devices(dcols);
-    for (const DeviceReport& d : r.devices) {
-        const DeviceActivityTimes& a = d.activity;
-        std::vector<std::string> row = {std::to_string(d.global_index), std::to_string(d.rank),
-                                        detail::device_kind_name(d.kind), detail::truncate(d.name, kNameWidth),
-                                        detail::format_count(d.elements),
-                                        detail::format_percent(total_elements > 0 ? d.elements / total_elements : 0.0),
-                                        seconds_and_share(a.kernel_seconds, wall),
-                                        seconds_and_share(a.halo_seconds, wall),
-                                        seconds_and_share(a.migration_seconds, wall)};
-        if (dev_gather) row.push_back(seconds_and_share(a.gather_seconds, wall));
-        if (dev_other) row.push_back(seconds_and_share(a.other_seconds, wall));
-        row.push_back(seconds_and_share(a.wait_seconds, wall));
-        row.push_back(detail::format_seconds(a.kernel_seconds / iters));
-        devices.add_row(row);
+        const DeviceTimeBreakdown t = time_breakdown(d);
+        devices.add_row({std::to_string(d.global_index), std::to_string(d.rank), detail::device_kind_name(d.kind),
+                         detail::truncate(d.name, kNameWidth), detail::format_count(d.elements),
+                         detail::format_percent(total_elements > 0 ? d.elements / total_elements : 0.0),
+                         seconds_and_share(t.kernel_seconds, wall), seconds_and_share(t.copy_seconds, wall),
+                         seconds_and_share(t.wait_opencl_seconds, wall), seconds_and_share(t.wait_mpi_halo_seconds, wall),
+                         seconds_and_share(t.wait_mpi_other_seconds, wall), seconds_and_share(t.wait_host_seconds, wall),
+                         detail::format_seconds(t.kernel_seconds / iters)});
     }
     devices.print(out, table_indent);
 
@@ -546,10 +549,16 @@ void Runtime::Impl::print_statistics_tables(std::ostream& out, const TimingRepor
     }
 }
 
-void Runtime::Impl::print_statistics(const char* trigger) {
+// Closes the interval since the previous one (collective): appends it to
+// progress_ and returns its statistics.
+TimingReport Runtime::Impl::record_interval(const char* trigger) {
     PhaseTimer timer(*this, Phase::statistics);
-    TimingReport now = collect_report(true);
-    const TimingReport interval = interval_report(now, last_statistics_report_ ? &*last_statistics_report_ : nullptr);
+    return append_interval(collect_report(true), trigger);
+}
+
+// Appends the interval from the previous record to `now` (cumulative).
+TimingReport Runtime::Impl::append_interval(TimingReport now, const char* trigger) {
+    TimingReport interval = interval_report(now, last_statistics_report_ ? &*last_statistics_report_ : nullptr);
 
     ProgressRecord rec;
     rec.first_iteration = last_statistics_report_ ? last_statistics_report_->iterations : 0;
@@ -564,6 +573,13 @@ void Runtime::Impl::print_statistics(const char* trigger) {
     now.progress.clear();
     now.balance.clear();
     last_statistics_report_ = std::move(now);
+    return interval;
+}
+
+void Runtime::Impl::print_statistics(const char* trigger) {
+    const TimingReport interval = record_interval(trigger);
+    PhaseTimer timer(*this, Phase::statistics);
+    const ProgressRecord& rec = progress_.back();
     if (rank_ != 0) return;
 
     std::ostringstream out;
@@ -586,6 +602,7 @@ void Runtime::Impl::print_statistics(const char* trigger) {
 // ---------------------------------------------------------------------------
 
 void Runtime::Impl::print_timing_report(std::ostream& os) {
+    if (!execution_report_path_.empty()) write_execution_report(execution_report_path_);
     const TimingReport r = timing_report();
     if (rank_ != 0) return;
 
@@ -593,16 +610,21 @@ void Runtime::Impl::print_timing_report(std::ostream& os) {
     const double iters = static_cast<double>(std::max<std::size_t>(r.iterations, 1));
     std::ostringstream out;
 
-    std::size_t probes = 0, applied = 0, bytes = 0;
+    // The warm-up probe is reported apart from the balancing attempts.
+    const BalanceRecord* probe = nullptr;
+    std::size_t attempts = 0, attempts_applied = 0, bytes = 0;
     double migration = 0.0;
     for (const BalanceRecord& b : r.balance) {
-        probes += b.warmup_probe ? 1 : 0;
+        if (b.warmup_probe) {
+            probe = &b;
+        } else {
+            ++attempts;
+            attempts_applied += b.applied ? 1 : 0;
+        }
         if (!b.applied) continue;
-        ++applied;
         bytes += b.bytes_moved;
         migration += b.migration_seconds;
     }
-    const std::size_t attempts = r.balance.size() - probes;
 
     title(out, "HARMONY  summary" + (run_info_.application.empty() ? std::string() : "  " + run_info_.application));
     out << "Run\n";
@@ -611,72 +633,38 @@ void Runtime::Impl::print_timing_report(std::ostream& os) {
                                      (r.iterations > 0 ? " (" + detail::format_seconds(wall / iters) + " per iteration)"
                                                        : std::string()));
     if (balance_policy_ && balance_policy_->mode != BalanceMode::off) {
-        const std::size_t decisions = probes + attempts;
-        std::string text = policy_name(balance_policy_->mode) + ": " + std::to_string(decisions) +
-                           (decisions == 1 ? " decision (" : " decisions (");
-        if (probes > 0) text += "warm-up probe + ";
-        text += std::to_string(attempts) + (attempts == 1 ? " attempt), " : " attempts), ") + std::to_string(applied) +
-                " applied, " + detail::format_bytes(bytes) + " moved in " + detail::format_seconds(migration);
+        std::string text = policy_name(balance_policy_->mode) + ": ";
+        if (probe != nullptr) text += std::string("warm-up probe ") + (probe->applied ? "applied" : "kept") + ", ";
+        text += std::to_string(attempts_applied) + " of " + std::to_string(attempts) +
+                (attempts == 1 ? " attempt applied, " : " attempts applied, ") + detail::format_bytes(bytes) +
+                " moved in " + detail::format_seconds(migration);
         key_value(out, "Load balancing", text);
-
-        std::string controls = std::string("algorithm=") +
-                               (balance_policy_->algorithm == BalanceAlgorithm::hwtopolb ? "hwtopolb" : "erad");
-        if (balance_policy_->algorithm == BalanceAlgorithm::hwtopolb) {
-            controls += ", perturbation=" + detail::format_number(balance_policy_->perturbation_factor, 4) +
-                        ", seed=" + std::to_string(balance_policy_->seed);
-        }
-        bool any_contention = balance_policy_->use_contention_adjustment;
-        bool any_power_cap = balance_policy_->use_power_cap;
-        for (const BalanceRecord& b : r.balance) {
-            any_contention = any_contention || b.contention_adjusted;
-            any_power_cap = any_power_cap || b.power_capped;
-        }
-        if (any_contention) controls += ", contention=on";
-        if (any_power_cap) {
-            controls += ", power cap=on";
-            if (balance_policy_->power_budget_watts > 0.0) {
-                controls += " (budget=" + detail::format_number(balance_policy_->power_budget_watts, 1) + "W)";
-            }
-        }
-        key_value(out, "Balancing controls", controls);
     } else {
         key_value(out, "Load balancing", "off");
     }
 
     // ---- Critical path ------------------------------------------------------
     const TimelineReport& tl = r.timeline;
-    out << "Critical path: rank " << tl.rank;
+    out << "Critical path (time of the slowest device):";
     if (tl.device >= 0) {
         const std::size_t dev = static_cast<std::size_t>(tl.device);
-        out << ", device " << tl.device << " (" << device_type(global_devices_, dev) << ", "
-            << device_name(global_devices_, dev) << ")";
+        out << " device " << tl.device << " (" << device_type(global_devices_, dev) << ", "
+            << device_name(global_devices_, dev) << "), rank " << tl.rank;
     }
     out << "\n";
     {
-        const bool gather = tl.gather_seconds > 0.0;
-        const bool stats = tl.statistics_seconds > 0.0;
-        std::vector<detail::Table::Column> cols = {
-            {"Wall", true},          {"Kernels", true},       {"OpenCL other", true}, {"Halo prep", true},
-            {"MPI halo", true},      {"MPI migration", true}, {"MPI balancing", true}, {"MPI barriers", true},
-            {"Migration", true},     {"Balancing", true}};
-        if (gather) cols.push_back({"Gather", true});
-        if (stats) cols.push_back({"Statistics", true});
-        cols.push_back({"Outside", true});
-        detail::Table line(cols);
-        std::vector<std::string> row = {detail::format_seconds(wall),
-                                        seconds_and_share(tl.opencl_compute_seconds, wall),
-                                        seconds_and_share(tl.opencl_other_seconds, wall),
-                                        seconds_and_share(tl.halo_seconds, wall),
-                                        seconds_and_share(tl.mpi_halo_seconds, wall),
-                                        seconds_and_share(tl.mpi_migration_seconds, wall),
-                                        seconds_and_share(tl.mpi_balance_seconds, wall),
-                                        seconds_and_share(tl.mpi_sync_seconds, wall),
-                                        seconds_and_share(tl.migration_seconds, wall),
-                                        seconds_and_share(tl.balance_seconds, wall)};
-        if (gather) row.push_back(seconds_and_share(tl.gather_seconds, wall));
-        if (stats) row.push_back(seconds_and_share(tl.statistics_seconds, wall));
-        row.push_back(seconds_and_share(tl.unmeasured_seconds, wall));
-        line.add_row(row);
+        const DeviceTimeBreakdown& t = tl.time;
+        detail::Table line({{"Wall", true},
+                            {"OpenCL kernels", true},
+                            {"OpenCL copies", true},
+                            {"Wait OpenCL", true},
+                            {"Wait MPI halo", true},
+                            {"Wait MPI other", true},
+                            {"Wait host", true}});
+        line.add_row({detail::format_seconds(wall), seconds_and_share(t.kernel_seconds, wall),
+                      seconds_and_share(t.copy_seconds, wall), seconds_and_share(t.wait_opencl_seconds, wall),
+                      seconds_and_share(t.wait_mpi_halo_seconds, wall), seconds_and_share(t.wait_mpi_other_seconds, wall),
+                      seconds_and_share(t.wait_host_seconds, wall)});
         line.print(out, "  ");
     }
 
@@ -773,34 +761,38 @@ void Runtime::Impl::write_timing_report(const std::string& path) {
         return text;
     };
 
-    std::size_t applied = 0, bytes = 0;
+    // Warm-up probes and balancing attempts are counted apart.
+    std::size_t probes = 0, probes_applied = 0, attempts = 0, attempts_applied = 0, bytes = 0;
     for (const BalanceRecord& b : r.balance) {
+        (b.warmup_probe ? probes : attempts) += 1;
         if (!b.applied) continue;
-        ++applied;
+        (b.warmup_probe ? probes_applied : attempts_applied) += 1;
         bytes += b.bytes_moved;
     }
 
     out << std::setprecision(9);
-    out << "#run,wall_s,iterations,mpi_processes,devices,balance_attempts,balance_applied,bytes_moved\n"
+    out << "#run,wall_s,iterations,mpi_processes,devices,warmup_probes,warmup_probes_applied,balance_attempts,"
+           "balance_attempts_applied,bytes_moved\n"
         << "run," << r.wall_seconds << "," << r.iterations << "," << r.ranks.size() << "," << r.devices.size()
-        << "," << r.balance.size() << "," << applied << "," << bytes << "\n";
+        << "," << probes << "," << probes_applied << "," << attempts << "," << attempts_applied << "," << bytes << "\n";
 
     const TimelineReport& tl = r.timeline;
-    out << "#timeline,rank,device,wall_s,opencl_compute_s,opencl_other_s,halo_s,mpi_halo_s,mpi_migration_s,"
-           "mpi_balance_s,mpi_sync_s,migration_s,balance_s,gather_s,unmeasured_s,statistics_s\n"
-        << "timeline," << tl.rank << "," << tl.device << "," << r.wall_seconds << "," << tl.opencl_compute_seconds
-        << "," << tl.opencl_other_seconds << "," << tl.halo_seconds << "," << tl.mpi_halo_seconds << ","
-        << tl.mpi_migration_seconds << "," << tl.mpi_balance_seconds << "," << tl.mpi_sync_seconds << ","
-        << tl.migration_seconds << "," << tl.balance_seconds << "," << tl.gather_seconds << ","
-        << tl.unmeasured_seconds << "," << tl.statistics_seconds << "\n";
+    const DeviceTimeBreakdown& t = tl.time;
+    out << "#timeline,rank,device,wall_s,opencl_kernels_s,opencl_copies_s,wait_opencl_s,wait_mpi_halo_s,wait_mpi_other_s,wait_host_s\n"
+        << "timeline," << tl.rank << "," << tl.device << "," << r.wall_seconds << "," << t.kernel_seconds << ","
+        << t.copy_seconds << "," << t.wait_opencl_seconds << "," << t.wait_mpi_halo_seconds << "," << t.wait_mpi_other_seconds
+        << "," << t.wait_host_seconds << "\n";
 
     auto device_row = [&](const char* kind, const std::string& prefix, const DeviceReport& d) {
         const DeviceActivityTimes& a = d.activity;
+        const DeviceTimeBreakdown b = time_breakdown(d);
         out << kind << "," << prefix << d.global_index << "," << d.rank << "," << detail::device_kind_name(d.kind)
             << "," << clean(d.name) << "," << d.elements << "," << d.compute_seconds << "," << d.transfer_seconds
             << "," << d.idle_seconds << "," << a.kernel_seconds << "," << a.halo_seconds << ","
             << a.migration_seconds << "," << a.gather_seconds << "," << a.other_seconds << "," << a.wait_seconds
-            << "," << d.commands << "," << d.queue_seconds << "," << d.queue_max_seconds << "\n";
+            << "," << d.commands << "," << d.queue_seconds << "," << d.queue_max_seconds << "," << b.kernel_seconds
+            << "," << b.copy_seconds << "," << b.wait_opencl_seconds << "," << b.wait_mpi_halo_seconds << ","
+            << b.wait_mpi_other_seconds << "," << b.wait_host_seconds << "\n";
     };
     auto process_row = [&](const char* kind, const std::string& prefix, const RankReport& p) {
         const MpiTraffic& t = p.traffic;
@@ -814,7 +806,8 @@ void Runtime::Impl::write_timing_report(const std::string& path) {
             << t.gather_bytes_received << "\n";
     };
     const char* device_cols = "index,rank,type,name,elements,compute_s,transfer_s,idle_s,kernel_s,halo_s,"
-                              "migration_s,gather_s,other_s,wait_s,commands,queue_s,queue_max_s";
+                              "migration_s,gather_s,other_s,wait_s,commands,queue_s,queue_max_s,opencl_kernels_s,"
+                              "opencl_copies_s,wait_opencl_s,wait_mpi_halo_s,wait_mpi_other_s,wait_host_s";
     const char* process_cols = "rank,host,launch_s,device_wait_s,halo_s,mpi_halo_s,mpi_migration_s,mpi_balance_s,"
                                "mpi_sync_s,migration_s,balance_s,gather_s,unmeasured_s,peak_ram_bytes,statistics_s,"
                                "halo_messages_sent,halo_bytes_sent,halo_bytes_received,migration_bytes_sent,"
@@ -843,15 +836,12 @@ void Runtime::Impl::write_timing_report(const std::string& path) {
     for (const RankReport& p : r.ranks) process_row("process", "", p);
 
     out << "#balance,number,iteration,policy,applied,iteration_s_before,iteration_s_after,bytes_moved,"
-           "migration_s,decision_s,warmup_probe,reason,algorithm,perturbation_factor,seed,"
-           "contention_adjusted,power_capped,power_budget_watts,throttle_factor\n";
+           "migration_s,decision_s,warmup_probe,reason\n";
     for (const BalanceRecord& b : r.balance) {
         out << "balance," << b.number << "," << b.iteration << "," << clean(b.policy) << "," << (b.applied ? 1 : 0)
             << "," << b.iteration_seconds_before << "," << b.iteration_seconds_after << "," << b.bytes_moved << ","
             << b.migration_seconds << "," << b.decision_seconds << "," << (b.warmup_probe ? 1 : 0) << ","
-            << clean(b.reason) << "," << clean(b.algorithm) << "," << b.perturbation_factor << "," << b.seed << ","
-            << (b.contention_adjusted ? 1 : 0) << "," << (b.power_capped ? 1 : 0) << ","
-            << b.power_budget_watts << "," << b.throttle_factor << "\n";
+            << clean(b.reason) << "\n";
     }
 
     // Statistics of every interval printed during the run (set_statistics_interval):

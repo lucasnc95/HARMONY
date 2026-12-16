@@ -26,6 +26,7 @@
 #include <CL/cl.h>
 #include <mpi.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -37,6 +38,13 @@
 
 namespace harmony {
 
+namespace detail {
+// Statistics of the interval between two cumulative reports (prev may be
+// null: the interval starts at start_timing()). Defined in impl/logging.cpp.
+TimingReport interval_statistics(const TimingReport& now, const TimingReport* prev);
+} // namespace detail
+
+
 // What the CPU of this process is doing. Times are exclusive: a phase that
 // starts inside another pauses it (see PhaseTimer), so the phases add up to
 // the time spent inside the runtime; the rest is "unmeasured".
@@ -47,7 +55,7 @@ enum class Phase : int {
     mpi_halo,       // MPI waits of the halo exchange
     mpi_migration,  // MPI transfers of a data migration
     mpi_balance,    // MPI collectives of a balancing decision
-    mpi_sync,       // MPI barriers
+    mpi_sync,       // MPI synchronization: barriers and the collectives of statistics
     migration,      // moving data after a rebalance
     balance,        // measuring and deciding a rebalance
     gather,         // Runtime::gather()
@@ -60,6 +68,7 @@ namespace detail {
 // A command whose profiling information is collected once it completes.
 struct PendingCommand {
     cl_event event{nullptr};
+    double enqueued{0.0};                 // host time (MPI_Wtime) after the command was enqueued
     int kernel{-1};                       // kernel id, or -1 for a copy
     CopyKind copy{CopyKind::other};       // kind of copy (copies only)
     std::size_t bytes{0};                 // bytes copied (copies only)
@@ -73,6 +82,9 @@ struct PendingCommand {
 // unions, so overlapping commands are counted once, with priority to kernels.
 struct DeviceActivity {
     static constexpr int kUnions = 5;
+    // Idle time by what the process was doing: one slot per Phase, and the
+    // last one for "outside the runtime".
+    static constexpr int kIdleSlots = static_cast<int>(Phase::count) + 1;
     static constexpr int kCopyKinds = static_cast<int>(CopyKind::count);
 
     std::array<double, kUnions> total{};   // since start_timing()
@@ -89,8 +101,17 @@ struct DeviceActivity {
     double queue_max_seconds{0.0};
     double queue_max_interval_seconds{0.0};  // since the last periodic statistics
 
+    // Idle time split by host phase, since start_timing() (not scaled; see
+    // Runtime::Impl::attribute_idle).
+    std::array<double, kIdleSlots> idle{};
+    double attributed_until{0.0};                     // host time up to which idle time is split
+    std::vector<std::pair<double, double>> busy_host;  // busy intervals not yet split, host clock
+    double clock_offset{0.0};                         // device clock - host clock (seconds)
+    bool has_clock_offset{false};
+
     void clear_totals() {
         total.fill(0.0);
+        idle.fill(0.0);
         std::fill(kernel_launches.begin(), kernel_launches.end(), 0);
         std::fill(kernel_seconds.begin(), kernel_seconds.end(), 0.0);
         copy_count.fill(0);
@@ -102,6 +123,23 @@ struct DeviceActivity {
         queue_max_interval_seconds = 0.0;
     }
 };
+
+// Scales the parts of `idle` so that they add up to `wait` (all to
+// unmeasured_seconds when nothing was split).
+inline void scale_idle(DeviceIdleTimes& idle, double wait) {
+    double* v[] = {&idle.launch_seconds, &idle.device_wait_seconds, &idle.halo_seconds, &idle.mpi_halo_seconds,
+                   &idle.mpi_migration_seconds, &idle.mpi_balance_seconds, &idle.mpi_sync_seconds,
+                   &idle.migration_seconds, &idle.balance_seconds, &idle.gather_seconds,
+                   &idle.statistics_seconds, &idle.unmeasured_seconds};
+    double sum = 0.0;
+    for (double* x : v) sum += std::max(0.0, *x);
+    if (sum <= 0.0) {
+        for (double* x : v) *x = 0.0;
+        idle.unmeasured_seconds = std::max(0.0, wait);
+        return;
+    }
+    for (double* x : v) *x = std::max(0.0, *x) * wait / sum;
+}
 
 // Union that a copy belongs to first (see DeviceActivity).
 inline int copy_category(CopyKind kind) {
@@ -140,18 +178,6 @@ public:
     // --- devices.cpp --------------------------------------------------------
     void initialize_mpi_from_runtime();
     void discover_devices(const DeviceSelection& selection);
-    void set_simulated_devices_count(int count) noexcept;
-    void set_simulated_ranks_for_testing(int ranks) noexcept;
-    void set_simulated_times(const std::vector<double>& times) noexcept;
-    void clear_simulated_times() noexcept;
-    void set_topo_metrics(const TopoMetrics& metrics);
-    const std::optional<TopoMetrics>& topo_metrics() const noexcept { return topo_metrics_; }
-    void set_numa_cost_gain_ratio_threshold(double threshold) noexcept {
-        numa_cost_gain_ratio_threshold_ = threshold;
-    }
-    double numa_cost_gain_ratio_threshold() const noexcept {
-        return numa_cost_gain_ratio_threshold_;
-    }
     void print_devices(std::ostream& os) const;
 
     const std::vector<DeviceInfo>& devices() const noexcept { return devices_; }
@@ -159,7 +185,7 @@ public:
     const std::vector<DevicePartition>& partitions() const noexcept { return partitions_; }
     const std::vector<DeviceTiming>& device_timings() const noexcept { return device_timings_; }
     int rank() const noexcept { return rank_; }
-    int size() const noexcept { return simulated_ranks_ > 0 ? simulated_ranks_ : mpi_size_; }
+    int size() const noexcept { return size_; }
     MPI_Comm communicator() const noexcept { return comm_; }
 
     // --- resources.cpp ------------------------------------------------------
@@ -188,7 +214,17 @@ public:
     TimingReport timing_report();
     // With interval_queue_max, DeviceReport::queue_max_seconds is the maximum
     // since the last periodic statistics (and that maximum is reset).
-    TimingReport collect_report(bool interval_queue_max);
+    TimingReport collect_report(bool interval_queue_max);  // collective
+    // Counters of this process (no MPI) and the report built from the
+    // counters of every process.
+    std::vector<double> pack_counters(bool interval_queue_max, int kernel_count);
+    TimingReport build_report(const std::vector<const double*>& rank_data, int kernel_count, std::size_t iterations,
+                              std::optional<double> measured_wall) const;
+    void gather_host_names();  // collective, once
+    // Samples of the execution report without statistics: kept by each
+    // process (no MPI) and exchanged by flush_samples() (collective).
+    void record_sample(const char* trigger);
+    void flush_samples();
     void print_timing_report(std::ostream& os);
     void write_timing_report(const std::string& path);
     void set_verbose(bool verbose) { verbose_ = verbose; }
@@ -197,6 +233,12 @@ public:
     void set_run_info(const RunInfo& info) { run_info_ = info; }
     void add_result(const std::string& name, const std::string& value) { results_.push_back({name, value}); }
     void set_statistics_interval(int iterations) { statistics_interval_ = iterations > 0 ? iterations : 0; }
+    void set_execution_report(const std::string& path, int sample_iterations) {
+        execution_report_path_ = path;
+        execution_report_interval_ = sample_iterations > 0 ? sample_iterations : 0;
+    }
+    void write_execution_report(const std::string& path);
+    int sample_interval(const ExecutionStep& step) const;
 
 private:
     // While alive, the CPU time is charged to `phase` (the enclosing phase is
@@ -234,8 +276,7 @@ private:
     int local_index_of_global_device(int g) const;
     void rebuild_partitions_equal_like_wrapper();
     std::size_t cut_unit(std::size_t parts) const;
-    std::vector<DevicePartition> partitions_from_loads(const std::vector<float>& loads,
-                                                       bool allow_empty = false) const;
+    std::vector<DevicePartition> partitions_from_loads(const std::vector<float>& loads) const;
     std::vector<float> loads_from_partitions(const std::vector<DevicePartition>& parts) const;
 
     // --- execution.cpp ------------------------------------------------------
@@ -246,7 +287,6 @@ private:
 
     std::vector<ResolvedFieldArg> resolve_field_args(const KernelInvocation& ki, const ExecutionStep& step) const;
     void validate_invocation(const KernelInvocation& ki, const std::vector<ResolvedFieldArg>& fields) const;
-    void prune_micro_partitions_for_halos(std::size_t max_halo_width);
     std::vector<std::size_t> assign_queues(const std::vector<std::vector<ResolvedFieldArg>>& fields) const;
     void run_invocation(const KernelInvocation& ki, const std::vector<ResolvedFieldArg>& fields,
                         std::size_t queue_slot, HaloSync sync);
@@ -305,40 +345,23 @@ private:
                             const std::vector<DevicePartition>& new_parts);
     void redistribute_selected_registered_fields(const std::vector<FieldHandle>& fields,
                              const std::vector<DevicePartition>& old_parts,
-                             const std::vector<DevicePartition>& new_parts,
-                             bool synchronize_ranks = true);
+                             const std::vector<DevicePartition>& new_parts);
     void apply_partitions(const std::vector<FieldHandle>& fields,
                           const std::vector<DevicePartition>& old_parts,
                           const std::vector<DevicePartition>& new_parts,
-                          BalanceRecord& record,
-                          bool synchronize_ranks = true);
+                          BalanceRecord& record);
     std::size_t bytes_moved(const std::vector<FieldHandle>& fields,
                             const std::vector<DevicePartition>& old_parts,
                             const std::vector<DevicePartition>& new_parts) const;
     std::vector<FieldHandle> all_field_handles() const;
 
     // --- balancing.cpp ------------------------------------------------------
-    void validate_collective_balance_inputs(const std::vector<FieldHandle>& fields, const char* context);
-    double estimate_total_migration_cost_seconds(const std::vector<FieldHandle>& fields,
-                                                 const std::vector<DevicePartition>& old_parts,
-                                                 const std::vector<DevicePartition>& new_parts) const;
-    bool passes_numa_cost_gate(const std::vector<FieldHandle>& fields,
-                               const std::vector<DevicePartition>& old_parts,
-                               const std::vector<DevicePartition>& new_parts,
-                               const AutoBalancePolicy& policy,
-                               BalanceRecord& record);
-    bool maybe_rebalance_from_timings(const std::vector<FieldHandle>& requested_fields,
-                                      const AutoBalancePolicy& policy, BalanceRecord& record);
+    bool maybe_rebalance_from_timings(const std::vector<FieldHandle>& requested_fields, float threshold,
+                                   BalanceRecord& record);
     bool maybe_rebalance_profiled(const std::vector<FieldHandle>& requested_fields,
                                   const AutoBalancePolicy& policy, BalanceRecord& record);
-    bool maybe_rebalance_hierarchical(const std::vector<FieldHandle>& requested_fields,
-                                      const AutoBalancePolicy& policy, BalanceRecord& record);
     std::vector<double> collect_global_balance_times_from_window(const char* context);
-    unsigned int synchronize_hwtopolb_seed(unsigned int policy_seed);
-    void apply_collective_power_cap(std::vector<float>& proposed, const AutoBalancePolicy& policy,
-                                    BalanceRecord& record);
-    bool propose_division(std::vector<DevicePartition>& new_parts, const AutoBalancePolicy& policy,
-                          BalanceRecord& record, const char* context);
+    bool propose_division(std::vector<DevicePartition>& new_parts, BalanceRecord& record, const char* context);
     std::size_t max_bytes_received_by_a_rank(const std::vector<FieldHandle>& fields,
                                              const std::vector<DevicePartition>& old_parts,
                                              const std::vector<DevicePartition>& new_parts) const;
@@ -351,6 +374,8 @@ private:
     // Collective: prints the cumulative statistics on rank 0 (and keeps them
     // for the CSV report).
     void print_statistics(const char* trigger);
+    TimingReport record_interval(const char* trigger);  // collective
+    TimingReport append_interval(TimingReport now, const char* trigger);
     void print_statistics_tables(std::ostream& out, const TimingReport& r, const std::string& indent) const;
     detail::Table device_table(bool with_partition) const;
 
@@ -359,8 +384,7 @@ private:
     int& argc_;
     char**& argv_;
     int rank_{0};
-    int mpi_size_{1};
-    int simulated_ranks_{0};
+    int size_{1};
     MPI_Comm comm_{MPI_COMM_WORLD};
     MPI_Comm halo_comm_{MPI_COMM_NULL};  // private communicator for halo messages
 
@@ -403,6 +427,21 @@ private:
     std::array<double, static_cast<int>(Phase::count)> phase_seconds_{};
     std::vector<Phase> phase_stack_;
     double phase_mark_{0.0};
+    // Host phases since start_timing(), to split the idle time of every
+    // device (see attribute_idle). Closed segments only; the open one starts
+    // at phase_mark_.
+    struct PhaseSegment {
+        double start;
+        double end;
+        int slot;  // Phase, or Phase::count for "outside the runtime"
+    };
+    std::deque<PhaseSegment> phase_log_;
+    bool phase_log_active_{false};
+    int current_phase_slot() const {
+        return phase_stack_.empty() ? static_cast<int>(Phase::count) : static_cast<int>(phase_stack_.back());
+    }
+    void log_phase_segment(double now);
+    void attribute_idle(std::size_t d, double horizon);
     double timing_start_{0.0};
     std::optional<double> timing_wall_;  // set by stop_timing()
 
@@ -414,6 +453,7 @@ private:
         MpiTraffic traffic;
         std::size_t iterations{0};
         std::size_t balance_records{0};
+        double cpu_seconds{0.0};
     };
     std::optional<TimingSnapshot> timing_snapshot_;
     std::size_t timing_start_iteration_{0};
@@ -421,18 +461,27 @@ private:
     bool verbose_{true};
     bool run_header_printed_{false};
     int statistics_interval_{0};                 // iterations between statistics (0 = off)
+    std::string execution_report_path_;          // set_execution_report() (empty = off)
+    int execution_report_interval_{0};           // iterations between report samples (0 = automatic)
+    double cpu_time_start_{0.0};                 // process CPU time at start_timing()
+    std::vector<DevicePartition> initial_partitions_;  // partitions at start_timing()
+    std::optional<ExecutionStep> report_step_;   // first step executed (for the report)
     std::size_t last_statistics_iteration_{static_cast<std::size_t>(-1)};
     std::vector<ProgressRecord> progress_;       // statistics of every interval printed so far
     std::optional<TimingReport> last_statistics_report_;  // cumulative counters at the last print
+    struct LocalSample {
+        std::string trigger;
+        std::size_t iterations{0};
+        int kernel_count{0};
+        std::vector<double> counters;  // pack_counters()
+    };
+    std::vector<LocalSample> pending_samples_;  // samples not exchanged yet
+    std::vector<std::string> host_names_;       // of every rank
     MpiTraffic mpi_traffic_;                     // this rank, since start_timing()
     RunInfo run_info_;
     std::vector<ApplicationResult> results_;
     int balance_attempts_{0};
     bool devices_discovered_{false};
-    bool simulated_devices_{false};
-    std::vector<double> simulated_times_;
-    std::optional<TopoMetrics> topo_metrics_{};
-    double numa_cost_gain_ratio_threshold_{0.50};
 };
 
 } // namespace harmony

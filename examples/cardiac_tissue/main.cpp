@@ -78,6 +78,7 @@ struct Options {
     std::string kernel_dir = KERNEL_DIR;
     std::string timing_file;
     std::string report_csv;  // timing report as CSV (write_timing_report)
+    std::string execution_report;  // complete execution report as JSON (set_execution_report)
     bool check = false;
     bool verbose = true;  // log every balancing attempt (--verbose 0 to silence)
 };
@@ -100,6 +101,7 @@ const char* usage =
     "  --balance-warmup           step of the warm-up probe (0 = none)\n"
     "  --cpu-host-cores           cores of each CPU device left to the MPI process (0)\n"
     "  --report-csv               writes the timing report as CSV to this file\n"
+    "  --execution-report         writes the complete execution report as JSON to this file\n"
     "  --stats-interval           steps between statistics, also after every balancing decision (0 = off)\n"
     "  --rebalance-threshold      (0.01)\n"
     "  --profiling-file           migration profile for 'profiled'\n"
@@ -155,6 +157,7 @@ Options parse_options(int argc, char** argv) {
         else if (key == "--kernel-dir") o.kernel_dir = v;
         else if (key == "--timing-file") o.timing_file = v;
         else if (key == "--report-csv") o.report_csv = v;
+        else if (key == "--execution-report") o.execution_report = v;
         else if (key == "--check") o.check = (v == "1");
         else if (key == "--verbose") o.verbose = (v == "1");
         else throw std::invalid_argument("unknown option " + key + "\n" + usage);
@@ -294,6 +297,7 @@ int main(int argc, char** argv) {
         runtime.discover_devices({o.device, 0, 4, o.cpu_host_cores});
         runtime.set_verbose(o.verbose);
         runtime.set_statistics_interval(o.stats_interval);
+        if (!o.execution_report.empty()) runtime.set_execution_report(o.execution_report);
 
         const std::size_t plane = static_cast<std::size_t>(o.nx) * o.ny;
         const std::size_t cells = plane * o.nz;
