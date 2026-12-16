@@ -4,8 +4,16 @@
 The execution report is the JSON file written by the runtime when
 Runtime::set_execution_report() is set (--execution-report FILE in the examples).
 
-usage: harmony_plot.py REPORT.json [REPORT.json ...] [-o OUT_DIR] [--title TITLE]
+usage: harmony_plot.py REPORT [REPORT ...] [-o OUT_DIR] [--title TITLE]
                        [--label LABEL ...] [--format pdf,png]
+
+  REPORT is an execution report (JSON) or a directory: all the reports in a
+  directory are runs of one configuration. Give one --label per REPORT, in
+  the order of the graphs, or none: the label then comes from the report,
+  "<N> node(s): <balancing>", with the devices, hosts or application added
+  when two different configurations would get the same label, and the
+  configurations are ordered by number of nodes, then no balancing, static
+  and dynamic.
 
   critical_path          time of the slowest device of every configuration
   devices                time of every device of every configuration
@@ -18,7 +26,8 @@ copies) and what it waited for while idle (OpenCL, MPI halo exchange, other
 MPI, host code).
 
 Reports with the same label are runs of the same configuration: the graphs use
-the run closest to the mean time. Default label: "<N> node(s): <balancing>".
+the run closest to the mean time ("run k": the number in the file name, as in
+report_run3.json, or the position among the runs of the configuration).
 """
 import argparse, json, math, os, re, statistics, subprocess, sys
 
@@ -256,6 +265,62 @@ class Run:
         return next((d for d in self.devices if d["index"] == index), None)
 
 
+def devices_text(run):
+    """Devices of a run, as "RTX A2000 + Opteron 6272"; repeated names are counted ("2 x A100")."""
+    names = [dev_short(d["name"]) for d in run.devices]
+    return " + ".join(f"{names.count(n)} x {n}" if names.count(n) > 1 else n for n in dict.fromkeys(names))
+
+
+def default_labels(runs):
+    """One label per configuration: "<N> node(s): <balancing>", made longer only
+    where two different configurations would share it."""
+    def key(r):
+        devs = tuple((d["type"], d["name"]) for d in r.devices)
+        return r.r["application"].get("name"), tuple(r.hosts), devs, r.mode
+
+    levels = [lambda r: f"{r.scenario()}: {r.config()}",
+              lambda r: f"{r.scenario()} ({devices_text(r)}): {r.config()}",
+              lambda r: f"{r.scenario_long()}, {devices_text(r)}: {r.config()}",
+              lambda r: f"{r.r['application'].get('name')}, {r.scenario_long()}, {devices_text(r)}: {r.config()}"]
+    owners = []
+    for level in levels:
+        seen = {}
+        for r in runs:
+            seen.setdefault(level(r), set()).add(key(r))
+        owners.append(seen)
+    labels = []
+    for r in runs:
+        k = key(r)
+        labels.append(next((lv(r) for lv, seen in zip(levels, owners) if seen[lv(r)] == {k}), levels[-1](r)))
+    return labels
+
+
+def expand(paths):
+    """Reports of each argument: the file itself, or the reports in a directory (natural order)."""
+    def natural(name):
+        return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", name)]
+
+    out = []
+    for path in paths:
+        if os.path.isdir(path):
+            files = []
+            for name in sorted(os.listdir(path), key=natural):
+                full = os.path.join(path, name)
+                if name.endswith(".json") and os.path.isfile(full):
+                    try:
+                        with open(full) as f:
+                            if json.load(f).get("format") == "harmony-execution-report":
+                                files.append(full)
+                    except (OSError, ValueError):
+                        pass
+            if not files:
+                sys.exit(f"{path}: no HARMONY execution report in this directory")
+            out.append(files)
+        else:
+            out.append([path])
+    return out
+
+
 def representative(runs):
     mean = statistics.mean(r.wall for r in runs)
     return min(runs, key=lambda r: abs(r.wall - mean))
@@ -462,26 +527,37 @@ def plot_balancing(groups, title):
 def main():
     global OUT, WORK, FORMATS
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("reports", nargs="+", help="execution reports (JSON)")
+    ap.add_argument("reports", nargs="+", help="execution reports (JSON), or directories with the reports "
+                                              "of one configuration")
     ap.add_argument("-o", "--output", default="harmony_graphs", help="output directory")
     ap.add_argument("--title", help="title of the graphs (default: application name)")
-    ap.add_argument("--label", action="append", default=[], help="configuration of each report, in order")
+    ap.add_argument("--label", action="append", default=[], help="configuration of each REPORT argument, in order")
     ap.add_argument("--format", default="pdf,png", help="pdf and/or png (default: pdf,png)")
     args = ap.parse_args()
     if args.label and len(args.label) != len(args.reports):
-        sys.exit("give one --label per report")
+        sys.exit("give one --label per REPORT argument (file or directory), or none")
 
     OUT = args.output
     WORK = os.path.join(OUT, "_data")
     FORMATS = [f.strip() for f in args.format.split(",") if f.strip()]
     os.makedirs(WORK, exist_ok=True)
 
-    runs = [Run(p) for p in args.reports]
+    runs, given = [], []
+    for i, files in enumerate(expand(args.reports)):
+        for path in files:
+            runs.append(Run(path))
+            given.append(args.label[i] if args.label else None)
+    labels = given if args.label else default_labels(runs)
     groups = {}
-    for i, run in enumerate(runs):
-        run.label = args.label[i] if args.label else f"{run.scenario()}: {run.config()}"
-        groups.setdefault(run.label, []).append(run)
-        run.number = len(groups[run.label])
+    for run, label in zip(runs, labels):
+        run.label = label
+        groups.setdefault(label, []).append(run)
+        found = re.search(r"run[_-]?(\d+)", os.path.basename(run.path))
+        run.number = int(found.group(1)) if found else len(groups[label])
+    if not args.label:  # default labels: by number of nodes, then no balancing, static, dynamic
+        order = list(CONF_LABEL)
+        groups = dict(sorted(groups.items(), key=lambda g: (len(g[1][0].hosts), order.index(g[1][0].mode)
+                                                            if g[1][0].mode in order else len(order), g[0])))
     title = args.title or " / ".join(dict.fromkeys(r.r["application"].get("name") or "HARMONY" for r in runs))
 
     ok = plot_critical(groups, title)

@@ -475,9 +475,15 @@ periodic statistics, every interval gathers the counters of every process
 ### Graphs
 
 ```bash
+# one run
 tools/harmony_plot.py run.json -o graphs/
-tools/harmony_plot.py off.json dyn.json --label "2 nodes: No balancing" --label "2 nodes: Dynamic, threshold" \
-    --title "Cardiac (ToR-ORd)" -o graphs/
+# every configuration of a scenario, 10 runs each (layout of scripts/pbs/paper_run.sh)
+tools/harmony_plot.py results/paper/lu/double/n2/*/report_run*.json --title "LU" -o graphs/lu_n2
+# several scenarios in the same graphs
+tools/harmony_plot.py results/paper/lu/double/n{1,2,3}/*/report_run*.json --title "LU" -o graphs/lu
+# directories (all the reports in a directory are one configuration) with labels
+tools/harmony_plot.py results/paper/lu/double/a100/gpu results/paper/lu/double/n2/dynamic_threshold \
+    --label "A100" --label "2 nodes: Dynamic, threshold" --title "LU" -o graphs/lu_a100
 ```
 
 Needs Python 3 and gnuplot (cairo terminals). It draws, in PDF and PNG:
@@ -494,9 +500,16 @@ Needs Python 3 and gnuplot (cairo terminals). It draws, in PDF and PNG:
 The first three graphs split the time of a device in the six parts of the
 reports, with the same colors and the same legend.
 
-Reports with the same `--label` are runs of one configuration: the graphs use
-the run closest to the mean time. The default label is
-`<N> node(s): <balancing policy>`.
+Every argument is a report or a directory of reports. Runs with the same
+label are one configuration, and the graphs show the run closest to the mean
+time of that configuration ("run k": the number in the file name, as in
+`report_run3.json`). `--label` is given once per argument, in the order of the
+graphs. Without `--label`, the label comes from the report,
+`<N> node(s): <balancing policy>`, with the devices, hosts or application
+added when two different configurations would get the same label (for
+example `1 node (A100): No balancing` and `1 node (RTX A2000 + Opteron 6272):
+No balancing`), and the configurations are ordered by number of nodes, then
+no balancing, static and dynamic.
 
 ### Example
 
