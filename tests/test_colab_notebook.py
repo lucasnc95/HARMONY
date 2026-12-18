@@ -407,6 +407,101 @@ class TestColabNotebook(unittest.TestCase):
         for term in prohibited:
             self.assertNotIn(term, all_markdown, f"Prohibited term '{term}' found in notebook")
 
+    def test_scientific_examples_section_param_toggle_and_invocation(self):
+        """Notebook must expose an #@param toggle/section for scientific examples respecting ADR-0002."""
+        self.assertIsNotNone(self.notebook_data)
+        cells = self.notebook_data.get("cells", [])
+        code_cells = [
+            (idx, self._get_cell_source(c))
+            for idx, c in enumerate(cells)
+            if c.get("cell_type") == "code"
+        ]
+        validate_indices = [idx for idx, src in code_cells if "colab/run_validation.sh" in src]
+        self.assertTrue(validate_indices)
+        validate_idx = validate_indices[0]
+
+        example_cells = [
+            (idx, src) for idx, src in code_cells
+            if "RUN_EXAMPLES" in src and "--examples-only" in src
+        ]
+        self.assertTrue(example_cells, "Notebook must define a scientific examples cell with RUN_EXAMPLES and --examples-only")
+        ex_idx, src = example_cells[0]
+        self.assertGreater(ex_idx, validate_idx, "Scientific examples cell must follow the core validation cell")
+
+        for var_name in ("RUN_EXAMPLES", "EXAMPLES_RANKS", "EXAMPLES_DEVICE"):
+            self.assertRegex(
+                src,
+                rf'{var_name}\s*=.*#@param',
+                f"Scientific examples cell must define #@param form input for {var_name}",
+            )
+        self.assertIn("colab/build.sh", src)
+        self.assertIn("--examples", src)
+        self.assertIn("colab/run_validation.sh", src)
+
+        all_markdown = "\n".join(
+            self._get_cell_source(c)
+            for c in cells
+            if c.get("cell_type") == "markdown"
+        )
+        for expected_doc in ("quickstart_stencil1d", "his_snapshots", "cardiac_snapshots", ".vtk"):
+            self.assertIn(expected_doc, all_markdown)
+
+        def run_examples_cell(run_examples_val, ranks_val, device_val, returncode=0, with_existing_run=True):
+            with tempfile.TemporaryDirectory() as tmpdir:
+                runs_root = os.path.join(tmpdir, "runs")
+                if with_existing_run:
+                    os.makedirs(os.path.join(runs_root, "colab_20261218_120000"), exist_ok=True)
+                patched = src.replace('"/content/HARMONY"', repr(tmpdir))
+                patched = re.sub(r'^%cd\s+.*$', 'os.chdir(REPO_DIR)', patched, flags=re.MULTILINE)
+                patched = re.sub(r'^RUN_EXAMPLES\s*=.*$', f'RUN_EXAMPLES = {run_examples_val!r}', patched, flags=re.MULTILINE)
+                patched = re.sub(r'^EXAMPLES_RANKS\s*=.*$', f'EXAMPLES_RANKS = {ranks_val!r}', patched, flags=re.MULTILINE)
+                patched = re.sub(r'^EXAMPLES_DEVICE\s*=.*$', f'EXAMPLES_DEVICE = {device_val!r}', patched, flags=re.MULTILINE)
+
+                recorded_cmds = []
+
+                class FakePopen:
+                    def __init__(self, cmd, **kwargs):
+                        recorded_cmds.append(cmd)
+                        self.stdout = iter(["OK\n"])
+                        self.returncode = returncode
+
+                    def __enter__(self):
+                        return self
+
+                    def __exit__(self, exc_type, exc, tb):
+                        return False
+
+                    def wait(self):
+                        return self.returncode
+
+                buf = io.StringIO()
+                orig_cwd = os.getcwd()
+                try:
+                    with mock.patch("subprocess.Popen", side_effect=FakePopen):
+                        with contextlib.redirect_stdout(buf):
+                            exec(compile(patched, "<examples_cell>", "exec"), {})
+                finally:
+                    os.chdir(orig_cwd)
+                return recorded_cmds, buf.getvalue(), runs_root
+
+        cmds_skip, out_skip, _ = run_examples_cell(False, 2, "")
+        self.assertEqual(cmds_skip, [], "Must not invoke build/validation when RUN_EXAMPLES is False")
+        self.assertIn("skipped", out_skip.lower())
+
+        cmds_run, _, runs_root = run_examples_cell(True, 2, "gpu", with_existing_run=True)
+        self.assertEqual(len(cmds_run), 2)
+        self.assertIn("colab/build.sh", cmds_run[0])
+        self.assertIn("--examples", cmds_run[0])
+        val_cmd = cmds_run[1]
+        self.assertIn("colab/run_validation.sh", val_cmd)
+        self.assertIn("--examples-only", val_cmd)
+        self.assertEqual(val_cmd[val_cmd.index("--examples-ranks") + 1], "2")
+        self.assertEqual(val_cmd[val_cmd.index("--device") + 1], "gpu")
+        self.assertEqual(val_cmd[val_cmd.index("--runs-dir") + 1], os.path.join(runs_root, "colab_20261218_120000"))
+
+        with self.assertRaises(subprocess.CalledProcessError):
+            run_examples_cell(True, 2, "", returncode=1)
+
 
 if __name__ == "__main__":
     unittest.main()
