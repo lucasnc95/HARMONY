@@ -11,6 +11,7 @@ REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 VALIDATION_SCRIPT = os.path.join(REPO_ROOT, "colab", "run_validation.sh")
 
 REQUIRED_BENCH_BINARIES = [
+    "topo_probe",
     "kneighbor",
     "leanmd",
 ]
@@ -20,6 +21,11 @@ REQUIRED_TEST_BINARIES = [
     "test_numa_cost",
     "test_contention_power",
     "test_hierarchical",
+    "test_0_elements",
+    "test_benchmarks",
+    "test_hierarchical_1gpu",
+    "test_runtime_simulated",
+    "test_probe_runtime_integration",
     "test_async_halo_opencl",
 ]
 
@@ -63,10 +69,12 @@ class TestColabValidation(unittest.TestCase):
         halo_np1_code=0,
         halo_np2_code=0,
         csv_defect=None,
+        probe_defect=None,
     ):
         """Creates a mock mpirun script that logs all invocations and simulates behaviors.
 
         csv_defect: optional '<bench>:<algo>:<output|report>:<missing|empty>' specifier.
+        probe_defect: optional '<np1|np2>:<missing|empty>' specifier for topo_probe JSON output.
         """
         path = os.path.join(self.mock_bin, "mpirun")
         script = f"""#!/usr/bin/env bash
@@ -121,6 +129,40 @@ if [[ "$cmd_args" == *"test_async_halo_opencl"* ]]; then
         echo "PASS: asynchronous OpenCL halo matches two-step CPU reference"
         exit 0
     fi
+fi
+
+if [[ "$cmd_args" == *"topo_probe"* ]]; then
+    out_json=""
+    np_val=""
+    args=("$@")
+    for ((i=0; i<${{#args[@]}}; i++)); do
+        case "${{args[$i]}}" in
+            --output-json) out_json="${{args[$((i+1))]}}" ;;
+            -np) np_val="${{args[$((i+1))]}}" ;;
+        esac
+    done
+    pdefect="{probe_defect or ''}"
+    if [[ -n "$out_json" ]]; then
+        if [[ "$pdefect" == "np${{np_val}}:missing" ]]; then
+            :
+        elif [[ "$pdefect" == "np${{np_val}}:empty" ]]; then
+            : > "$out_json"
+        else
+            printf '{{"synthetic": true, "mpi_ranks": %s, "pcie_latency_ns": [1000.0]}}\n' "${{np_val:-1}}" > "$out_json"
+        fi
+    fi
+    echo "mode=synthetic"
+    exit 0
+fi
+
+if [[ "$cmd_args" == *"test_probe_runtime_integration"* ]]; then
+    probe_arg="${{@: -1}}"
+    if [[ ! -s "$probe_arg" ]]; then
+        echo "ERROR: Missing or empty probe JSON: $probe_arg" >&2
+        exit 1
+    fi
+    echo "Probe JSON loaded from $probe_arg"
+    exit 0
 fi
 
 if [[ "$cmd_args" == *"kneighbor"* || "$cmd_args" == *"leanmd"* ]]; then
@@ -252,7 +294,7 @@ exit 0
         invocations = self._get_invocations()
 
         for test_name in ("test_topo_metrics", "test_algorithms", "test_numa_cost", "test_contention_power", "test_hierarchical"):
-            calls = [inv for inv in invocations if any(test_name in a for a in inv["args"])]
+            calls = [inv for inv in invocations if any(os.path.basename(a) == test_name for a in inv["args"])]
             self.assertEqual(len(calls), 1, f"{test_name} must be called once")
             args = calls[0]["args"]
             self.assertIn("-np", args)
@@ -476,6 +518,170 @@ exit 0
         )
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("Missing required binary", res.stderr + res.stdout)
+
+    def test_dry_run_includes_expanded_unit_tests(self):
+        """--dry-run output must include the expanded Phase 1 C++ test binaries."""
+        res = self._run_validation(args=["--dry-run"])
+        self.assertEqual(res.returncode, 0, f"Dry-run failed: {res.stderr}\n{res.stdout}")
+        combined = res.stdout + res.stderr
+        for test_name in (
+            "test_0_elements",
+            "test_benchmarks",
+            "test_hierarchical_1gpu",
+            "test_runtime_simulated",
+        ):
+            self.assertIn(test_name, combined)
+
+    def test_phase1_expanded_unit_tests_invocations_and_status(self):
+        """Phase 1 must execute test_0_elements, test_benchmarks, test_hierarchical_1gpu, and test_runtime_simulated."""
+        res = self._run_validation()
+        self.assertEqual(res.returncode, 0, f"Validation run failed: {res.stderr}\n{res.stdout}")
+        invocations = self._get_invocations()
+
+        with open(os.path.join(self.runs_dir, "colab_status.json"), "r", encoding="utf-8") as f:
+            status_data = json.load(f)
+        phase1 = status_data["phases"]["phase1_unit_tests"]
+
+        for test_name in (
+            "test_0_elements",
+            "test_benchmarks",
+            "test_hierarchical_1gpu",
+            "test_runtime_simulated",
+        ):
+            calls = [inv for inv in invocations if any(os.path.basename(a) == test_name for a in inv["args"])]
+            self.assertEqual(len(calls), 1, f"{test_name} must be called once")
+            args = calls[0]["args"]
+            self.assertIn("-np", args)
+            self.assertEqual(args[args.index("-np") + 1], "1")
+            self.assertTrue(
+                os.path.exists(os.path.join(self.runs_dir, f"{test_name}.log")),
+                f"Missing log artifact {test_name}.log",
+            )
+            self.assertEqual(phase1.get(test_name), "PASS")
+            self.assertIn(test_name, res.stdout)
+
+    def test_fails_immediately_on_expanded_unit_test_failure(self):
+        """Runner must fail immediately if any newly covered Phase 1 C++ test fails."""
+        for failing_test in ("test_0_elements", "test_benchmarks", "test_hierarchical_1gpu", "test_runtime_simulated"):
+            with self.subTest(failing_test=failing_test):
+                for p in (self.invocations_log, os.path.join(self.runs_dir, "colab_status.json")):
+                    if os.path.exists(p):
+                        os.remove(p)
+                self._create_mock_mpirun(fail_target=failing_test, fail_code=1)
+                res = self._run_validation()
+                self.assertNotEqual(res.returncode, 0)
+                invocations = self._get_invocations()
+                invoked_bins = [os.path.basename(a) for inv in invocations for a in inv["args"]]
+                self.assertNotIn("test_async_halo_opencl", invoked_bins)
+                self.assertNotIn("kneighbor", invoked_bins)
+                with open(os.path.join(self.runs_dir, "colab_status.json"), "r", encoding="utf-8") as f:
+                    status_data = json.load(f)
+                self.assertEqual(status_data["status"], "FAIL")
+                phase1 = status_data["phases"]["phase1_unit_tests"]
+                self.assertEqual(phase1["status"], "FAIL")
+                self.assertEqual(phase1.get(failing_test), "FAIL")
+
+    def test_fails_when_expanded_unit_test_binary_missing(self):
+        """Runner must fail preflight check if any newly covered C++ test binary is missing."""
+        os.remove(os.path.join(self.fake_test_bin_dir, "test_0_elements"))
+        res = self._run_validation()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("Missing required binary", res.stderr + res.stdout)
+
+    def test_dry_run_includes_probe_integration(self):
+        """--dry-run output must include topo_probe --synthetic and test_probe_runtime_integration."""
+        res = self._run_validation(args=["--dry-run"])
+        self.assertEqual(res.returncode, 0, f"Dry-run failed: {res.stderr}\n{res.stdout}")
+        combined = res.stdout + res.stderr
+        self.assertIn("topo_probe", combined)
+        self.assertIn("--synthetic", combined)
+        self.assertIn("--output-json", combined)
+        self.assertIn("test_probe_runtime_integration", combined)
+
+    def test_probe_integration_handoff_and_status(self):
+        """Runner must execute topo_probe --synthetic -> test_probe_runtime_integration for np1 and np2."""
+        res = self._run_validation()
+        self.assertEqual(res.returncode, 0, f"Validation run failed: {res.stderr}\n{res.stdout}")
+        invocations = self._get_invocations()
+
+        probe_calls = [inv for inv in invocations if any(os.path.basename(a) == "topo_probe" for a in inv["args"])]
+        integ_calls = [
+            inv for inv in invocations
+            if any(os.path.basename(a) == "test_probe_runtime_integration" for a in inv["args"])
+        ]
+        self.assertEqual(len(probe_calls), 2, f"Expected 2 topo_probe calls, got {len(probe_calls)}")
+        self.assertEqual(len(integ_calls), 2, f"Expected 2 test_probe_runtime_integration calls, got {len(integ_calls)}")
+
+        for np_str in ("1", "2"):
+            p_match = [c for c in probe_calls if c["args"][c["args"].index("-np") + 1] == np_str]
+            i_match = [c for c in integ_calls if c["args"][c["args"].index("-np") + 1] == np_str]
+            self.assertEqual(len(p_match), 1)
+            self.assertEqual(len(i_match), 1)
+            p_args = p_match[0]["args"]
+            self.assertIn("--synthetic", p_args)
+            self.assertIn("--output-json", p_args)
+            probe_json_path = p_args[p_args.index("--output-json") + 1]
+            self.assertTrue(os.path.exists(probe_json_path), f"Missing probe JSON {probe_json_path}")
+            self.assertEqual(i_match[0]["args"][-1], probe_json_path)
+            self.assertTrue(os.path.exists(os.path.join(self.runs_dir, f"topo_probe_synthetic_np{np_str}.log")))
+            self.assertTrue(os.path.exists(os.path.join(self.runs_dir, f"test_probe_runtime_integration_np{np_str}.log")))
+
+        with open(os.path.join(self.runs_dir, "colab_status.json"), "r", encoding="utf-8") as f:
+            status_data = json.load(f)
+        probe_phase = status_data["phases"].get("probe_integration", {})
+        self.assertEqual(probe_phase.get("status"), "PASS")
+        self.assertEqual(probe_phase.get("topo_probe_synthetic_np1"), "PASS")
+        self.assertEqual(probe_phase.get("test_probe_runtime_integration_np1"), "PASS")
+        self.assertEqual(probe_phase.get("topo_probe_synthetic_np2"), "PASS")
+        self.assertEqual(probe_phase.get("test_probe_runtime_integration_np2"), "PASS")
+        self.assertIn("topo_probe", res.stdout)
+        self.assertIn("test_probe_runtime_integration", res.stdout)
+
+    def test_probe_integration_fails_immediately_on_defect_or_failure(self):
+        """Non-zero exit or missing/empty probe JSON must fail immediately before Phase 3."""
+        cases = [
+            ("topo_probe_fail", {"fail_target": "topo_probe", "fail_code": 1}, "topo_probe_synthetic_np1"),
+            ("integ_fail", {"fail_target": "test_probe_runtime_integration", "fail_code": 1}, "test_probe_runtime_integration_np1"),
+            ("json_missing_np1", {"probe_defect": "np1:missing"}, "topo_probe_synthetic_np1"),
+            ("json_empty_np2", {"probe_defect": "np2:empty"}, "topo_probe_synthetic_np2"),
+        ]
+        for label, mock_kwargs, expected_fail_key in cases:
+            with self.subTest(case=label):
+                for entry in os.listdir(self.runs_dir):
+                    os.remove(os.path.join(self.runs_dir, entry))
+                if os.path.exists(self.invocations_log):
+                    os.remove(self.invocations_log)
+                self._create_mock_mpirun(**mock_kwargs)
+                res = self._run_validation()
+                self.assertNotEqual(res.returncode, 0, f"Expected failure for {label}")
+                invoked_bins = [
+                    os.path.basename(a)
+                    for inv in self._get_invocations()
+                    for a in inv["args"]
+                ]
+                self.assertNotIn("kneighbor", invoked_bins)
+                self.assertNotIn("leanmd", invoked_bins)
+                with open(os.path.join(self.runs_dir, "colab_status.json"), "r", encoding="utf-8") as f:
+                    status_data = json.load(f)
+                self.assertEqual(status_data["status"], "FAIL")
+                probe_phase = status_data["phases"].get("probe_integration", {})
+                self.assertEqual(probe_phase.get("status"), "FAIL")
+                self.assertEqual(probe_phase.get(expected_fail_key), "FAIL")
+
+    def test_fails_when_probe_binaries_missing(self):
+        """Runner must fail preflight check if topo_probe or test_probe_runtime_integration is missing."""
+        for label, path_to_remove in (
+            ("topo_probe", os.path.join(self.fake_bin_dir, "topo_probe")),
+            ("test_probe_runtime_integration", os.path.join(self.fake_test_bin_dir, "test_probe_runtime_integration")),
+        ):
+            with self.subTest(missing=label):
+                os.remove(path_to_remove)
+                res = self._run_validation()
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn("Missing required binary", res.stderr + res.stdout)
+                with open(path_to_remove, "w", encoding="utf-8") as f:
+                    f.write("#!/bin/sh\nexit 0\n")
+                os.chmod(path_to_remove, 0o755)
 
 
 if __name__ == "__main__":

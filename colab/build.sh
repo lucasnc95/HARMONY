@@ -89,8 +89,8 @@ echo "=== [Colab Build] Binary Dir: ${BIN_DIR} | Test Binary Dir: ${TEST_BIN_DIR
 if [[ "${dry_run}" -eq 1 ]]; then
     echo "[DRY-RUN] Command: ${BUILD_SCRIPT} ${build_opts[*]:-} ${targets[*]}"
     echo "[DRY-RUN] Expected library: ${root_dir}/lib/libharmony.a"
-    echo "[DRY-RUN] Expected binaries: ${BIN_DIR}/topo_probe ${BIN_DIR}/kneighbor ${BIN_DIR}/leanmd"
-    echo "[DRY-RUN] Expected tests: ${TEST_BIN_DIR}/test_topo_metrics ${TEST_BIN_DIR}/test_algorithms ${TEST_BIN_DIR}/test_async_halo_opencl"
+    echo "[DRY-RUN] Expected binaries: ${BIN_DIR}/topo_probe ${BIN_DIR}/migration_profiler ${BIN_DIR}/kneighbor ${BIN_DIR}/leanmd"
+    echo "[DRY-RUN] Expected tests: ${TEST_BIN_DIR}/test_topo_metrics ${TEST_BIN_DIR}/test_algorithms ${TEST_BIN_DIR}/test_numa_cost ${TEST_BIN_DIR}/test_contention_power ${TEST_BIN_DIR}/test_hierarchical ${TEST_BIN_DIR}/test_0_elements ${TEST_BIN_DIR}/test_benchmarks ${TEST_BIN_DIR}/test_hierarchical_1gpu ${TEST_BIN_DIR}/test_runtime_simulated ${TEST_BIN_DIR}/test_probe_runtime_integration ${TEST_BIN_DIR}/test_async_halo_opencl"
     echo "=== [Colab Build] Dry-run completed successfully ==="
     exit 0
 fi
@@ -104,10 +104,19 @@ fi
 
 required_bins=(
     "${BIN_DIR}/topo_probe"
+    "${BIN_DIR}/migration_profiler"
     "${BIN_DIR}/kneighbor"
     "${BIN_DIR}/leanmd"
     "${TEST_BIN_DIR}/test_topo_metrics"
     "${TEST_BIN_DIR}/test_algorithms"
+    "${TEST_BIN_DIR}/test_numa_cost"
+    "${TEST_BIN_DIR}/test_contention_power"
+    "${TEST_BIN_DIR}/test_hierarchical"
+    "${TEST_BIN_DIR}/test_0_elements"
+    "${TEST_BIN_DIR}/test_benchmarks"
+    "${TEST_BIN_DIR}/test_hierarchical_1gpu"
+    "${TEST_BIN_DIR}/test_runtime_simulated"
+    "${TEST_BIN_DIR}/test_probe_runtime_integration"
     "${TEST_BIN_DIR}/test_async_halo_opencl"
 )
 
