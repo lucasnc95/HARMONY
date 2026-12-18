@@ -45,13 +45,16 @@ _LOAD_LINE_RE = re.compile(
 )
 
 _REPORT_INT_FIELDS = {
-    "iterations", "mpi_processes", "devices", "balance_attempts", "balance_applied",
-    "bytes_moved", "rank", "device", "index", "elements", "number", "iteration",
-    "applied", "warmup_probe", "seed", "contention_adjusted", "power_capped",
+    "iterations", "mpi_processes", "devices", "commands", "balance_attempts", "balance_applied",
+    "warmup_probes", "warmup_probes_applied", "bytes_moved", "rank", "device", "index",
+    "elements", "number", "iteration", "applied", "warmup_probe", "seed",
+    "contention_adjusted", "power_capped",
 }
 _REPORT_FLOAT_FIELDS = {
-    "wall_s", "opencl_compute_s", "opencl_other_s", "halo_s", "mpi_halo_s",
-    "mpi_migration_s", "mpi_balance_s", "mpi_sync_s", "migration_s", "balance_s",
+    "wall_s", "opencl_compute_s", "opencl_other_s", "opencl_kernels_s", "opencl_copies_s",
+    "wait_opencl_s", "wait_mpi_halo_s", "wait_mpi_other_s", "wait_host_s",
+    "kernel_s", "other_s", "wait_s", "queue_s", "queue_max_s",
+    "halo_s", "mpi_halo_s", "mpi_migration_s", "mpi_balance_s", "mpi_sync_s", "migration_s", "balance_s",
     "gather_s", "statistics_s", "unmeasured_s", "compute_s", "transfer_s", "idle_s",
     "launch_s", "device_wait_s", "iteration_s_before", "iteration_s_after", "decision_s",
     "perturbation_factor", "power_budget_watts", "throttle_factor",
@@ -535,6 +538,8 @@ def _extract_report_phase_metrics(report_data):
     """Extracts T_compute_s, T_comm_s, T_balance_s, and bytes_moved from upstream report CSV."""
     tl = report_data.get("timeline") or {}
     t_compute = tl.get("opencl_compute_s", 0.0)
+    if t_compute == 0.0:
+        t_compute = tl.get("opencl_kernels_s", 0.0)
     if t_compute == 0.0 and report_data.get("devices"):
         t_compute = max(d.get("compute_s", 0.0) for d in report_data["devices"])
 
@@ -545,6 +550,8 @@ def _extract_report_phase_metrics(report_data):
         + tl.get("mpi_balance_s", 0.0)
         + tl.get("mpi_sync_s", 0.0)
     )
+    if t_comm == 0.0 and "opencl_kernels_s" in tl:
+        t_comm = tl.get("wait_mpi_halo_s", 0.0) + tl.get("wait_mpi_other_s", 0.0)
     t_bal = tl.get("balance_s", 0.0) + tl.get("migration_s", 0.0)
     if t_bal == 0.0 and report_data.get("balance"):
         t_bal = sum(b.get("decision_s", 0.0) + b.get("migration_s", 0.0) for b in report_data["balance"])

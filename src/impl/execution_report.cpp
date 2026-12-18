@@ -155,6 +155,7 @@ const char* balance_mode_key(BalanceMode m) {
         case BalanceMode::dynamic_threshold: return "dynamic_threshold";
         case BalanceMode::static_profiled: return "static_profiled";
         case BalanceMode::dynamic_profiled: return "dynamic_profiled";
+        case BalanceMode::hierarchical: return "hierarchical";
     }
     return "off";
 }
@@ -359,7 +360,7 @@ void Runtime::Impl::write_execution_report(const std::string& path) {
     j.begin_object("run");
     j.value("wall_s", r.wall_seconds).value("iterations", r.iterations);
     j.value("iteration_s", r.iterations > 0 ? r.wall_seconds / static_cast<double>(r.iterations) : 0.0);
-    j.value("mpi_processes", size_).value("devices", global_devices_.size());
+    j.value("mpi_processes", size()).value("devices", global_devices_.size());
     if (partition_) {
         j.value("domain_elements", partition_->global_elements).value("granularity", partition_->granularity);
     }
