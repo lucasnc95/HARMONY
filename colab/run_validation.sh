@@ -117,10 +117,20 @@ if [[ "${dry_run}" -eq 1 ]]; then
     echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_numa_cost)"
     echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_contention_power)"
     echo "  - ${MPI_LAUNCHER} -np 2 $(resolve_test_bin test_hierarchical)"
+    echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_0_elements)"
+    echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_benchmarks)"
+    echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_hierarchical_1gpu)"
+    echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_runtime_simulated)"
     echo ""
     echo "[DRY-RUN] Phase 2: OpenCL Halo Integration"
     echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_async_halo_opencl) --require-gpu"
     echo "  - ${MPI_LAUNCHER} -np 2 $(resolve_test_bin test_async_halo_opencl) --require-gpu"
+    echo ""
+    echo "[DRY-RUN] Probe Integration"
+    echo "  - ${MPI_LAUNCHER} -np 1 ${BIN_DIR}/topo_probe --synthetic --output-json ${RUNS_DIR}/topo_probe_synthetic_np1.json"
+    echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_probe_runtime_integration) ${RUNS_DIR}/topo_probe_synthetic_np1.json"
+    echo "  - ${MPI_LAUNCHER} -np 2 ${BIN_DIR}/topo_probe --synthetic --output-json ${RUNS_DIR}/topo_probe_synthetic_np2.json"
+    echo "  - ${MPI_LAUNCHER} -np 2 $(resolve_test_bin test_probe_runtime_integration) ${RUNS_DIR}/topo_probe_synthetic_np2.json"
     echo ""
     echo "[DRY-RUN] Phase 3: Fast Benchmarks"
     echo "  - ${MPI_LAUNCHER} -np 2 ${BIN_DIR}/kneighbor --n ${BENCH_N} --iterations ${BENCH_STEPS} --balance-interval ${BENCH_INTERVAL} --balance-algo erad"
@@ -138,7 +148,13 @@ for bin_path in \
     "$(resolve_test_bin test_numa_cost)" \
     "$(resolve_test_bin test_contention_power)" \
     "$(resolve_test_bin test_hierarchical)" \
+    "$(resolve_test_bin test_0_elements)" \
+    "$(resolve_test_bin test_benchmarks)" \
+    "$(resolve_test_bin test_hierarchical_1gpu)" \
+    "$(resolve_test_bin test_runtime_simulated)" \
+    "$(resolve_test_bin test_probe_runtime_integration)" \
     "$(resolve_test_bin test_async_halo_opencl)" \
+    "${BIN_DIR}/topo_probe" \
     "${BIN_DIR}/kneighbor" \
     "${BIN_DIR}/leanmd"; do
     if [[ ! -x "${bin_path}" ]]; then
@@ -156,10 +172,20 @@ algo_status="PENDING"
 numa_status="PENDING"
 contention_status="PENDING"
 hierarchical_status="PENDING"
+zero_elements_status="PENDING"
+benchmarks_status="PENDING"
+hierarchical_1gpu_status="PENDING"
+runtime_simulated_status="PENDING"
 
 phase2_status="PENDING"
 halo_np1_status="PENDING"
 halo_np2_status="PENDING"
+
+probe_integration_status="PENDING"
+topo_probe_np1_status="PENDING"
+probe_integ_np1_status="PENDING"
+topo_probe_np2_status="PENDING"
+probe_integ_np2_status="PENDING"
 
 phase3_status="PENDING"
 kneighbor_erad_status="PENDING"
@@ -170,12 +196,22 @@ leanmd_hwtopolb_status="PENDING"
 write_status_json() {
     local current_status="$1"
     local status_file="${RUNS_DIR}/colab_status.json"
+    COLAB_TEST_0_ELEMENTS_STATUS="$zero_elements_status" \
+    COLAB_TEST_BENCHMARKS_STATUS="$benchmarks_status" \
+    COLAB_TEST_HIERARCHICAL_1GPU_STATUS="$hierarchical_1gpu_status" \
+    COLAB_TEST_RUNTIME_SIMULATED_STATUS="$runtime_simulated_status" \
+    COLAB_PROBE_INTEGRATION_STATUS="$probe_integration_status" \
+    COLAB_TOPO_PROBE_NP1_STATUS="$topo_probe_np1_status" \
+    COLAB_PROBE_INTEG_NP1_STATUS="$probe_integ_np1_status" \
+    COLAB_TOPO_PROBE_NP2_STATUS="$topo_probe_np2_status" \
+    COLAB_PROBE_INTEG_NP2_STATUS="$probe_integ_np2_status" \
     python3 - "$current_status" \
         "$phase1_status" "$topo_status" "$algo_status" "$numa_status" "$contention_status" "$hierarchical_status" \
         "$phase2_status" "$halo_np1_status" "$halo_np2_status" \
         "$phase3_status" "$kneighbor_erad_status" "$kneighbor_hwtopolb_status" "$leanmd_erad_status" "$leanmd_hwtopolb_status" \
         "${RUNS_DIR}" "$(date -Iseconds 2>/dev/null || date)" "${status_file}" <<'PY'
 import json
+import os
 import sys
 
 data = {
@@ -188,11 +224,22 @@ data = {
             "test_numa_cost": sys.argv[5],
             "test_contention_power": sys.argv[6],
             "test_hierarchical": sys.argv[7],
+            "test_0_elements": os.environ["COLAB_TEST_0_ELEMENTS_STATUS"],
+            "test_benchmarks": os.environ["COLAB_TEST_BENCHMARKS_STATUS"],
+            "test_hierarchical_1gpu": os.environ["COLAB_TEST_HIERARCHICAL_1GPU_STATUS"],
+            "test_runtime_simulated": os.environ["COLAB_TEST_RUNTIME_SIMULATED_STATUS"],
         },
         "phase2_halo_integration": {
             "status": sys.argv[8],
             "test_async_halo_opencl_np1": sys.argv[9],
             "test_async_halo_opencl_np2": sys.argv[10],
+        },
+        "probe_integration": {
+            "status": os.environ["COLAB_PROBE_INTEGRATION_STATUS"],
+            "topo_probe_synthetic_np1": os.environ["COLAB_TOPO_PROBE_NP1_STATUS"],
+            "test_probe_runtime_integration_np1": os.environ["COLAB_PROBE_INTEG_NP1_STATUS"],
+            "topo_probe_synthetic_np2": os.environ["COLAB_TOPO_PROBE_NP2_STATUS"],
+            "test_probe_runtime_integration_np2": os.environ["COLAB_PROBE_INTEG_NP2_STATUS"],
         },
         "phase3_fast_benchmarks": {
             "status": sys.argv[11],
@@ -268,6 +315,51 @@ run_halo_check() {
     fi
 }
 
+run_probe_integration() {
+    local ranks="$1"
+    local probe_status_var="$2"
+    local integ_status_var="$3"
+    local probe_bin="${BIN_DIR}/topo_probe"
+    local integ_bin
+    integ_bin="$(resolve_test_bin "test_probe_runtime_integration")"
+    local probe_json="${RUNS_DIR}/topo_probe_synthetic_np${ranks}.json"
+    local probe_log="${RUNS_DIR}/topo_probe_synthetic_np${ranks}.log"
+    local integ_log="${RUNS_DIR}/test_probe_runtime_integration_np${ranks}.log"
+    local rc=0
+
+    rm -f "${probe_json}"
+    echo "--> Executing topo_probe --synthetic (-np ${ranks})..."
+    ${MPI_LAUNCHER} --allow-run-as-root --oversubscribe -np "${ranks}" "${probe_bin}" --synthetic --output-json "${probe_json}" > "${probe_log}" 2>&1 || rc=$?
+    if [[ $rc -ne 0 ]] || [[ ! -s "${probe_json}" ]]; then
+        printf -v "${probe_status_var}" '%s' "FAIL"
+        probe_integration_status="FAIL"
+        if [[ $rc -ne 0 ]]; then
+            echo "    FAIL: topo_probe --synthetic (-np ${ranks}) exited with code ${rc}" >&2
+        else
+            echo "    FAIL: topo_probe --synthetic (-np ${ranks}) did not emit non-empty JSON: ${probe_json}" >&2
+        fi
+        cat "${probe_log}" >&2
+        cleanup_on_error
+        [[ $rc -ne 0 ]] && exit "${rc}" || exit 1
+    fi
+    printf -v "${probe_status_var}" '%s' "PASS"
+    echo "    PASS: topo_probe --synthetic (-np ${ranks})"
+
+    rc=0
+    echo "--> Executing test_probe_runtime_integration (-np ${ranks})..."
+    ${MPI_LAUNCHER} --allow-run-as-root --oversubscribe -np "${ranks}" "${integ_bin}" "${probe_json}" > "${integ_log}" 2>&1 || rc=$?
+    if [[ $rc -ne 0 ]]; then
+        printf -v "${integ_status_var}" '%s' "FAIL"
+        probe_integration_status="FAIL"
+        echo "    FAIL: test_probe_runtime_integration (-np ${ranks}) exited with code ${rc}" >&2
+        cat "${integ_log}" >&2
+        cleanup_on_error
+        exit "${rc}"
+    fi
+    printf -v "${integ_status_var}" '%s' "PASS"
+    echo "    PASS: test_probe_runtime_integration (-np ${ranks})"
+}
+
 run_benchmark_case() {
     local bench="$1"
     local algo_lower="$2"
@@ -333,12 +425,21 @@ run_unit_test "test_algorithms" 1 "algo_status"
 run_unit_test "test_numa_cost" 1 "numa_status"
 run_unit_test "test_contention_power" 1 "contention_status"
 run_unit_test "test_hierarchical" 2 "hierarchical_status"
+run_unit_test "test_0_elements" 1 "zero_elements_status"
+run_unit_test "test_benchmarks" 1 "benchmarks_status"
+run_unit_test "test_hierarchical_1gpu" 1 "hierarchical_1gpu_status"
+run_unit_test "test_runtime_simulated" 1 "runtime_simulated_status"
 phase1_status="PASS"
 
 echo "=== [Pre-Cluster Validation] Phase 2: OpenCL Halo Integration ==="
 run_halo_check 1 "halo_np1_status"
 run_halo_check 2 "halo_np2_status"
 phase2_status="PASS"
+
+echo "=== [Pre-Cluster Validation] Probe Integration (topo_probe + test_probe_runtime_integration) ==="
+run_probe_integration 1 "topo_probe_np1_status" "probe_integ_np1_status"
+run_probe_integration 2 "topo_probe_np2_status" "probe_integ_np2_status"
+probe_integration_status="PASS"
 
 echo "=== [Pre-Cluster Validation] Phase 3: Fast Benchmarks (erad & hwtopolb) ==="
 run_benchmark_case "kneighbor" "erad" "kneighbor_erad_status"
@@ -359,9 +460,18 @@ echo "  - test_algorithms:               ${algo_status}"
 echo "  - test_numa_cost:                ${numa_status}"
 echo "  - test_contention_power:         ${contention_status}"
 echo "  - test_hierarchical:             ${hierarchical_status}"
+echo "  - test_0_elements:               ${zero_elements_status}"
+echo "  - test_benchmarks:               ${benchmarks_status}"
+echo "  - test_hierarchical_1gpu:        ${hierarchical_1gpu_status}"
+echo "  - test_runtime_simulated:        ${runtime_simulated_status}"
 echo "Phase 2: Halo Integration:         ${phase2_status}"
 echo "  - test_async_halo_opencl (np1):  ${halo_np1_status}"
 echo "  - test_async_halo_opencl (np2):  ${halo_np2_status}"
+echo "Probe Integration:                 ${probe_integration_status}"
+echo "  - topo_probe --synthetic (np1):  ${topo_probe_np1_status}"
+echo "  - test_probe_runtime_integration (np1): ${probe_integ_np1_status}"
+echo "  - topo_probe --synthetic (np2):  ${topo_probe_np2_status}"
+echo "  - test_probe_runtime_integration (np2): ${probe_integ_np2_status}"
 echo "Phase 3: Fast Benchmarks:          ${phase3_status}"
 echo "  - kneighbor (erad):              ${kneighbor_erad_status}"
 echo "  - kneighbor (hwtopolb):          ${kneighbor_hwtopolb_status}"
