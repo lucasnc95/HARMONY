@@ -1,6 +1,6 @@
 # HARMONY
 
-[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/lispz1610/HARMONY/blob/feature/migrate-to-upstream-harmony/colab/harmony_colab.ipynb)
+[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/lucasnc95/HARMONY/blob/master/colab/harmony_colab.ipynb)
 
 An abstraction layer over **OpenCL + MPI** that runs OpenCL kernels on a
 heterogeneous cluster (CPUs, GPUs and accelerators on several nodes) with
