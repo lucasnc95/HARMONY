@@ -8,7 +8,10 @@ and GLOSSARY.md domain terminology compliance.
 import json
 import os
 import re
+import subprocess
+import tempfile
 import unittest
+from unittest import mock
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 NOTEBOOK_PATH = os.path.join(REPO_ROOT, "colab", "harmony_colab.ipynb")
@@ -91,6 +94,106 @@ class TestColabNotebook(unittest.TestCase):
         )
         self.assertTrue(found)
 
+    def test_ingestion_cell_has_param_forms_shallow_clone_and_incremental_checkout(self):
+        """Ingestion cell must expose #@param forms, shallow clone, PR ref handling, and incremental fetch."""
+        self.assertIsNotNone(self.notebook_data)
+        code_cells = [
+            self._get_cell_source(c)
+            for c in self.notebook_data.get("cells", [])
+            if c.get("cell_type") == "code"
+        ]
+        matching = [src for src in code_cells if "REPO_URL" in src and "BRANCH_OR_TAG" in src]
+        self.assertTrue(matching, "Repository ingestion cell must define REPO_URL and BRANCH_OR_TAG")
+        src = matching[0]
+
+        for var_name in ("REPO_URL", "BRANCH_OR_TAG", "COMMIT_SHA", "PR_NUMBER"):
+            self.assertRegex(
+                src,
+                rf'{var_name}\s*=.*#@param',
+                f"Ingestion cell must define #@param form input for {var_name}",
+            )
+
+        self.assertIn("refs/pull/", src, "Ingestion cell must support PR ref refs/pull/<id>/head")
+        self.assertNotRegex(
+            src,
+            r'rm\s+-rf\s+HARMONY',
+            "Ingestion cell must not unconditionally delete and re-clone existing HARMONY directory",
+        )
+
+        # Behavioral verification against a temporary bare git repository
+        with tempfile.TemporaryDirectory() as tmpdir:
+            remote_repo = os.path.join(tmpdir, "remote.git")
+            work_repo = os.path.join(tmpdir, "work")
+            target_repo = os.path.join(tmpdir, "HARMONY")
+
+            subprocess.run(["git", "init", "--bare", remote_repo], check=True, stdout=subprocess.DEVNULL)
+            subprocess.run(["git", "clone", remote_repo, work_repo], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            env = {
+                **os.environ,
+                "GIT_AUTHOR_NAME": "Test",
+                "GIT_AUTHOR_EMAIL": "test@example.com",
+                "GIT_COMMITTER_NAME": "Test",
+                "GIT_COMMITTER_EMAIL": "test@example.com",
+            }
+            with open(os.path.join(work_repo, "README.md"), "w", encoding="utf-8") as f:
+                f.write("v1\n")
+            subprocess.run(["git", "-C", work_repo, "add", "README.md"], check=True)
+            subprocess.run(["git", "-C", work_repo, "commit", "-m", "c1"], check=True, env=env, stdout=subprocess.DEVNULL)
+            subprocess.run(["git", "-C", work_repo, "branch", "-M", "master"], check=True)
+            c1_sha = subprocess.check_output(["git", "-C", work_repo, "rev-parse", "HEAD"], text=True).strip()
+
+            with open(os.path.join(work_repo, "README.md"), "w", encoding="utf-8") as f:
+                f.write("v2\n")
+            subprocess.run(["git", "-C", work_repo, "commit", "-am", "c2"], check=True, env=env, stdout=subprocess.DEVNULL)
+            subprocess.run(["git", "-C", work_repo, "push", "origin", "master"], check=True, stderr=subprocess.DEVNULL)
+            c2_sha = subprocess.check_output(["git", "-C", work_repo, "rev-parse", "HEAD"], text=True).strip()
+
+            # Create a PR branch and push to refs/pull/21/head
+            subprocess.run(["git", "-C", work_repo, "checkout", "-b", "pr-branch"], check=True, stderr=subprocess.DEVNULL)
+            with open(os.path.join(work_repo, "README.md"), "w", encoding="utf-8") as f:
+                f.write("pr21\n")
+            subprocess.run(["git", "-C", work_repo, "commit", "-am", "pr21"], check=True, env=env, stdout=subprocess.DEVNULL)
+            pr_sha = subprocess.check_output(["git", "-C", work_repo, "rev-parse", "HEAD"], text=True).strip()
+            subprocess.run(["git", "-C", work_repo, "push", "origin", "HEAD:refs/pull/21/head"], check=True, stderr=subprocess.DEVNULL)
+
+            def run_cell(repo_url, branch_or_tag, commit_sha, pr_number):
+                patched = src.replace('"/content/HARMONY"', repr(target_repo))
+                patched = re.sub(r'^%cd\s+.*$', 'os.chdir(REPO_DIR)', patched, flags=re.MULTILINE)
+                patched = re.sub(r'^REPO_URL\s*=.*$', f'REPO_URL = {repo_url!r}', patched, flags=re.MULTILINE)
+                patched = re.sub(r'^BRANCH_OR_TAG\s*=.*$', f'BRANCH_OR_TAG = {branch_or_tag!r}', patched, flags=re.MULTILINE)
+                patched = re.sub(r'^COMMIT_SHA\s*=.*$', f'COMMIT_SHA = {commit_sha!r}', patched, flags=re.MULTILINE)
+                patched = re.sub(r'^PR_NUMBER\s*=.*$', f'PR_NUMBER = {pr_number!r}', patched, flags=re.MULTILINE)
+                orig_cwd = os.getcwd()
+                try:
+                    exec(compile(patched, "<ingestion_cell>", "exec"), {})
+                finally:
+                    os.chdir(orig_cwd)
+
+            remote_url = f"file://{remote_repo}"
+
+            # 1) Initial shallow clone on master
+            run_cell(remote_url, "master", "", "")
+            self.assertTrue(os.path.isfile(os.path.join(target_repo, ".git", "shallow")))
+            head_sha = subprocess.check_output(["git", "-C", target_repo, "rev-parse", "HEAD"], text=True).strip()
+            self.assertEqual(head_sha, c2_sha)
+
+            # Plant sentinel file to verify existing repo is updated incrementally, not deleted
+            sentinel = os.path.join(target_repo, ".keep_sentinel")
+            with open(sentinel, "w", encoding="utf-8") as f:
+                f.write("keep")
+
+            # 2) Incremental checkout of PR ref refs/pull/21/head
+            run_cell(remote_url, "master", "", "21")
+            self.assertTrue(os.path.exists(sentinel), "Existing repo directory must not be wiped on re-run")
+            head_sha = subprocess.check_output(["git", "-C", target_repo, "rev-parse", "HEAD"], text=True).strip()
+            self.assertEqual(head_sha, pr_sha)
+
+            # 3) Incremental checkout of an older commit SHA (requires fetch/unshallow)
+            run_cell(remote_url, "master", c1_sha, "")
+            self.assertTrue(os.path.exists(sentinel))
+            head_sha = subprocess.check_output(["git", "-C", target_repo, "rev-parse", "HEAD"], text=True).strip()
+            self.assertEqual(head_sha, c1_sha)
+
     def test_no_stale_fork_or_branch_references_in_notebook(self):
         """Notebook cells and metadata must not reference the deleted fork or stale migration branch."""
         self.assertIsNotNone(self.notebook_data)
@@ -131,6 +234,60 @@ class TestColabNotebook(unittest.TestCase):
             if c.get("cell_type") == "code"
         ]
         self.assertTrue(any("colab/run_validation.sh" in src for src in code_cells))
+
+    def test_validation_runner_cell_has_param_forms_and_forwards_cli_flags(self):
+        """Validation runner cell must define #@param inputs and forward CLI flags to run_validation.sh."""
+        self.assertIsNotNone(self.notebook_data)
+        code_cells = [
+            self._get_cell_source(c)
+            for c in self.notebook_data.get("cells", [])
+            if c.get("cell_type") == "code"
+        ]
+        matching = [src for src in code_cells if "colab/run_validation.sh" in src]
+        self.assertTrue(matching, "Validation runner cell must invoke colab/run_validation.sh")
+        src = matching[0]
+
+        for var_name in ("N", "ITERATIONS", "BALANCE_INTERVAL", "DEVICE"):
+            self.assertRegex(
+                src,
+                rf'{var_name}\s*=.*#@param',
+                f"Validation runner cell must define #@param form input for {var_name}",
+            )
+
+        def run_validation_cell(n_val, iterations_val, balance_interval_val, device_val):
+            patched = re.sub(r'^%cd\s+.*$', 'pass', src, flags=re.MULTILINE)
+            patched = re.sub(r'^N\s*=.*$', f'N = {n_val!r}', patched, flags=re.MULTILINE)
+            patched = re.sub(r'^ITERATIONS\s*=.*$', f'ITERATIONS = {iterations_val!r}', patched, flags=re.MULTILINE)
+            patched = re.sub(
+                r'^BALANCE_INTERVAL\s*=.*$',
+                f'BALANCE_INTERVAL = {balance_interval_val!r}',
+                patched,
+                flags=re.MULTILINE,
+            )
+            patched = re.sub(r'^DEVICE\s*=.*$', f'DEVICE = {device_val!r}', patched, flags=re.MULTILINE)
+            recorded_cmds = []
+
+            def fake_run(cmd, **kwargs):
+                recorded_cmds.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with mock.patch("subprocess.run", side_effect=fake_run):
+                exec(compile(patched, "<validation_cell>", "exec"), {})
+            return recorded_cmds
+
+        cmds_default = run_validation_cell(25000, 10, 2, "")
+        self.assertEqual(len(cmds_default), 1)
+        cmd0 = cmds_default[0]
+        self.assertIn("colab/run_validation.sh", cmd0)
+        self.assertEqual(cmd0[cmd0.index("--n") + 1], "25000")
+        self.assertEqual(cmd0[cmd0.index("--iterations") + 1], "10")
+        self.assertEqual(cmd0[cmd0.index("--balance-interval") + 1], "2")
+        self.assertNotIn("--device", cmd0)
+
+        cmds_gpu = run_validation_cell(50000, 20, 5, "gpu")
+        self.assertEqual(len(cmds_gpu), 1)
+        cmd1 = cmds_gpu[0]
+        self.assertEqual(cmd1[cmd1.index("--device") + 1], "gpu")
 
     def test_extended_benchmark_cell_uses_refactored_binaries_and_cli(self):
         """Must contain optional cell referencing ./bin/kneighbor, ./bin/leanmd, and harmony CLI flags."""
