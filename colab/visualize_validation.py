@@ -4,6 +4,7 @@ Designed for offline deterministic testing (no GPU or matplotlib dependency) and
 imported by interactive visualization cells in colab/harmony_colab.ipynb.
 """
 
+import argparse
 import contextlib
 import csv
 import io
@@ -15,6 +16,7 @@ import re
 import statistics
 import struct
 import sys
+import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -115,19 +117,20 @@ def _summarize_single_benchmark_run(
 
 
 def _run_super_job_summarize_only(runs_path: Path, expected_iterations: int) -> List[Dict[str, str]]:
-    """Invoke Super Job analyzer in --summarize-only mode on compatible outputs."""
-    buf = io.StringIO()
-    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-        rc = _asm.main([
-            "--output-dir", str(runs_path),
-            "--summarize-only",
-            "--iterations", str(max(1, expected_iterations)),
-        ])
-    summary_csv = runs_path / "super_matrix_summary.csv"
-    if rc != 0 or not summary_csv.is_file():
+    """Invoke Super Job analyzer in read-only mode using a temporary output directory."""
+    runs = _asm.discover_runs(runs_path, expected_iterations=max(1, expected_iterations))
+    if not runs:
         return []
-    with open(summary_csv, newline="", encoding="utf-8") as handle:
-        return list(csv.DictReader(handle))
+    with tempfile.TemporaryDirectory(prefix="harmony_viz_summary_") as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            _asm.generate_artifacts(tmp_path, runs, telemetry_records=[])
+        summary_csv = tmp_path / "super_matrix_summary.csv"
+        if not summary_csv.is_file():
+            return []
+        with open(summary_csv, newline="", encoding="utf-8") as handle:
+            return list(csv.DictReader(handle))
 
 
 def summarize_phase3_benchmarks(
@@ -333,16 +336,15 @@ def parse_topo_probe_json(json_path: Any) -> Dict[str, Any]:
     try:
         with open(path, "r", encoding="utf-8") as handle:
             data = json.load(handle)
-    except (OSError, json.JSONDecodeError) as exc:
+        if not isinstance(data, dict):
+            return {"present": False, "path": str(path), "error": "Expected JSON object"}
+
+        pcie_lat = [float(x) for x in (data.get("pcie_latency_ns") or [])]
+        pcie_bw = [float(x) for x in (data.get("pcie_bandwidth_gbps") or [])]
+        mpi_lat = [float(x) for x in (data.get("mpi_latency_ns") or [])]
+        mpi_bw = [float(x) for x in (data.get("mpi_bandwidth_gbps") or [])]
+    except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
         return {"present": False, "path": str(path), "error": str(exc)}
-
-    if not isinstance(data, dict):
-        return {"present": False, "path": str(path), "error": "Expected JSON object"}
-
-    pcie_lat = [float(x) for x in (data.get("pcie_latency_ns") or [])]
-    pcie_bw = [float(x) for x in (data.get("pcie_bandwidth_gbps") or [])]
-    mpi_lat = [float(x) for x in (data.get("mpi_latency_ns") or [])]
-    mpi_bw = [float(x) for x in (data.get("mpi_bandwidth_gbps") or [])]
 
     rank_count, mpi_lat_mat = _reshape_square_matrix(mpi_lat)
     bw_ranks, mpi_bw_mat = _reshape_square_matrix(mpi_bw)
@@ -503,6 +505,10 @@ def parse_vtk_structured_points(vtk_path: Any) -> Dict[str, Any]:
                 field_name = parts[1]
                 dtype = parts[2].lower()
                 ncomp = int(parts[3]) if len(parts) >= 4 else 1
+                if ncomp <= 0:
+                    raise ValueError(f"Invalid VTK scalar component count: {ncomp}")
+                if dtype not in _VTK_BINARY_FORMATS:
+                    raise ValueError(f"Unsupported VTK scalar type: {dtype}")
                 expected = point_count * ncomp
 
                 # Consume LOOKUP_TABLE line if present
@@ -511,7 +517,7 @@ def parse_vtk_structured_points(vtk_path: Any) -> Dict[str, Any]:
                 if not next_line.upper().startswith("LOOKUP_TABLE"):
                     handle.seek(pos_before)
 
-                fmt_code, item_size, is_int = _VTK_BINARY_FORMATS.get(dtype, ("f", 4, False))
+                fmt_code, item_size, is_int = _VTK_BINARY_FORMATS[dtype]
                 if format_line == "BINARY":
                     byte_len = expected * item_size
                     payload = handle.read(byte_len)
@@ -557,34 +563,46 @@ def extract_vtk_slice(
     axis: str = "z",
     index: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """Extract a 2D spatial slice [rows][cols] from parsed STRUCTURED_POINTS data."""
+    """Extract a 2D spatial slice [rows][cols] (component 0 for multi-component fields)."""
     fields = vtk_data.get("fields") or {}
     if not fields:
         raise ValueError("No scalar fields available in VTK data")
 
     chosen_field = field_name if field_name in fields else next(iter(fields))
-    values = fields[chosen_field]["values"]
+    field_info = fields[chosen_field]
+    values = field_info["values"]
+    ncomp = int(field_info.get("components", 1))
     nx, ny, nz = vtk_data.get("dimensions", (0, 0, 0))
     if nx <= 0 or ny <= 0 or nz <= 0:
         raise ValueError("Invalid VTK grid dimensions")
+    if ncomp <= 0:
+        raise ValueError(f"Invalid VTK scalar component count: {ncomp}")
+    expected_len = nx * ny * nz * ncomp
+    if len(values) != expected_len:
+        raise ValueError(
+            f"Invalid VTK scalar buffer length for '{chosen_field}': expected {expected_len}, got {len(values)}"
+        )
+
+    def _scalar_at(x: int, y: int, z: int) -> float:
+        return float(values[(x + nx * (y + ny * z)) * ncomp])
 
     axis_lower = axis.lower()
     if axis_lower == "z":
         slice_idx = nz // 2 if index is None else max(0, min(nz - 1, index))
         grid = [
-            [float(values[x + nx * (y + ny * slice_idx)]) for x in range(nx)]
+            [_scalar_at(x, y, slice_idx) for x in range(nx)]
             for y in range(ny)
         ]
     elif axis_lower == "y":
         slice_idx = ny // 2 if index is None else max(0, min(ny - 1, index))
         grid = [
-            [float(values[x + nx * (slice_idx + ny * z)]) for x in range(nx)]
+            [_scalar_at(x, slice_idx, z) for x in range(nx)]
             for z in range(nz)
         ]
     elif axis_lower == "x":
         slice_idx = nx // 2 if index is None else max(0, min(nx - 1, index))
         grid = [
-            [float(values[slice_idx + nx * (y + ny * z)]) for y in range(ny)]
+            [_scalar_at(slice_idx, y, z) for y in range(ny)]
             for z in range(nz)
         ]
     else:
@@ -703,3 +721,39 @@ def build_validation_visualization_report(
         "hardware_profile": hardware,
         "vtk_snapshots": vtk,
     }
+
+
+def _cli_inspect_telemetry(telemetry_path: Path) -> int:
+    """Print 4-line telemetry summary consumed by colab/run_validation.sh."""
+    summary = summarize_telemetry(telemetry_path)
+    reasons = summary["active_throttle_reasons"]
+    throttled = summary["throttling_detected"]
+    warning = (
+        f"WARNING: Active GPU clock throttling detected during Phase 3: {', '.join(reasons)}"
+        if throttled
+        else ""
+    )
+    print(summary["sample_count"])
+    print("true" if throttled else "false")
+    print(json.dumps(reasons))
+    print(warning)
+    return 0
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    """CLI entrypoint for shared validation helper tasks."""
+    parser = argparse.ArgumentParser(description="Colab Pre-Cluster Validation artifact helpers.")
+    parser.add_argument(
+        "--inspect-telemetry",
+        type=Path,
+        help="Inspect hardware_telemetry.log and emit summary lines for run_validation.sh.",
+    )
+    args = parser.parse_args(argv)
+    if args.inspect_telemetry is not None:
+        return _cli_inspect_telemetry(args.inspect_telemetry)
+    parser.print_help()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
