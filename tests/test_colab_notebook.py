@@ -407,6 +407,83 @@ class TestColabNotebook(unittest.TestCase):
         for term in prohibited:
             self.assertNotIn(term, all_markdown, f"Prohibited term '{term}' found in notebook")
 
+    def test_hardware_profile_summary_cell_inspects_outputs_and_preserves_adr0002(self):
+        """Notebook must include a cell inspecting topo_probe JSON and migration_profiler summary while preserving ADR-0002."""
+        self.assertIsNotNone(self.notebook_data)
+        cells = self.notebook_data.get("cells", [])
+        code_indices = [
+            idx for idx, c in enumerate(cells)
+            if c.get("cell_type") == "code"
+            and "topo_probe_measured.json" in self._get_cell_source(c)
+            and "migration_profile.txt" in self._get_cell_source(c)
+        ]
+        self.assertTrue(
+            code_indices,
+            "Notebook must contain a code cell inspecting topo_probe_measured.json and migration_profile.txt",
+        )
+        profile_idx = code_indices[0]
+        src = self._get_cell_source(cells[profile_idx])
+
+        validate_idx = next(
+            idx for idx, c in enumerate(cells)
+            if c.get("cell_type") == "code" and "colab/run_validation.sh" in self._get_cell_source(c)
+        )
+        extended_idx = next(
+            idx for idx, c in enumerate(cells)
+            if c.get("cell_type") == "code"
+            and "./bin/kneighbor" in self._get_cell_source(c)
+            and "./bin/leanmd" in self._get_cell_source(c)
+        )
+        self.assertGreater(profile_idx, validate_idx)
+        self.assertLess(profile_idx, extended_idx)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            runs_root = os.path.join(tmpdir, "runs")
+            run_dir = os.path.join(runs_root, "colab_20261218_120000")
+            os.makedirs(run_dir, exist_ok=True)
+            with open(os.path.join(run_dir, "colab_status.json"), "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "status": "PASS",
+                        "phases": {
+                            "hardware_profiling": {
+                                "status": "PASS",
+                                "topo_probe_measured": "PASS",
+                                "migration_profiler": "PASS",
+                            }
+                        },
+                    },
+                    f,
+                )
+            with open(os.path.join(run_dir, "topo_probe_measured.json"), "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "synthetic": False,
+                        "pcie_latency_ns": [1234.5, 1240.0],
+                        "pcie_bandwidth_gbps": [14.2, 14.1],
+                        "mpi_latency_ns": [0.0, 420.0, 420.0, 0.0],
+                        "mpi_bandwidth_gbps": [0.0, 9.4, 9.4, 0.0],
+                    },
+                    f,
+                )
+            with open(os.path.join(run_dir, "migration_profile.txt"), "w", encoding="utf-8") as f:
+                f.write("Max_Volume_Bytes\tm_TempoPorByte\tb_Latencia\n4096\t1.5e-09\t2.0e-05\n")
+
+            patched = src.replace('"/content/HARMONY/runs"', repr(runs_root))
+            patched = re.sub(r'^%cd\s+.*$', 'pass', patched, flags=re.MULTILINE)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                exec(compile(patched, "<hardware_profile_cell>", "exec"), {})
+            out = buf.getvalue()
+
+        self.assertIn("1234.5", out)
+        self.assertIn("14.2", out)
+        self.assertIn("420.0", out)
+        self.assertIn("Max_Volume_Bytes", out)
+        self.assertIn("4096", out)
+        self.assertIn("ADR-0002", out)
+        self.assertTrue("cannot substitute" in out.lower() or "does not replace" in out.lower())
+
 
 if __name__ == "__main__":
     unittest.main()
