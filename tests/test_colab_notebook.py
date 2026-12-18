@@ -11,7 +11,9 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -578,6 +580,197 @@ class TestColabNotebook(unittest.TestCase):
 
         with self.assertRaises(subprocess.CalledProcessError):
             run_examples_cell(True, 2, "", returncode=1)
+
+    def test_visualization_cells_present_ordered_and_adr0002_compliant(self):
+        """Notebook must include visualization cells after validation/extended execution with ADR-0002 boundaries."""
+        self.assertIsNotNone(self.notebook_data)
+        cells = self.notebook_data.get("cells", [])
+        code_cells = [
+            (idx, self._get_cell_source(c))
+            for idx, c in enumerate(cells)
+            if c.get("cell_type") == "code"
+        ]
+
+        validate_idx = next(idx for idx, src in code_cells if "colab/run_validation.sh" in src)
+        extended_idx = next(
+            idx for idx, src in code_cells
+            if "./bin/kneighbor" in src and "./bin/leanmd" in src
+        )
+
+        bench_viz = [
+            (idx, src) for idx, src in code_cells
+            if "summarize_phase3_benchmarks" in src and "erad" in src and "hwtopolb" in src
+        ]
+        tel_viz = [
+            (idx, src) for idx, src in code_cells
+            if "summarize_telemetry" in src and "clocks_throttle_reasons.active" in src
+        ]
+        hw_viz = [
+            (idx, src) for idx, src in code_cells
+            if "summarize_hardware_profile" in src and "topo_probe" in src and "migration_profile" in src
+        ]
+        vtk_viz = [
+            (idx, src) for idx, src in code_cells
+            if "summarize_vtk_snapshots" in src and "his" in src and "cardiac" in src
+        ]
+
+        self.assertTrue(bench_viz, "Missing Phase 3 benchmark visualization cell")
+        self.assertTrue(tel_viz, "Missing GPU telemetry visualization cell")
+        self.assertTrue(hw_viz, "Missing hardware/migration profile visualization cell")
+        self.assertTrue(vtk_viz, "Missing VTK snapshot 2D spatial slice visualization cell")
+
+        for label, matches in (
+            ("benchmark_viz", bench_viz),
+            ("telemetry_viz", tel_viz),
+            ("hardware_viz", hw_viz),
+            ("vtk_viz", vtk_viz),
+        ):
+            idx, src = matches[0]
+            self.assertGreater(idx, validate_idx, f"{label} must appear after validation cell")
+            self.assertGreater(idx, extended_idx, f"{label} must appear after extended execution cell")
+            self.assertIn("ADR-0002", src, f"{label} must include explicit ADR-0002 boundary notice")
+
+    def test_visualization_cells_execute_offline_and_handle_absent_artifacts(self):
+        """Visualization cells must handle both populated and partial/empty RUNS_DIR without failing."""
+        self.assertIsNotNone(self.notebook_data)
+        cells = self.notebook_data.get("cells", [])
+        viz_cells = [
+            self._get_cell_source(c)
+            for c in cells
+            if c.get("cell_type") == "code"
+            and any(
+                fn in self._get_cell_source(c)
+                for fn in (
+                    "summarize_phase3_benchmarks",
+                    "summarize_telemetry",
+                    "summarize_hardware_profile",
+                    "summarize_vtk_snapshots",
+                )
+            )
+        ]
+        self.assertEqual(len(viz_cells), 4)
+
+        def exec_viz_cells(repo_root, runs_root):
+            outputs = []
+            for idx, src in enumerate(viz_cells):
+                patched = src.replace('"/content/HARMONY/runs"', repr(runs_root))
+                patched = patched.replace('"/content/HARMONY"', repr(repo_root))
+                patched = re.sub(r'^%cd\s+.*$', 'pass', patched, flags=re.MULTILINE)
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    exec(compile(patched, f"<viz_cell_{idx}>", "exec"), {})
+                outputs.append(buf.getvalue())
+            return outputs
+
+        # 1) Empty runs_root: must not raise when RUNS_DIR or optional artifacts are absent
+        with tempfile.TemporaryDirectory() as tmpdir:
+            empty_outputs = exec_viz_cells(REPO_ROOT, os.path.join(tmpdir, "runs"))
+            self.assertEqual(len(empty_outputs), 4)
+            for out in empty_outputs:
+                self.assertIn("ADR-0002", out)
+
+        # 2) Populated synthetic RUNS_DIR
+        with tempfile.TemporaryDirectory() as tmpdir:
+            runs_root = os.path.join(tmpdir, "runs")
+            run_dir = os.path.join(runs_root, "colab_20261218_120000")
+            his_dir = os.path.join(run_dir, "vtk_snapshots", "his")
+            os.makedirs(his_dir, exist_ok=True)
+            with open(os.path.join(run_dir, "kneighbor_erad.csv"), "w", encoding="utf-8") as f:
+                f.write("iteration,step_time_s,action,rebalanced,rebalance_gain,execution_mode\n0,0.02,compute,0,0.0,gpu_opencl\n")
+            with open(os.path.join(run_dir, "kneighbor_hwtopolb.csv"), "w", encoding="utf-8") as f:
+                f.write("iteration,step_time_s,action,rebalanced,rebalance_gain,execution_mode\n0,0.01,rebalance,1,0.005,gpu_opencl\n")
+            with open(os.path.join(run_dir, "hardware_telemetry.log"), "w", encoding="utf-8") as f:
+                f.write("colab, 0, 2026/12/18 12:00:00, Tesla T4, 72, 95, 1300, 5000, 65.0, SwThermalSlowdown\n")
+            with open(os.path.join(run_dir, "topo_probe_measured.json"), "w", encoding="utf-8") as f:
+                json.dump({"synthetic": False, "pcie_latency_ns": [1200.0], "pcie_bandwidth_gbps": [14.0], "mpi_latency_ns": [0.0, 400.0, 400.0, 0.0], "mpi_bandwidth_gbps": [0.0, 9.0, 9.0, 0.0]}, f)
+            with open(os.path.join(run_dir, "migration_profile.txt"), "w", encoding="utf-8") as f:
+                f.write("Max_Volume_Bytes\tm_TempoPorByte\tb_Latencia\n4096\t1.5e-09\t2.0e-05\n")
+            with open(os.path.join(his_dir, "his_0000.vtk"), "w", encoding="utf-8") as f:
+                f.write("# vtk DataFile Version 3.0\nHIS\nASCII\nDATASET STRUCTURED_POINTS\nDIMENSIONS 2 2 1\nORIGIN 0 0 0\nSPACING 0.1 0.1 0.1\nPOINT_DATA 4\nSCALARS A_antigen float 1\nLOOKUP_TABLE default\n1.0 2.0 3.0 4.0\n")
+
+            pop_outputs = exec_viz_cells(REPO_ROOT, runs_root)
+            self.assertIn("kneighbor", pop_outputs[0])
+            self.assertIn("SwThermalSlowdown", pop_outputs[1])
+            self.assertIn("1200.0", pop_outputs[2])
+            self.assertIn("his_0000.vtk", pop_outputs[3])
+
+            # 3) Exercise matplotlib plotting branches with a lightweight mock pyplot
+            recorded_suptitles = []
+            show_calls = []
+
+            class FakeAxis:
+                def plot(self, *args, **kwargs):
+                    return None
+
+                def bar(self, *args, **kwargs):
+                    return None
+
+                def scatter(self, *args, **kwargs):
+                    return None
+
+                def imshow(self, *args, **kwargs):
+                    return object()
+
+                def text(self, *args, **kwargs):
+                    return None
+
+                def set_title(self, *args, **kwargs):
+                    return None
+
+                def set_xlabel(self, *args, **kwargs):
+                    return None
+
+                def set_ylabel(self, *args, **kwargs):
+                    return None
+
+                def set_xticks(self, *args, **kwargs):
+                    return None
+
+                def set_xticklabels(self, *args, **kwargs):
+                    return None
+
+                def set_xscale(self, *args, **kwargs):
+                    return None
+
+                def grid(self, *args, **kwargs):
+                    return None
+
+                def legend(self, *args, **kwargs):
+                    return None
+
+            class FakeFig:
+                def suptitle(self, title, *args, **kwargs):
+                    recorded_suptitles.append(title)
+
+                def colorbar(self, *args, **kwargs):
+                    return None
+
+            fake_plt = types.ModuleType("matplotlib.pyplot")
+
+            def fake_subplots(nrows=1, ncols=1, **kwargs):
+                axes = [[FakeAxis() for _ in range(ncols)] for _ in range(nrows)]
+                if not kwargs.get("squeeze", True):
+                    return FakeFig(), axes
+                if nrows == 1 and ncols == 1:
+                    return FakeFig(), axes[0][0]
+                if nrows == 1:
+                    return FakeFig(), axes[0]
+                return FakeFig(), axes
+
+            fake_plt.subplots = fake_subplots
+            fake_plt.tight_layout = lambda *a, **kw: None
+            fake_plt.show = lambda *a, **kw: show_calls.append(True)
+
+            fake_mpl = types.ModuleType("matplotlib")
+            fake_mpl.pyplot = fake_plt
+
+            with mock.patch.dict(sys.modules, {"matplotlib": fake_mpl, "matplotlib.pyplot": fake_plt}):
+                exec_viz_cells(REPO_ROOT, runs_root)
+
+            self.assertEqual(len(show_calls), 4)
+            self.assertEqual(len(recorded_suptitles), 4)
+            for title in recorded_suptitles:
+                self.assertIn("ADR-0002", title)
 
 
 if __name__ == "__main__":
