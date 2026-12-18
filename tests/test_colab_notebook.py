@@ -7,6 +7,7 @@ and GLOSSARY.md domain terminology compliance.
 
 import json
 import os
+import re
 import unittest
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -75,7 +76,7 @@ class TestColabNotebook(unittest.TestCase):
         self.assertTrue(any("nvidia-smi" in src and "clinfo" in src for src in code_cells))
 
     def test_git_clone_checkout_cell(self):
-        """Must contain code cell cloning HARMONY repo with configurable BRANCH_OR_TAG and COMMIT_SHA."""
+        """Must contain code cell cloning lucasnc95/HARMONY on master with configurable BRANCH_OR_TAG and COMMIT_SHA."""
         self.assertIsNotNone(self.notebook_data)
         code_cells = [
             self._get_cell_source(c)
@@ -83,10 +84,23 @@ class TestColabNotebook(unittest.TestCase):
             if c.get("cell_type") == "code"
         ]
         found = any(
-            "github.com/lispz1610/HARMONY" in src and "BRANCH_OR_TAG" in src and "COMMIT_SHA" in src
+            re.search(r'REPO_URL\s*=\s*["\']https://github\.com/lucasnc95/HARMONY(?:\.git)?["\']', src)
+            and re.search(r'BRANCH_OR_TAG\s*=\s*["\']master["\']', src)
+            and "COMMIT_SHA" in src
             for src in code_cells
         )
         self.assertTrue(found)
+
+    def test_no_stale_fork_or_branch_references_in_notebook(self):
+        """Notebook cells and metadata must not reference the deleted fork or stale migration branch."""
+        self.assertIsNotNone(self.notebook_data)
+        stale_terms = (
+            "lispz" + "1610",
+            "feature/migrate-to-" + "upstream-harmony",
+        )
+        serialized = json.dumps(self.notebook_data)
+        for term in stale_terms:
+            self.assertNotIn(term, serialized, f"Stale reference '{term}' found in notebook")
 
     def test_bootstrap_invocation_cell(self):
         """Must contain code cell executing colab/bootstrap.sh."""
