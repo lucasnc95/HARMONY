@@ -10,19 +10,40 @@ root_dir="$(cd "${script_dir}/.." && pwd)"
 
 BIN_DIR="${BIN_DIR:-${COLAB_BIN_DIR:-${root_dir}/bin}}"
 TEST_BIN_DIR="${TEST_BIN_DIR:-}"
+EXAMPLES_DIR="${EXAMPLES_DIR:-${root_dir}/examples}"
 RUNS_DIR="${RUNS_DIR:-${root_dir}/runs/colab_$(date +%Y%m%d_%H%M%S)}"
 MPI_LAUNCHER="${MPI_LAUNCHER:-mpirun}"
 BENCH_STEPS="${BENCH_STEPS:-20}"
 BENCH_INTERVAL="${BENCH_INTERVAL:-5}"
 BENCH_N="${BENCH_N:-50000}"
 BENCH_DEVICE="${BENCH_DEVICE:-}"
+EXAMPLES_RANKS="${EXAMPLES_RANKS:-2}"
 
 dry_run=0
+run_examples=0
+examples_only=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --dry-run)
             dry_run=1
             shift
+            ;;
+        --examples)
+            run_examples=1
+            shift
+            ;;
+        --examples-only)
+            run_examples=1
+            examples_only=1
+            shift
+            ;;
+        --examples-dir)
+            EXAMPLES_DIR="$2"
+            shift 2
+            ;;
+        --examples-ranks)
+            EXAMPLES_RANKS="$2"
+            shift 2
             ;;
         --bin-dir)
             BIN_DIR="$2"
@@ -73,6 +94,10 @@ Options:
   --n <N>               Problem size N for fast benchmarks (default: 50000)
   --device <MODE>       Optional device mode override (auto|gpu|cpu|all|sim)
   --launcher <CMD>      MPI launcher command (default: mpirun)
+  --examples            Also execute the scientific examples check suite (Phase 4)
+  --examples-only       Execute only the scientific examples check suite (Phase 4)
+  --examples-dir <DIR>  Directory containing compiled examples (default: examples/)
+  --examples-ranks <N>  MPI rank count for scientific examples (default: 2)
   --dry-run             Display planned execution stages without executing binaries
   -h, --help            Show this help message and exit
 EOF
@@ -87,6 +112,13 @@ done
 
 if [[ "${COLAB_VALIDATION_DRY_RUN:-0}" == "1" || "${DRY_RUN:-0}" == "1" ]]; then
     dry_run=1
+fi
+if [[ "${COLAB_RUN_EXAMPLES:-0}" == "1" ]]; then
+    run_examples=1
+fi
+if [[ "${COLAB_EXAMPLES_ONLY:-0}" == "1" ]]; then
+    run_examples=1
+    examples_only=1
 fi
 
 export OMPI_ALLOW_RUN_AS_ROOT=1
@@ -110,97 +142,156 @@ if [[ "${dry_run}" -eq 1 ]]; then
     echo "Run Directory:         ${RUNS_DIR}"
     echo "Launcher:              ${MPI_LAUNCHER} (with --allow-run-as-root --oversubscribe)"
     echo "Benchmark Specs:       N=${BENCH_N}, iterations=${BENCH_STEPS}, balance-interval=${BENCH_INTERVAL}"
-    echo ""
-    echo "[DRY-RUN] Phase 1: Unit Tests"
-    echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_topo_metrics)"
-    echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_algorithms)"
-    echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_numa_cost)"
-    echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_contention_power)"
-    echo "  - ${MPI_LAUNCHER} -np 2 $(resolve_test_bin test_hierarchical)"
-    echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_0_elements)"
-    echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_benchmarks)"
-    echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_hierarchical_1gpu)"
-    echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_runtime_simulated)"
-    echo ""
-    echo "[DRY-RUN] Phase 2: OpenCL Halo Integration"
-    echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_async_halo_opencl) --require-gpu"
-    echo "  - ${MPI_LAUNCHER} -np 2 $(resolve_test_bin test_async_halo_opencl) --require-gpu"
-    echo ""
-    echo "[DRY-RUN] Probe Integration"
-    echo "  - ${MPI_LAUNCHER} -np 1 ${BIN_DIR}/topo_probe --synthetic --output-json ${RUNS_DIR}/topo_probe_synthetic_np1.json"
-    echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_probe_runtime_integration) ${RUNS_DIR}/topo_probe_synthetic_np1.json"
-    echo "  - ${MPI_LAUNCHER} -np 2 ${BIN_DIR}/topo_probe --synthetic --output-json ${RUNS_DIR}/topo_probe_synthetic_np2.json"
-    echo "  - ${MPI_LAUNCHER} -np 2 $(resolve_test_bin test_probe_runtime_integration) ${RUNS_DIR}/topo_probe_synthetic_np2.json"
-    echo ""
-    echo "[DRY-RUN] Hardware Profiling"
-    echo "  - ${MPI_LAUNCHER} -np 2 ${BIN_DIR}/topo_probe --output-json ${RUNS_DIR}/topo_probe_measured.json"
-    echo "  - ${MPI_LAUNCHER} -np 2 ${BIN_DIR}/migration_profiler ${RUNS_DIR}/migration_profile.txt"
-    echo ""
-    echo "[DRY-RUN] Phase 3: Fast Benchmarks"
-    echo "  - ${MPI_LAUNCHER} -np 2 ${BIN_DIR}/kneighbor --n ${BENCH_N} --iterations ${BENCH_STEPS} --balance-interval ${BENCH_INTERVAL} --balance-algo erad"
-    echo "  - ${MPI_LAUNCHER} -np 2 ${BIN_DIR}/kneighbor --n ${BENCH_N} --iterations ${BENCH_STEPS} --balance-interval ${BENCH_INTERVAL} --balance-algo hwtopolb"
-    echo "  - ${MPI_LAUNCHER} -np 2 ${BIN_DIR}/leanmd --n ${BENCH_N} --iterations ${BENCH_STEPS} --balance-interval ${BENCH_INTERVAL} --balance-algo erad"
-    echo "  - ${MPI_LAUNCHER} -np 2 ${BIN_DIR}/leanmd --n ${BENCH_N} --iterations ${BENCH_STEPS} --balance-interval ${BENCH_INTERVAL} --balance-algo hwtopolb"
+    if [[ "${examples_only}" -eq 0 ]]; then
+        echo ""
+        echo "[DRY-RUN] Phase 1: Unit Tests"
+        echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_topo_metrics)"
+        echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_algorithms)"
+        echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_numa_cost)"
+        echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_contention_power)"
+        echo "  - ${MPI_LAUNCHER} -np 2 $(resolve_test_bin test_hierarchical)"
+        echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_0_elements)"
+        echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_benchmarks)"
+        echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_hierarchical_1gpu)"
+        echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_runtime_simulated)"
+        echo ""
+        echo "[DRY-RUN] Phase 2: OpenCL Halo Integration"
+        echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_async_halo_opencl) --require-gpu"
+        echo "  - ${MPI_LAUNCHER} -np 2 $(resolve_test_bin test_async_halo_opencl) --require-gpu"
+        echo ""
+        echo "[DRY-RUN] Probe Integration"
+        echo "  - ${MPI_LAUNCHER} -np 1 ${BIN_DIR}/topo_probe --synthetic --output-json ${RUNS_DIR}/topo_probe_synthetic_np1.json"
+        echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_probe_runtime_integration) ${RUNS_DIR}/topo_probe_synthetic_np1.json"
+        echo "  - ${MPI_LAUNCHER} -np 2 ${BIN_DIR}/topo_probe --synthetic --output-json ${RUNS_DIR}/topo_probe_synthetic_np2.json"
+        echo "  - ${MPI_LAUNCHER} -np 2 $(resolve_test_bin test_probe_runtime_integration) ${RUNS_DIR}/topo_probe_synthetic_np2.json"
+        echo ""
+        echo "[DRY-RUN] Hardware Profiling"
+        echo "  - ${MPI_LAUNCHER} -np 2 ${BIN_DIR}/topo_probe --output-json ${RUNS_DIR}/topo_probe_measured.json"
+        echo "  - ${MPI_LAUNCHER} -np 2 ${BIN_DIR}/migration_profiler ${RUNS_DIR}/migration_profile.txt"
+        echo ""
+        echo "[DRY-RUN] Phase 3: Fast Benchmarks"
+        echo "  - ${MPI_LAUNCHER} -np 2 ${BIN_DIR}/kneighbor --n ${BENCH_N} --iterations ${BENCH_STEPS} --balance-interval ${BENCH_INTERVAL} --balance-algo erad"
+        echo "  - ${MPI_LAUNCHER} -np 2 ${BIN_DIR}/kneighbor --n ${BENCH_N} --iterations ${BENCH_STEPS} --balance-interval ${BENCH_INTERVAL} --balance-algo hwtopolb"
+        echo "  - ${MPI_LAUNCHER} -np 2 ${BIN_DIR}/leanmd --n ${BENCH_N} --iterations ${BENCH_STEPS} --balance-interval ${BENCH_INTERVAL} --balance-algo erad"
+        echo "  - ${MPI_LAUNCHER} -np 2 ${BIN_DIR}/leanmd --n ${BENCH_N} --iterations ${BENCH_STEPS} --balance-interval ${BENCH_INTERVAL} --balance-algo hwtopolb"
+    fi
+    if [[ "${run_examples}" -eq 1 ]]; then
+        echo ""
+        echo "Examples Directory:    ${EXAMPLES_DIR}"
+        echo "Examples MPI Ranks:    ${EXAMPLES_RANKS}"
+        echo "VTK Snapshots Dir:     ${RUNS_DIR}/vtk_snapshots"
+        echo "[DRY-RUN] Phase 4: Scientific Examples"
+        echo "  - ${MPI_LAUNCHER} --allow-run-as-root --oversubscribe -np ${EXAMPLES_RANKS} ${EXAMPLES_DIR}/quickstart_stencil1d/bin/quickstart_stencil1d --n 20000 --iterations 120 --interval 20"
+        echo "  - ${MPI_LAUNCHER} --allow-run-as-root --oversubscribe -np ${EXAMPLES_RANKS} ${EXAMPLES_DIR}/multi_kernel/bin/multi_kernel --n 50000 --iterations 60 --interval 15"
+        echo "  - ${MPI_LAUNCHER} --allow-run-as-root --oversubscribe -np ${EXAMPLES_RANKS} ${EXAMPLES_DIR}/his/bin/his --x 8 --y 8 --z 40 --iterations 101 --rebalance-interval 20"
+        echo "  - ${MPI_LAUNCHER} --allow-run-as-root --oversubscribe -np ${EXAMPLES_RANKS} ${EXAMPLES_DIR}/stencil2d/bin/stencil2d --impl both --kernel map --n 1000003 --flop-repeat 4 --iters 40 --balance-mode dynamic --balance-strategy threshold --rebalance-threshold 0.0001 --balance-warmup 5 --rebalance-interval 10"
+        echo "  - ${MPI_LAUNCHER} --allow-run-as-root --oversubscribe -np ${EXAMPLES_RANKS} ${EXAMPLES_DIR}/stencil2d/bin/stencil2d --impl both --kernel lu --nx 509 --ny 331 --flop-repeat 4 --chains 4 --iters 40 --balance-mode dynamic --balance-strategy threshold --rebalance-threshold 0.0001 --balance-warmup 5 --rebalance-interval 10"
+        echo "  - ${MPI_LAUNCHER} --allow-run-as-root --oversubscribe -np ${EXAMPLES_RANKS} ${EXAMPLES_DIR}/his/bin/his --x 8 --y 8 --z 40 --iterations 41 --rebalance-interval 20 --precision double"
+        echo "  - ${MPI_LAUNCHER} --allow-run-as-root --oversubscribe -np ${EXAMPLES_RANKS} ${EXAMPLES_DIR}/stencil2d/bin/stencil2d --impl both --kernel lu --nx 128 --ny 128 --iters 50"
+        echo "  - ${MPI_LAUNCHER} --allow-run-as-root --oversubscribe -np ${EXAMPLES_RANKS} ${EXAMPLES_DIR}/stencil2d/bin/stencil2d --impl both --kernel lu --precision double --chains 4 --flop-repeat 8 --nx 128 --ny 128 --iters 40 --balance-mode static --balance-warmup 10 --rebalance-interval 5"
+        echo "  - ${MPI_LAUNCHER} --allow-run-as-root --oversubscribe -np ${EXAMPLES_RANKS} ${EXAMPLES_DIR}/cardiac_tissue/bin/cardiac_tissue --nx 3 --ny 3 --nz 24 --time 6 --rebalance-interval 100 --check 1"
+        echo "  - ${MPI_LAUNCHER} --allow-run-as-root --oversubscribe -np ${EXAMPLES_RANKS} ${EXAMPLES_DIR}/his/bin/his_snapshots --x 8 --y 8 --z 40 --iterations 20 --every 10 --output ${RUNS_DIR}/vtk_snapshots/his"
+        echo "  - ${MPI_LAUNCHER} --allow-run-as-root --oversubscribe -np ${EXAMPLES_RANKS} ${EXAMPLES_DIR}/cardiac_tissue/bin/cardiac_snapshots --nx 3 --ny 3 --nz 24 --time 2 --every 1 --output ${RUNS_DIR}/vtk_snapshots/cardiac"
+    fi
     echo "=== [DRY-RUN] Validation plan displayed successfully ==="
     exit 0
 fi
 
 # Verify required binaries exist and are executable
-for bin_path in \
-    "$(resolve_test_bin test_topo_metrics)" \
-    "$(resolve_test_bin test_algorithms)" \
-    "$(resolve_test_bin test_numa_cost)" \
-    "$(resolve_test_bin test_contention_power)" \
-    "$(resolve_test_bin test_hierarchical)" \
-    "$(resolve_test_bin test_0_elements)" \
-    "$(resolve_test_bin test_benchmarks)" \
-    "$(resolve_test_bin test_hierarchical_1gpu)" \
-    "$(resolve_test_bin test_runtime_simulated)" \
-    "$(resolve_test_bin test_probe_runtime_integration)" \
-    "$(resolve_test_bin test_async_halo_opencl)" \
-    "${BIN_DIR}/topo_probe" \
-    "${BIN_DIR}/migration_profiler" \
-    "${BIN_DIR}/kneighbor" \
-    "${BIN_DIR}/leanmd"; do
-    if [[ ! -x "${bin_path}" ]]; then
-        echo "ERROR: Missing required binary: ${bin_path}" >&2
-        echo "Please compile all targets first using 'bash colab/build.sh'." >&2
-        exit 1
-    fi
-done
+if [[ "${examples_only}" -eq 0 ]]; then
+    for bin_path in \
+        "$(resolve_test_bin test_topo_metrics)" \
+        "$(resolve_test_bin test_algorithms)" \
+        "$(resolve_test_bin test_numa_cost)" \
+        "$(resolve_test_bin test_contention_power)" \
+        "$(resolve_test_bin test_hierarchical)" \
+        "$(resolve_test_bin test_0_elements)" \
+        "$(resolve_test_bin test_benchmarks)" \
+        "$(resolve_test_bin test_hierarchical_1gpu)" \
+        "$(resolve_test_bin test_runtime_simulated)" \
+        "$(resolve_test_bin test_probe_runtime_integration)" \
+        "$(resolve_test_bin test_async_halo_opencl)" \
+        "${BIN_DIR}/topo_probe" \
+        "${BIN_DIR}/migration_profiler" \
+        "${BIN_DIR}/kneighbor" \
+        "${BIN_DIR}/leanmd"; do
+        if [[ ! -x "${bin_path}" ]]; then
+            echo "ERROR: Missing required binary: ${bin_path}" >&2
+            echo "Please compile all targets first using 'bash colab/build.sh'." >&2
+            exit 1
+        fi
+    done
+fi
+
+if [[ "${run_examples}" -eq 1 ]]; then
+    for ex_bin in \
+        "${EXAMPLES_DIR}/quickstart_stencil1d/bin/quickstart_stencil1d" \
+        "${EXAMPLES_DIR}/multi_kernel/bin/multi_kernel" \
+        "${EXAMPLES_DIR}/his/bin/his" \
+        "${EXAMPLES_DIR}/his/bin/his_snapshots" \
+        "${EXAMPLES_DIR}/stencil2d/bin/stencil2d" \
+        "${EXAMPLES_DIR}/cardiac_tissue/bin/cardiac_tissue" \
+        "${EXAMPLES_DIR}/cardiac_tissue/bin/cardiac_snapshots"; do
+        if [[ ! -x "${ex_bin}" ]]; then
+            echo "ERROR: Missing required example binary: ${ex_bin}" >&2
+            echo "Please compile examples first using 'bash colab/build.sh --examples'." >&2
+            exit 1
+        fi
+    done
+fi
 
 mkdir -p "${RUNS_DIR}"
 
-phase1_status="PENDING"
-topo_status="PENDING"
-algo_status="PENDING"
-numa_status="PENDING"
-contention_status="PENDING"
-hierarchical_status="PENDING"
-zero_elements_status="PENDING"
-benchmarks_status="PENDING"
-hierarchical_1gpu_status="PENDING"
-runtime_simulated_status="PENDING"
+init_state="PENDING"
+[[ "${examples_only}" -eq 1 ]] && init_state="SKIPPED"
 
-phase2_status="PENDING"
-halo_np1_status="PENDING"
-halo_np2_status="PENDING"
+phase1_status="${init_state}"
+topo_status="${init_state}"
+algo_status="${init_state}"
+numa_status="${init_state}"
+contention_status="${init_state}"
+hierarchical_status="${init_state}"
+zero_elements_status="${init_state}"
+benchmarks_status="${init_state}"
+hierarchical_1gpu_status="${init_state}"
+runtime_simulated_status="${init_state}"
 
-probe_integration_status="PENDING"
-topo_probe_np1_status="PENDING"
-probe_integ_np1_status="PENDING"
-topo_probe_np2_status="PENDING"
-probe_integ_np2_status="PENDING"
+phase2_status="${init_state}"
+halo_np1_status="${init_state}"
+halo_np2_status="${init_state}"
 
-hardware_profiling_status="PENDING"
-topo_probe_measured_status="PENDING"
-migration_profiler_status="PENDING"
+probe_integration_status="${init_state}"
+topo_probe_np1_status="${init_state}"
+probe_integ_np1_status="${init_state}"
+topo_probe_np2_status="${init_state}"
+probe_integ_np2_status="${init_state}"
 
-phase3_status="PENDING"
-kneighbor_erad_status="PENDING"
-kneighbor_hwtopolb_status="PENDING"
-leanmd_erad_status="PENDING"
-leanmd_hwtopolb_status="PENDING"
+hardware_profiling_status="${init_state}"
+topo_probe_measured_status="${init_state}"
+migration_profiler_status="${init_state}"
+
+phase3_status="${init_state}"
+kneighbor_erad_status="${init_state}"
+kneighbor_hwtopolb_status="${init_state}"
+leanmd_erad_status="${init_state}"
+leanmd_hwtopolb_status="${init_state}"
+
+ex_init_state="SKIPPED"
+[[ "${run_examples}" -eq 1 ]] && ex_init_state="PENDING"
+
+phase4_examples_status="${ex_init_state}"
+ex_quickstart_stencil1d_status="${ex_init_state}"
+ex_multi_kernel_status="${ex_init_state}"
+ex_his_status="${ex_init_state}"
+ex_his_double_status="${ex_init_state}"
+ex_stencil2d_map_status="${ex_init_state}"
+ex_stencil2d_lu_status="${ex_init_state}"
+ex_stencil2d_lu_default_status="${ex_init_state}"
+ex_stencil2d_double_static_status="${ex_init_state}"
+ex_cardiac_tissue_status="${ex_init_state}"
+ex_his_snapshots_status="${ex_init_state}"
+ex_cardiac_snapshots_status="${ex_init_state}"
+vtk_snapshots_dir="${RUNS_DIR}/vtk_snapshots"
 
 write_status_json() {
     local current_status="$1"
@@ -217,61 +308,115 @@ write_status_json() {
     COLAB_HARDWARE_PROFILING_STATUS="$hardware_profiling_status" \
     COLAB_TOPO_PROBE_MEASURED_STATUS="$topo_probe_measured_status" \
     COLAB_MIGRATION_PROFILER_STATUS="$migration_profiler_status" \
+    COLAB_EXAMPLES_ONLY="$examples_only" \
+    COLAB_PHASE4_EXAMPLES_STATUS="$phase4_examples_status" \
+    COLAB_EX_QUICKSTART_STATUS="$ex_quickstart_stencil1d_status" \
+    COLAB_EX_MULTI_KERNEL_STATUS="$ex_multi_kernel_status" \
+    COLAB_EX_HIS_STATUS="$ex_his_status" \
+    COLAB_EX_HIS_DOUBLE_STATUS="$ex_his_double_status" \
+    COLAB_EX_STENCIL2D_MAP_STATUS="$ex_stencil2d_map_status" \
+    COLAB_EX_STENCIL2D_LU_STATUS="$ex_stencil2d_lu_status" \
+    COLAB_EX_STENCIL2D_LU_DEFAULT_STATUS="$ex_stencil2d_lu_default_status" \
+    COLAB_EX_STENCIL2D_DOUBLE_STATIC_STATUS="$ex_stencil2d_double_static_status" \
+    COLAB_EX_CARDIAC_TISSUE_STATUS="$ex_cardiac_tissue_status" \
+    COLAB_EX_HIS_SNAPSHOTS_STATUS="$ex_his_snapshots_status" \
+    COLAB_EX_CARDIAC_SNAPSHOTS_STATUS="$ex_cardiac_snapshots_status" \
+    COLAB_VTK_SNAPSHOTS_DIR="$vtk_snapshots_dir" \
     python3 - "$current_status" \
         "$phase1_status" "$topo_status" "$algo_status" "$numa_status" "$contention_status" "$hierarchical_status" \
         "$phase2_status" "$halo_np1_status" "$halo_np2_status" \
         "$phase3_status" "$kneighbor_erad_status" "$kneighbor_hwtopolb_status" "$leanmd_erad_status" "$leanmd_hwtopolb_status" \
         "${RUNS_DIR}" "$(date -Iseconds 2>/dev/null || date)" "${status_file}" <<'PY'
+import glob
 import json
 import os
 import sys
 
-data = {
-    "status": sys.argv[1],
-    "phases": {
-        "phase1_unit_tests": {
-            "status": sys.argv[2],
-            "test_topo_metrics": sys.argv[3],
-            "test_algorithms": sys.argv[4],
-            "test_numa_cost": sys.argv[5],
-            "test_contention_power": sys.argv[6],
-            "test_hierarchical": sys.argv[7],
-            "test_0_elements": os.environ["COLAB_TEST_0_ELEMENTS_STATUS"],
-            "test_benchmarks": os.environ["COLAB_TEST_BENCHMARKS_STATUS"],
-            "test_hierarchical_1gpu": os.environ["COLAB_TEST_HIERARCHICAL_1GPU_STATUS"],
-            "test_runtime_simulated": os.environ["COLAB_TEST_RUNTIME_SIMULATED_STATUS"],
-        },
-        "phase2_halo_integration": {
-            "status": sys.argv[8],
-            "test_async_halo_opencl_np1": sys.argv[9],
-            "test_async_halo_opencl_np2": sys.argv[10],
-        },
-        "probe_integration": {
-            "status": os.environ["COLAB_PROBE_INTEGRATION_STATUS"],
-            "topo_probe_synthetic_np1": os.environ["COLAB_TOPO_PROBE_NP1_STATUS"],
-            "test_probe_runtime_integration_np1": os.environ["COLAB_PROBE_INTEG_NP1_STATUS"],
-            "topo_probe_synthetic_np2": os.environ["COLAB_TOPO_PROBE_NP2_STATUS"],
-            "test_probe_runtime_integration_np2": os.environ["COLAB_PROBE_INTEG_NP2_STATUS"],
-        },
-        "hardware_profiling": {
-            "status": os.environ["COLAB_HARDWARE_PROFILING_STATUS"],
-            "topo_probe_measured": os.environ["COLAB_TOPO_PROBE_MEASURED_STATUS"],
-            "migration_profiler": os.environ["COLAB_MIGRATION_PROFILER_STATUS"],
-            "topo_probe_json": os.path.join(sys.argv[16], "topo_probe_measured.json"),
-            "migration_profile": os.path.join(sys.argv[16], "migration_profile.txt"),
-        },
-        "phase3_fast_benchmarks": {
-            "status": sys.argv[11],
-            "kneighbor_erad": sys.argv[12],
-            "kneighbor_hwtopolb": sys.argv[13],
-            "leanmd_erad": sys.argv[14],
-            "leanmd_hwtopolb": sys.argv[15],
-        },
-    },
-    "run_dir": sys.argv[16],
-    "timestamp": sys.argv[17],
+def _count_nonempty_vtk(subdir):
+    if not os.path.isdir(subdir):
+        return 0
+    return sum(1 for p in glob.glob(os.path.join(subdir, "*.vtk")) if os.path.getsize(p) > 0)
+
+vtk_dir = os.environ["COLAB_VTK_SNAPSHOTS_DIR"]
+phase4_data = {
+    "status": os.environ["COLAB_PHASE4_EXAMPLES_STATUS"],
+    "vtk_snapshots_dir": vtk_dir,
+    "his_vtk_count": _count_nonempty_vtk(os.path.join(vtk_dir, "his")),
+    "cardiac_vtk_count": _count_nonempty_vtk(os.path.join(vtk_dir, "cardiac")),
+    "quickstart_stencil1d": os.environ["COLAB_EX_QUICKSTART_STATUS"],
+    "multi_kernel": os.environ["COLAB_EX_MULTI_KERNEL_STATUS"],
+    "his": os.environ["COLAB_EX_HIS_STATUS"],
+    "his_double": os.environ["COLAB_EX_HIS_DOUBLE_STATUS"],
+    "stencil2d_map": os.environ["COLAB_EX_STENCIL2D_MAP_STATUS"],
+    "stencil2d_lu": os.environ["COLAB_EX_STENCIL2D_LU_STATUS"],
+    "stencil2d_lu_default": os.environ["COLAB_EX_STENCIL2D_LU_DEFAULT_STATUS"],
+    "stencil2d_double_static": os.environ["COLAB_EX_STENCIL2D_DOUBLE_STATIC_STATUS"],
+    "cardiac_tissue": os.environ["COLAB_EX_CARDIAC_TISSUE_STATUS"],
+    "his_snapshots": os.environ["COLAB_EX_HIS_SNAPSHOTS_STATUS"],
+    "cardiac_snapshots": os.environ["COLAB_EX_CARDIAC_SNAPSHOTS_STATUS"],
 }
-with open(sys.argv[18], "w", encoding="utf-8") as f:
+
+status_file = sys.argv[18]
+if os.environ.get("COLAB_EXAMPLES_ONLY") == "1" and os.path.isfile(status_file):
+    with open(status_file, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    phases = data.setdefault("phases", {})
+    phases["phase4_examples"] = phase4_data
+    any_fail = sys.argv[1] == "FAIL" or any(
+        isinstance(p, dict) and p.get("status") == "FAIL"
+        for p in phases.values()
+    )
+    data["status"] = "FAIL" if any_fail else "PASS"
+    data["run_dir"] = sys.argv[16]
+    data["timestamp"] = sys.argv[17]
+else:
+    data = {
+        "status": sys.argv[1],
+        "phases": {
+            "phase1_unit_tests": {
+                "status": sys.argv[2],
+                "test_topo_metrics": sys.argv[3],
+                "test_algorithms": sys.argv[4],
+                "test_numa_cost": sys.argv[5],
+                "test_contention_power": sys.argv[6],
+                "test_hierarchical": sys.argv[7],
+                "test_0_elements": os.environ["COLAB_TEST_0_ELEMENTS_STATUS"],
+                "test_benchmarks": os.environ["COLAB_TEST_BENCHMARKS_STATUS"],
+                "test_hierarchical_1gpu": os.environ["COLAB_TEST_HIERARCHICAL_1GPU_STATUS"],
+                "test_runtime_simulated": os.environ["COLAB_TEST_RUNTIME_SIMULATED_STATUS"],
+            },
+            "phase2_halo_integration": {
+                "status": sys.argv[8],
+                "test_async_halo_opencl_np1": sys.argv[9],
+                "test_async_halo_opencl_np2": sys.argv[10],
+            },
+            "probe_integration": {
+                "status": os.environ["COLAB_PROBE_INTEGRATION_STATUS"],
+                "topo_probe_synthetic_np1": os.environ["COLAB_TOPO_PROBE_NP1_STATUS"],
+                "test_probe_runtime_integration_np1": os.environ["COLAB_PROBE_INTEG_NP1_STATUS"],
+                "topo_probe_synthetic_np2": os.environ["COLAB_TOPO_PROBE_NP2_STATUS"],
+                "test_probe_runtime_integration_np2": os.environ["COLAB_PROBE_INTEG_NP2_STATUS"],
+            },
+            "hardware_profiling": {
+                "status": os.environ["COLAB_HARDWARE_PROFILING_STATUS"],
+                "topo_probe_measured": os.environ["COLAB_TOPO_PROBE_MEASURED_STATUS"],
+                "migration_profiler": os.environ["COLAB_MIGRATION_PROFILER_STATUS"],
+                "topo_probe_json": os.path.join(sys.argv[16], "topo_probe_measured.json"),
+                "migration_profile": os.path.join(sys.argv[16], "migration_profile.txt"),
+            },
+            "phase3_fast_benchmarks": {
+                "status": sys.argv[11],
+                "kneighbor_erad": sys.argv[12],
+                "kneighbor_hwtopolb": sys.argv[13],
+                "leanmd_erad": sys.argv[14],
+                "leanmd_hwtopolb": sys.argv[15],
+            },
+            "phase4_examples": phase4_data,
+        },
+        "run_dir": sys.argv[16],
+        "timestamp": sys.argv[17],
+    }
+with open(status_file, "w", encoding="utf-8") as f:
     json.dump(data, f, indent=2)
 PY
 }
@@ -502,37 +647,138 @@ run_benchmark_case() {
     echo "    PASS: ${bench} (${algo_lower}) completed and verified finite"
 }
 
-echo "=== [Pre-Cluster Validation] Phase 1: Unit Tests (R1-R5) ==="
-run_unit_test "test_topo_metrics" 1 "topo_status"
-run_unit_test "test_algorithms" 1 "algo_status"
-run_unit_test "test_numa_cost" 1 "numa_status"
-run_unit_test "test_contention_power" 1 "contention_status"
-run_unit_test "test_hierarchical" 2 "hierarchical_status"
-run_unit_test "test_0_elements" 1 "zero_elements_status"
-run_unit_test "test_benchmarks" 1 "benchmarks_status"
-run_unit_test "test_hierarchical_1gpu" 1 "hierarchical_1gpu_status"
-run_unit_test "test_runtime_simulated" 1 "runtime_simulated_status"
-phase1_status="PASS"
+run_example_check() {
+    local check_name="$1"
+    local bin_rel="$2"
+    local status_var="$3"
+    local supports_device="$4"
+    shift 4
+    local ex_bin="${EXAMPLES_DIR}/${bin_rel}"
+    local log_file="${RUNS_DIR}/example_${check_name}.log"
+    local rc=0
 
-echo "=== [Pre-Cluster Validation] Phase 2: OpenCL Halo Integration ==="
-run_halo_check 1 "halo_np1_status"
-run_halo_check 2 "halo_np2_status"
-phase2_status="PASS"
+    local cmd=(
+        ${MPI_LAUNCHER} --allow-run-as-root --oversubscribe -np "${EXAMPLES_RANKS}"
+        "${ex_bin}"
+        "$@"
+    )
+    if [[ "${supports_device}" == "1" ]] && [[ "${BENCH_DEVICE}" == "all" || "${BENCH_DEVICE}" == "gpu" || "${BENCH_DEVICE}" == "cpu" ]]; then
+        cmd+=(--device "${BENCH_DEVICE}")
+    fi
 
-echo "=== [Pre-Cluster Validation] Probe Integration (topo_probe + test_probe_runtime_integration) ==="
-run_probe_integration 1 "topo_probe_np1_status" "probe_integ_np1_status"
-run_probe_integration 2 "topo_probe_np2_status" "probe_integ_np2_status"
-probe_integration_status="PASS"
+    echo "--> Executing example ${check_name} (-np ${EXAMPLES_RANKS})..."
+    "${cmd[@]}" > "${log_file}" 2>&1 || rc=$?
+    if [[ $rc -eq 0 ]]; then
+        printf -v "${status_var}" '%s' "PASS"
+        echo "    PASS: ${check_name}"
+    else
+        printf -v "${status_var}" '%s' "FAIL"
+        phase4_examples_status="FAIL"
+        echo "    FAIL: example ${check_name} failed with code ${rc} (see ${log_file})" >&2
+        cat "${log_file}" >&2
+        cleanup_on_error
+        exit 1
+    fi
+}
 
-echo "=== [Pre-Cluster Validation] Hardware Profiling (topo_probe measured + migration_profiler) ==="
-run_hardware_profiling
+run_example_snapshot_check() {
+    local check_name="$1"
+    local bin_rel="$2"
+    local status_var="$3"
+    local vtk_out_dir="$4"
+    shift 4
 
-echo "=== [Pre-Cluster Validation] Phase 3: Fast Benchmarks (erad & hwtopolb) ==="
-run_benchmark_case "kneighbor" "erad" "kneighbor_erad_status"
-run_benchmark_case "kneighbor" "hwtopolb" "kneighbor_hwtopolb_status"
-run_benchmark_case "leanmd" "erad" "leanmd_erad_status"
-run_benchmark_case "leanmd" "hwtopolb" "leanmd_hwtopolb_status"
-phase3_status="PASS"
+    mkdir -p "${vtk_out_dir}"
+    rm -f "${vtk_out_dir}"/*.vtk
+
+    run_example_check "${check_name}" "${bin_rel}" "${status_var}" "1" "$@" --output "${vtk_out_dir}"
+
+    local vtk_count=0
+    local empty_count=0
+    local f
+    shopt -s nullglob
+    for f in "${vtk_out_dir}"/*.vtk; do
+        if [[ -s "${f}" ]]; then
+            vtk_count=$((vtk_count + 1))
+        else
+            empty_count=$((empty_count + 1))
+        fi
+    done
+    shopt -u nullglob
+
+    if [[ "${vtk_count}" -lt 1 || "${empty_count}" -gt 0 ]]; then
+        printf -v "${status_var}" '%s' "FAIL"
+        phase4_examples_status="FAIL"
+        echo "    FAIL: ${check_name} did not produce valid non-empty .vtk snapshots in ${vtk_out_dir} (valid=${vtk_count}, empty=${empty_count})" >&2
+        cleanup_on_error
+        exit 1
+    fi
+    echo "    Preserved ${vtk_count} .vtk snapshot(s) in ${vtk_out_dir}"
+}
+
+if [[ "${examples_only}" -eq 0 ]]; then
+    echo "=== [Pre-Cluster Validation] Phase 1: Unit Tests (R1-R5) ==="
+    run_unit_test "test_topo_metrics" 1 "topo_status"
+    run_unit_test "test_algorithms" 1 "algo_status"
+    run_unit_test "test_numa_cost" 1 "numa_status"
+    run_unit_test "test_contention_power" 1 "contention_status"
+    run_unit_test "test_hierarchical" 2 "hierarchical_status"
+    run_unit_test "test_0_elements" 1 "zero_elements_status"
+    run_unit_test "test_benchmarks" 1 "benchmarks_status"
+    run_unit_test "test_hierarchical_1gpu" 1 "hierarchical_1gpu_status"
+    run_unit_test "test_runtime_simulated" 1 "runtime_simulated_status"
+    phase1_status="PASS"
+
+    echo "=== [Pre-Cluster Validation] Phase 2: OpenCL Halo Integration ==="
+    run_halo_check 1 "halo_np1_status"
+    run_halo_check 2 "halo_np2_status"
+    phase2_status="PASS"
+
+    echo "=== [Pre-Cluster Validation] Probe Integration (topo_probe + test_probe_runtime_integration) ==="
+    run_probe_integration 1 "topo_probe_np1_status" "probe_integ_np1_status"
+    run_probe_integration 2 "topo_probe_np2_status" "probe_integ_np2_status"
+    probe_integration_status="PASS"
+
+    echo "=== [Pre-Cluster Validation] Hardware Profiling (topo_probe measured + migration_profiler) ==="
+    run_hardware_profiling
+
+    echo "=== [Pre-Cluster Validation] Phase 3: Fast Benchmarks (erad & hwtopolb) ==="
+    run_benchmark_case "kneighbor" "erad" "kneighbor_erad_status"
+    run_benchmark_case "kneighbor" "hwtopolb" "kneighbor_hwtopolb_status"
+    run_benchmark_case "leanmd" "erad" "leanmd_erad_status"
+    run_benchmark_case "leanmd" "hwtopolb" "leanmd_hwtopolb_status"
+    phase3_status="PASS"
+fi
+
+if [[ "${run_examples}" -eq 1 ]]; then
+    echo "=== [Pre-Cluster Validation] Phase 4: Scientific Examples ==="
+    run_example_check "quickstart_stencil1d" "quickstart_stencil1d/bin/quickstart_stencil1d" "ex_quickstart_stencil1d_status" "0" \
+        --n 20000 --iterations 120 --interval 20
+    run_example_check "multi_kernel" "multi_kernel/bin/multi_kernel" "ex_multi_kernel_status" "0" \
+        --n 50000 --iterations 60 --interval 15
+    run_example_check "his" "his/bin/his" "ex_his_status" "1" \
+        --x 8 --y 8 --z 40 --iterations 101 --rebalance-interval 20
+    run_example_check "stencil2d_map" "stencil2d/bin/stencil2d" "ex_stencil2d_map_status" "1" \
+        --impl both --kernel map --n 1000003 --flop-repeat 4 --iters 40 \
+        --balance-mode dynamic --balance-strategy threshold --rebalance-threshold 0.0001 --balance-warmup 5 --rebalance-interval 10
+    run_example_check "stencil2d_lu" "stencil2d/bin/stencil2d" "ex_stencil2d_lu_status" "1" \
+        --impl both --kernel lu --nx 509 --ny 331 --flop-repeat 4 --chains 4 --iters 40 \
+        --balance-mode dynamic --balance-strategy threshold --rebalance-threshold 0.0001 --balance-warmup 5 --rebalance-interval 10
+    run_example_check "his_double" "his/bin/his" "ex_his_double_status" "1" \
+        --x 8 --y 8 --z 40 --iterations 41 --rebalance-interval 20 --precision double
+    run_example_check "stencil2d_lu_default" "stencil2d/bin/stencil2d" "ex_stencil2d_lu_default_status" "1" \
+        --impl both --kernel lu --nx 128 --ny 128 --iters 50
+    run_example_check "stencil2d_double_static" "stencil2d/bin/stencil2d" "ex_stencil2d_double_static_status" "1" \
+        --impl both --kernel lu --precision double --chains 4 --flop-repeat 8 \
+        --nx 128 --ny 128 --iters 40 --balance-mode static --balance-warmup 10 --rebalance-interval 5
+    run_example_check "cardiac_tissue" "cardiac_tissue/bin/cardiac_tissue" "ex_cardiac_tissue_status" "1" \
+        --nx 3 --ny 3 --nz 24 --time 6 --rebalance-interval 100 --check 1
+    run_example_snapshot_check "his_snapshots" "his/bin/his_snapshots" "ex_his_snapshots_status" \
+        "${vtk_snapshots_dir}/his" --x 8 --y 8 --z 40 --iterations 20 --every 10
+    run_example_snapshot_check "cardiac_snapshots" "cardiac_tissue/bin/cardiac_snapshots" "ex_cardiac_snapshots_status" \
+        "${vtk_snapshots_dir}/cardiac" --nx 3 --ny 3 --nz 24 --time 2 --every 1
+    phase4_examples_status="PASS"
+fi
 
 write_status_json "PASS"
 
@@ -540,32 +786,49 @@ echo ""
 echo "========================================================================"
 echo "=== [Pre-Cluster Validation Summary] Status: PASS ==="
 echo "========================================================================"
-echo "Phase 1: Unit Tests:               ${phase1_status}"
-echo "  - test_topo_metrics:             ${topo_status}"
-echo "  - test_algorithms:               ${algo_status}"
-echo "  - test_numa_cost:                ${numa_status}"
-echo "  - test_contention_power:         ${contention_status}"
-echo "  - test_hierarchical:             ${hierarchical_status}"
-echo "  - test_0_elements:               ${zero_elements_status}"
-echo "  - test_benchmarks:               ${benchmarks_status}"
-echo "  - test_hierarchical_1gpu:        ${hierarchical_1gpu_status}"
-echo "  - test_runtime_simulated:        ${runtime_simulated_status}"
-echo "Phase 2: Halo Integration:         ${phase2_status}"
-echo "  - test_async_halo_opencl (np1):  ${halo_np1_status}"
-echo "  - test_async_halo_opencl (np2):  ${halo_np2_status}"
-echo "Probe Integration:                 ${probe_integration_status}"
-echo "  - topo_probe --synthetic (np1):  ${topo_probe_np1_status}"
-echo "  - test_probe_runtime_integration (np1): ${probe_integ_np1_status}"
-echo "  - topo_probe --synthetic (np2):  ${topo_probe_np2_status}"
-echo "  - test_probe_runtime_integration (np2): ${probe_integ_np2_status}"
-echo "Hardware Profiling:                ${hardware_profiling_status}"
-echo "  - topo_probe (measured):         ${topo_probe_measured_status}"
-echo "  - migration_profiler:            ${migration_profiler_status}"
-echo "Phase 3: Fast Benchmarks:          ${phase3_status}"
-echo "  - kneighbor (erad):              ${kneighbor_erad_status}"
-echo "  - kneighbor (hwtopolb):          ${kneighbor_hwtopolb_status}"
-echo "  - leanmd (erad):                 ${leanmd_erad_status}"
-echo "  - leanmd (hwtopolb):             ${leanmd_hwtopolb_status}"
+if [[ "${examples_only}" -eq 0 ]]; then
+    echo "Phase 1: Unit Tests:               ${phase1_status}"
+    echo "  - test_topo_metrics:             ${topo_status}"
+    echo "  - test_algorithms:               ${algo_status}"
+    echo "  - test_numa_cost:                ${numa_status}"
+    echo "  - test_contention_power:         ${contention_status}"
+    echo "  - test_hierarchical:             ${hierarchical_status}"
+    echo "  - test_0_elements:               ${zero_elements_status}"
+    echo "  - test_benchmarks:               ${benchmarks_status}"
+    echo "  - test_hierarchical_1gpu:        ${hierarchical_1gpu_status}"
+    echo "  - test_runtime_simulated:        ${runtime_simulated_status}"
+    echo "Phase 2: Halo Integration:         ${phase2_status}"
+    echo "  - test_async_halo_opencl (np1):  ${halo_np1_status}"
+    echo "  - test_async_halo_opencl (np2):  ${halo_np2_status}"
+    echo "Probe Integration:                 ${probe_integration_status}"
+    echo "  - topo_probe --synthetic (np1):  ${topo_probe_np1_status}"
+    echo "  - test_probe_runtime_integration (np1): ${probe_integ_np1_status}"
+    echo "  - topo_probe --synthetic (np2):  ${topo_probe_np2_status}"
+    echo "  - test_probe_runtime_integration (np2): ${probe_integ_np2_status}"
+    echo "Hardware Profiling:                ${hardware_profiling_status}"
+    echo "  - topo_probe (measured):         ${topo_probe_measured_status}"
+    echo "  - migration_profiler:            ${migration_profiler_status}"
+    echo "Phase 3: Fast Benchmarks:          ${phase3_status}"
+    echo "  - kneighbor (erad):              ${kneighbor_erad_status}"
+    echo "  - kneighbor (hwtopolb):          ${kneighbor_hwtopolb_status}"
+    echo "  - leanmd (erad):                 ${leanmd_erad_status}"
+    echo "  - leanmd (hwtopolb):             ${leanmd_hwtopolb_status}"
+fi
+if [[ "${run_examples}" -eq 1 ]]; then
+    echo "Phase 4: Scientific Examples:      ${phase4_examples_status}"
+    echo "  - quickstart_stencil1d:          ${ex_quickstart_stencil1d_status}"
+    echo "  - multi_kernel:                  ${ex_multi_kernel_status}"
+    echo "  - his:                           ${ex_his_status}"
+    echo "  - stencil2d_map:                 ${ex_stencil2d_map_status}"
+    echo "  - stencil2d_lu:                  ${ex_stencil2d_lu_status}"
+    echo "  - his_double:                    ${ex_his_double_status}"
+    echo "  - stencil2d_lu_default:          ${ex_stencil2d_lu_default_status}"
+    echo "  - stencil2d_double_static:       ${ex_stencil2d_double_static_status}"
+    echo "  - cardiac_tissue:                ${ex_cardiac_tissue_status}"
+    echo "  - his_snapshots:                 ${ex_his_snapshots_status}"
+    echo "  - cardiac_snapshots:             ${ex_cardiac_snapshots_status}"
+    echo "  - VTK snapshots preserved in:    ${vtk_snapshots_dir}"
+fi
 echo "========================================================================"
 echo "Artifacts and logs saved in: ${RUNS_DIR}"
 echo "Status file emitted at:     ${RUNS_DIR}/colab_status.json"
