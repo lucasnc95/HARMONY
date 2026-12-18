@@ -12,6 +12,7 @@ VALIDATION_SCRIPT = os.path.join(REPO_ROOT, "colab", "run_validation.sh")
 
 REQUIRED_BENCH_BINARIES = [
     "topo_probe",
+    "migration_profiler",
     "kneighbor",
     "leanmd",
 ]
@@ -70,11 +71,13 @@ class TestColabValidation(unittest.TestCase):
         halo_np2_code=0,
         csv_defect=None,
         probe_defect=None,
+        migration_defect=None,
     ):
         """Creates a mock mpirun script that logs all invocations and simulates behaviors.
 
         csv_defect: optional '<bench>:<algo>:<output|report>:<missing|empty>' specifier.
-        probe_defect: optional '<np1|np2>:<missing|empty>' specifier for topo_probe JSON output.
+        probe_defect: optional '<np1|np2|measured>:<missing|empty|synthetic|fail>' specifier for topo_probe JSON output.
+        migration_defect: optional '<missing|empty|fail>' specifier for migration_profiler output.
         """
         path = os.path.join(self.mock_bin, "mpirun")
         script = f"""#!/usr/bin/env bash
@@ -131,17 +134,45 @@ if [[ "$cmd_args" == *"test_async_halo_opencl"* ]]; then
     fi
 fi
 
+if [[ "$cmd_args" == *"test_probe_runtime_integration"* ]]; then
+    probe_arg="${{@: -1}}"
+    if [[ ! -s "$probe_arg" ]]; then
+        echo "ERROR: Missing or empty probe JSON: $probe_arg" >&2
+        exit 1
+    fi
+    echo "Probe JSON loaded from $probe_arg"
+    exit 0
+fi
+
 if [[ "$cmd_args" == *"topo_probe"* ]]; then
     out_json=""
     np_val=""
+    is_synthetic=0
     args=("$@")
     for ((i=0; i<${{#args[@]}}; i++)); do
         case "${{args[$i]}}" in
             --output-json) out_json="${{args[$((i+1))]}}" ;;
             -np) np_val="${{args[$((i+1))]}}" ;;
+            --synthetic) is_synthetic=1 ;;
         esac
     done
     pdefect="{probe_defect or ''}"
+    if [[ "$is_synthetic" -eq 0 ]]; then
+        if [[ "$pdefect" == "measured:fail" ]]; then
+            echo "ERROR: OpenCL GPU discovery failed in measured mode" >&2
+            exit 1
+        elif [[ "$pdefect" == "measured:missing" ]]; then
+            :
+        elif [[ "$pdefect" == "measured:empty" ]]; then
+            : > "$out_json"
+        elif [[ "$pdefect" == "measured:synthetic" ]]; then
+            printf '{{"synthetic": true, "pcie_latency_ns": [1000.0]}}\n' > "$out_json"
+        elif [[ -n "$out_json" ]]; then
+            printf '{{"pcie_latency_ns": [1200.0, 1250.0], "pcie_bandwidth_gbps": [12.5, 12.4], "mpi_latency_ns": [0.0, 450.0, 450.0, 0.0], "mpi_bandwidth_gbps": [0.0, 8.2, 8.2, 0.0], "synthetic": false}}\n' > "$out_json"
+        fi
+        echo "mode=measured"
+        exit 0
+    fi
     if [[ -n "$out_json" ]]; then
         if [[ "$pdefect" == "np${{np_val}}:missing" ]]; then
             :
@@ -155,13 +186,22 @@ if [[ "$cmd_args" == *"topo_probe"* ]]; then
     exit 0
 fi
 
-if [[ "$cmd_args" == *"test_probe_runtime_integration"* ]]; then
-    probe_arg="${{@: -1}}"
-    if [[ ! -s "$probe_arg" ]]; then
-        echo "ERROR: Missing or empty probe JSON: $probe_arg" >&2
+if [[ "$cmd_args" == *"migration_profiler"* ]]; then
+    profile_out="${{@: -1}}"
+    mdefect="{migration_defect or ''}"
+    if [[ "$mdefect" == "fail" ]]; then
+        echo "ERROR: migration_profiler OpenCL device probe failed" >&2
         exit 1
+    elif [[ "$mdefect" == "missing" ]]; then
+        :
+    elif [[ "$mdefect" == "empty" ]]; then
+        : > "$profile_out"
+    else
+        printf "Max_Volume_Bytes\\tm_TempoPorByte\\tb_Latencia\\n" > "$profile_out"
+        printf "4096\\t1.5e-09\\t2.0e-05\\n" >> "$profile_out"
+        printf "1048576\\t8.0e-10\\t2.5e-05\\n" >> "$profile_out"
     fi
-    echo "Probe JSON loaded from $probe_arg"
+    echo "Profiling completed. Linear segments saved to $profile_out"
     exit 0
 fi
 
@@ -843,7 +883,11 @@ echo "# [compute-apps] host=localhost rank=0 shared_workload=none"
         self.assertEqual(res.returncode, 0, f"Validation run failed: {res.stderr}\n{res.stdout}")
         invocations = self._get_invocations()
 
-        probe_calls = [inv for inv in invocations if any(os.path.basename(a) == "topo_probe" for a in inv["args"])]
+        probe_calls = [
+            inv for inv in invocations
+            if any(os.path.basename(a) == "topo_probe" for a in inv["args"])
+            and "--synthetic" in inv["args"]
+        ]
         integ_calls = [
             inv for inv in invocations
             if any(os.path.basename(a) == "test_probe_runtime_integration" for a in inv["args"])
@@ -921,6 +965,104 @@ echo "# [compute-apps] host=localhost rank=0 shared_workload=none"
                 with open(path_to_remove, "w", encoding="utf-8") as f:
                     f.write("#!/bin/sh\nexit 0\n")
                 os.chmod(path_to_remove, 0o755)
+
+    def test_dry_run_includes_hardware_profiling(self):
+        """--dry-run output must include non-synthetic topo_probe and migration_profiler."""
+        res = self._run_validation(args=["--dry-run"])
+        self.assertEqual(res.returncode, 0, f"Dry-run failed: {res.stderr}\n{res.stdout}")
+        combined = res.stdout + res.stderr
+        self.assertIn("Hardware Profiling", combined)
+        self.assertIn("topo_probe_measured.json", combined)
+        self.assertIn("migration_profiler", combined)
+        self.assertIn("migration_profile.txt", combined)
+
+    def test_fails_when_migration_profiler_missing(self):
+        """Runner must fail preflight check if migration_profiler is missing."""
+        os.remove(os.path.join(self.fake_bin_dir, "migration_profiler"))
+        res = self._run_validation()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("Missing required binary", res.stderr + res.stdout)
+
+    def test_hardware_profiling_executes_measured_probe_and_migration_profiler(self):
+        """Hardware profiling must run non-synthetic topo_probe and migration_profiler writing to RUNS_DIR."""
+        res = self._run_validation()
+        self.assertEqual(res.returncode, 0, f"Validation run failed: {res.stderr}\n{res.stdout}")
+        invocations = self._get_invocations()
+
+        measured_probe_calls = [
+            inv for inv in invocations
+            if any(os.path.basename(a) == "topo_probe" for a in inv["args"])
+            and "--synthetic" not in inv["args"]
+        ]
+        self.assertEqual(len(measured_probe_calls), 1, f"Expected 1 measured topo_probe call, got {len(measured_probe_calls)}")
+        p_args = measured_probe_calls[0]["args"]
+        self.assertIn("--output-json", p_args)
+        measured_json_path = p_args[p_args.index("--output-json") + 1]
+        self.assertEqual(measured_json_path, os.path.join(self.runs_dir, "topo_probe_measured.json"))
+        self.assertTrue(os.path.isfile(measured_json_path))
+        with open(measured_json_path, "r", encoding="utf-8") as f:
+            probe_data = json.load(f)
+        self.assertIs(probe_data.get("synthetic"), False)
+
+        profiler_calls = [
+            inv for inv in invocations
+            if any(os.path.basename(a) == "migration_profiler" for a in inv["args"])
+        ]
+        self.assertEqual(len(profiler_calls), 1, f"Expected 1 migration_profiler call, got {len(profiler_calls)}")
+        migration_out_path = profiler_calls[0]["args"][-1]
+        self.assertEqual(migration_out_path, os.path.join(self.runs_dir, "migration_profile.txt"))
+        self.assertTrue(os.path.isfile(migration_out_path))
+        self.assertGreater(os.path.getsize(migration_out_path), 0)
+
+        self.assertTrue(os.path.isfile(os.path.join(self.runs_dir, "topo_probe_measured.log")))
+        self.assertTrue(os.path.isfile(os.path.join(self.runs_dir, "migration_profiler.log")))
+
+        with open(os.path.join(self.runs_dir, "colab_status.json"), "r", encoding="utf-8") as f:
+            status_data = json.load(f)
+        hw_prof = status_data["phases"].get("hardware_profiling", {})
+        self.assertEqual(hw_prof.get("status"), "PASS")
+        self.assertEqual(hw_prof.get("topo_probe_measured"), "PASS")
+        self.assertEqual(hw_prof.get("migration_profiler"), "PASS")
+        self.assertEqual(hw_prof.get("topo_probe_json"), measured_json_path)
+        self.assertEqual(hw_prof.get("migration_profile"), migration_out_path)
+
+    def test_hardware_profiling_fails_immediately_on_error_or_defect(self):
+        """Profiling failures or missing/empty/synthetic artifacts must fail hardware_profiling before Phase 3."""
+        cases = [
+            ("topo_probe_measured_fail", {"probe_defect": "measured:fail"}, "topo_probe_measured", "PENDING"),
+            ("topo_probe_measured_missing", {"probe_defect": "measured:missing"}, "topo_probe_measured", "PENDING"),
+            ("topo_probe_measured_empty", {"probe_defect": "measured:empty"}, "topo_probe_measured", "PENDING"),
+            ("topo_probe_measured_synthetic", {"probe_defect": "measured:synthetic"}, "topo_probe_measured", "PENDING"),
+            ("migration_profiler_fail", {"migration_defect": "fail"}, "migration_profiler", "PASS"),
+            ("migration_profiler_missing", {"migration_defect": "missing"}, "migration_profiler", "PASS"),
+            ("migration_profiler_empty", {"migration_defect": "empty"}, "migration_profiler", "PASS"),
+        ]
+        for label, mock_kwargs, failing_key, expected_probe_status in cases:
+            with self.subTest(case=label):
+                for entry in os.listdir(self.runs_dir):
+                    os.remove(os.path.join(self.runs_dir, entry))
+                if os.path.exists(self.invocations_log):
+                    os.remove(self.invocations_log)
+                self._create_mock_mpirun(**mock_kwargs)
+                res = self._run_validation()
+                self.assertNotEqual(res.returncode, 0, f"Expected failure for {label}")
+                invoked_bins = [
+                    os.path.basename(a)
+                    for inv in self._get_invocations()
+                    for a in inv["args"]
+                ]
+                self.assertNotIn("kneighbor", invoked_bins)
+                self.assertNotIn("leanmd", invoked_bins)
+                with open(os.path.join(self.runs_dir, "colab_status.json"), "r", encoding="utf-8") as f:
+                    status_data = json.load(f)
+                self.assertEqual(status_data["status"], "FAIL")
+                hw_prof = status_data["phases"].get("hardware_profiling", {})
+                self.assertEqual(hw_prof.get("status"), "FAIL")
+                self.assertEqual(hw_prof.get(failing_key), "FAIL")
+                if failing_key == "migration_profiler":
+                    self.assertEqual(hw_prof.get("topo_probe_measured"), expected_probe_status)
+                else:
+                    self.assertEqual(hw_prof.get("migration_profiler"), expected_probe_status)
 
     def _setup_example_binaries(self):
         examples_dir = os.path.join(self.temp_dir.name, "examples")
