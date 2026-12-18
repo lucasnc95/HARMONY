@@ -101,13 +101,16 @@ std::string bandwidth(std::size_t bytes, double seconds) {
     return buf;
 }
 
-bool is_dynamic(BalanceMode m) { return m == BalanceMode::dynamic_threshold || m == BalanceMode::dynamic_profiled; }
+bool is_dynamic(BalanceMode m) {
+    return m == BalanceMode::hierarchical || m == BalanceMode::dynamic_threshold || m == BalanceMode::dynamic_profiled;
+}
 bool is_threshold(BalanceMode m) {
     return m == BalanceMode::dynamic_threshold || m == BalanceMode::static_threshold;
 }
 
 std::string policy_name(BalanceMode m) {
     if (m == BalanceMode::off) return "off";
+    if (m == BalanceMode::hierarchical) return "hierarchical";
     return std::string(is_dynamic(m) ? "dynamic" : "static") + " " + (is_threshold(m) ? "threshold" : "profiled");
 }
 
@@ -300,7 +303,7 @@ void Runtime::Impl::print_run_header(const ExecutionStep& step) {
     }
 
     out << "Execution\n";
-    key_value(out, "MPI processes", std::to_string(size_));
+    key_value(out, "MPI processes", std::to_string(size()));
     key_value(out, "Devices", std::to_string(global_devices_.size()));
     if (partition_.has_value()) {
         key_value(out, "Domain", detail::format_count(partition_->global_elements) + " elements, granularity " +
@@ -338,12 +341,26 @@ void Runtime::Impl::print_run_header(const ExecutionStep& step) {
     const AutoBalancePolicy& p = step.balance;
     key_value(out, "Load balancing", policy_name(p.mode));
     if (p.mode != BalanceMode::off) {
+        key_value(out, "Algorithm", p.algorithm == BalanceAlgorithm::hwtopolb ? "hwtopolb" : "erad");
+        if (p.algorithm == BalanceAlgorithm::hwtopolb) {
+            key_value(out, "Perturbation", detail::format_number(p.perturbation_factor, 4));
+            key_value(out, "Seed", std::to_string(p.seed));
+        }
+        if (p.use_contention_adjustment) key_value(out, "Contention", "on");
+        if (p.use_power_cap) {
+            key_value(out, "Power cap",
+                      p.power_budget_watts > 0.0
+                          ? "on (" + detail::format_number(p.power_budget_watts, 1) + " W)"
+                          : "on");
+        }
         const std::string interval = detail::format_count(static_cast<std::size_t>(std::max(1, p.interval)));
         key_value(out, "Warm-up probe",
                   p.warmup > 0 ? "iteration " + detail::format_count(static_cast<std::size_t>(p.warmup)) : "none");
         key_value(out, "Balancing schedule",
                   is_dynamic(p.mode) ? "every " + interval + " iterations" : "iteration " + interval);
-        if (is_threshold(p.mode)) {
+        if (p.mode == BalanceMode::hierarchical) {
+            key_value(out, "Inter-node gain gate", "5%");
+        } else if (is_threshold(p.mode)) {
             key_value(out, "Threshold", detail::format_number(p.threshold, 4));
         } else {
             key_value(out, "Migration profile", p.profiling_file.empty() ? "default" : p.profiling_file);
@@ -639,6 +656,27 @@ void Runtime::Impl::print_timing_report(std::ostream& os) {
                 (attempts == 1 ? " attempt applied, " : " attempts applied, ") + detail::format_bytes(bytes) +
                 " moved in " + detail::format_seconds(migration);
         key_value(out, "Load balancing", text);
+
+        std::string controls = std::string("algorithm=") +
+                               (balance_policy_->algorithm == BalanceAlgorithm::hwtopolb ? "hwtopolb" : "erad");
+        if (balance_policy_->algorithm == BalanceAlgorithm::hwtopolb) {
+            controls += ", perturbation=" + detail::format_number(balance_policy_->perturbation_factor, 4) +
+                        ", seed=" + std::to_string(balance_policy_->seed);
+        }
+        bool any_contention = balance_policy_->use_contention_adjustment;
+        bool any_power_cap = balance_policy_->use_power_cap;
+        for (const BalanceRecord& b : r.balance) {
+            any_contention = any_contention || b.contention_adjusted;
+            any_power_cap = any_power_cap || b.power_capped;
+        }
+        if (any_contention) controls += ", contention=on";
+        if (any_power_cap) {
+            controls += ", power cap=on";
+            if (balance_policy_->power_budget_watts > 0.0) {
+                controls += " (budget=" + detail::format_number(balance_policy_->power_budget_watts, 1) + "W)";
+            }
+        }
+        key_value(out, "Balancing controls", controls);
     } else {
         key_value(out, "Load balancing", "off");
     }
@@ -836,12 +874,15 @@ void Runtime::Impl::write_timing_report(const std::string& path) {
     for (const RankReport& p : r.ranks) process_row("process", "", p);
 
     out << "#balance,number,iteration,policy,applied,iteration_s_before,iteration_s_after,bytes_moved,"
-           "migration_s,decision_s,warmup_probe,reason\n";
+           "migration_s,decision_s,warmup_probe,reason,algorithm,perturbation_factor,seed,"
+           "contention_adjusted,power_capped,power_budget_watts,throttle_factor\n";
     for (const BalanceRecord& b : r.balance) {
         out << "balance," << b.number << "," << b.iteration << "," << clean(b.policy) << "," << (b.applied ? 1 : 0)
             << "," << b.iteration_seconds_before << "," << b.iteration_seconds_after << "," << b.bytes_moved << ","
             << b.migration_seconds << "," << b.decision_seconds << "," << (b.warmup_probe ? 1 : 0) << ","
-            << clean(b.reason) << "\n";
+            << clean(b.reason) << "," << clean(b.algorithm) << "," << b.perturbation_factor << "," << b.seed << ","
+            << (b.contention_adjusted ? 1 : 0) << "," << (b.power_capped ? 1 : 0) << ","
+            << b.power_budget_watts << "," << b.throttle_factor << "\n";
     }
 
     // Statistics of every interval printed during the run (set_statistics_interval):

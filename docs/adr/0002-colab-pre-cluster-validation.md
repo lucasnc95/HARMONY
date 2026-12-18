@@ -30,7 +30,7 @@ We adopt an optional Pre-Cluster Validation testbed located in the `colab/` dire
    - `colab/harmony_colab.ipynb`: Provides a self-contained notebook interface with a 1-click execution flow for developers to clone, bootstrap, build, and validate changes directly from GitHub.
 
 3. **Core Runtime Freeze**:
-   - The core runtime in `include/harmony/` and `src/` remains 100% frozen and untouched (baseline `a861c8609436fd6bfc022bfffdb4d613e5518a02`). All validation scripts and notebook drivers operate purely as external callers.
+   - The core runtime in `include/harmony/` and `src/` remains 100% frozen and untouched (baseline `623d220e538a9a027a2d0eb575e7cc079972a3c3`). All validation scripts and notebook drivers operate purely as external callers.
 
 ## Consequences
 

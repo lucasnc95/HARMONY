@@ -420,7 +420,7 @@ void test_simulated_balance_off_counts_iterations(int argc, char** argv) {
         std::ifstream ifs(csv_path);
         assert(ifs.is_open());
         const std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-        assert(content.find(",5," + std::to_string(rt.size()) + ",2,0,0,0\n") != std::string::npos);
+        assert(content.find(",5," + std::to_string(rt.size()) + ",2,0,0,0,0,0\n") != std::string::npos);
         std::remove(csv_path.c_str());
     }
 }
