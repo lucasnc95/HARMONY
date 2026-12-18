@@ -17,6 +17,7 @@ class TestCheckInvariantsCli(unittest.TestCase):
 
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
         self.repo_dir = os.path.join(self.temp_dir.name, "repo")
         subprocess.run(
             ["git", "clone", "--shared", ROOT_DIR, self.repo_dir],
@@ -52,9 +53,6 @@ class TestCheckInvariantsCli(unittest.TestCase):
                 "    def test_ok(self):\n"
                 "        self.assertTrue(True)\n"
             )
-
-    def tearDown(self):
-        self.temp_dir.cleanup()
 
     @staticmethod
     def _write_executable_stub(path: str):
