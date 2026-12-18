@@ -30,7 +30,7 @@ We adopt an optional Pre-Cluster Validation testbed located in the `colab/` dire
    - `colab/harmony_colab.ipynb`: Provides a self-contained notebook interface with a 1-click execution flow for developers to clone, bootstrap, build, and validate changes directly from GitHub.
 
 3. **Core Runtime Freeze**:
-   - The core runtime in `include/harmony/` and `src/` remains 100% frozen and untouched (baseline `623d220e538a9a027a2d0eb575e7cc079972a3c3`). All validation scripts and notebook drivers operate purely as external callers.
+   - The core runtime in `include/harmony/` and `src/` remains 100% frozen and untouched (baseline `4b53488899c8697c257f08fb3b22693da2b4c4ef`). All validation scripts and notebook drivers operate purely as external callers.
 
 ## Consequences
 
@@ -38,3 +38,9 @@ We adopt an optional Pre-Cluster Validation testbed located in the `colab/` dire
 - **Explicit Operational Boundaries**: Colab executes on a single-node virtualized GPU with MPI ranks oversubscribed on a single GPU. It validates functional correctness, driver detection, halo exchanges, and numerical finiteness, but **cannot substitute multi-node cluster benchmark measurements, interconnect latency evaluations, or speedup claims**. All authoritative performance baselines, rotated matrix evaluations, and speedup claims remain strictly governed by physical PBS cluster executions (ADR-0001).
 - **Zero Impact on Core Runtime**: The core library in `include/harmony/` and `src/` is 100% frozen, maintaining architectural stability and preventing regression risks.
 - **Independent Tooling**: The Pre-Cluster Validation workflow is completely optional and modular; the PBS cluster scripts (`./build.sh all`, `job_harmony_super.pbs`) remain fully autonomous.
+
+## Amendment (2026-12-18)
+
+After the upstream JSON stats squash merge (PR #11) landed on `master` as commit `4b53488899c8697c257f08fb3b22693da2b4c4ef`:
+- Synchronized the documented frozen runtime core baseline in this ADR to `4b53488899c8697c257f08fb3b22693da2b4c4ef` (#22, #23, #24).
+- The runtime core (`include/harmony/` and `src/`) remained untouched during the baseline update, and all single-node Pre-Cluster Validation operational boundaries remain unchanged.
