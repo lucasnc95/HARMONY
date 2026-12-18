@@ -922,6 +922,222 @@ echo "# [compute-apps] host=localhost rank=0 shared_workload=none"
                     f.write("#!/bin/sh\nexit 0\n")
                 os.chmod(path_to_remove, 0o755)
 
+    def _setup_example_binaries(self):
+        examples_dir = os.path.join(self.temp_dir.name, "examples")
+        rel_bins = (
+            "quickstart_stencil1d/bin/quickstart_stencil1d",
+            "multi_kernel/bin/multi_kernel",
+            "his/bin/his",
+            "his/bin/his_snapshots",
+            "stencil2d/bin/stencil2d",
+            "cardiac_tissue/bin/cardiac_tissue",
+            "cardiac_tissue/bin/cardiac_snapshots",
+        )
+        for rel in rel_bins:
+            full = os.path.join(examples_dir, rel)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "w", encoding="utf-8") as f:
+                f.write("#!/bin/sh\nexit 0\n")
+            os.chmod(full, 0o755)
+        return examples_dir
+
+    def _create_mock_mpirun_for_examples(self, fail_example=None, vtk_defect=None):
+        """Creates a mock mpirun supporting base validation plus scientific examples and VTK snapshots."""
+        self._create_mock_mpirun()
+        path = os.path.join(self.mock_bin, "mpirun")
+        with open(path, "r", encoding="utf-8") as f:
+            base_script = f.read()
+
+        examples_hook = f"""
+if [[ -n "{fail_example or ''}" && "$cmd_args" == *"{fail_example or ''}"* ]]; then
+    echo "Simulated example failure for {fail_example}" >&2
+    exit 1
+fi
+
+if [[ "$cmd_args" == *"his_snapshots"* || "$cmd_args" == *"cardiac_snapshots"* ]]; then
+    snap_kind="his"
+    vtk_prefix="his"
+    if [[ "$cmd_args" == *"cardiac_snapshots"* ]]; then
+        snap_kind="cardiac"
+        vtk_prefix="tissue"
+    fi
+    out_dir=""
+    args=("$@")
+    for ((i=0; i<${{#args[@]}}; i++)); do
+        if [[ "${{args[$i]}}" == "--output" ]]; then
+            out_dir="${{args[$((i+1))]}}"
+        fi
+    done
+    vdefect="{vtk_defect or ''}"
+    if [[ -n "$out_dir" ]]; then
+        mkdir -p "$out_dir"
+        if [[ "$vdefect" == "${{snap_kind}}:missing" ]]; then
+            :
+        elif [[ "$vdefect" == "${{snap_kind}}:empty" ]]; then
+            : > "${{out_dir}}/${{vtk_prefix}}_0000.vtk"
+        else
+            for idx in 0000 0001 0002; do
+                printf "# vtk DataFile Version 3.0\\nHARMONY ${{snap_kind}}\\nASCII\\n" > "${{out_dir}}/${{vtk_prefix}}_${{idx}}.vtk"
+            done
+        fi
+    fi
+    exit 0
+fi
+"""
+        patched = base_script.replace("\nexit 0\n", f"\n{examples_hook}\nexit 0\n")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(patched)
+        os.chmod(path, 0o755)
+
+    def test_dry_run_with_examples_shows_phase4_and_oversubscribe(self):
+        """--examples --dry-run and --examples-only --dry-run must display Phase 4 example checks and VTK output."""
+        examples_dir = self._setup_example_binaries()
+        for flag in ("--examples", "--examples-only"):
+            with self.subTest(flag=flag):
+                res = self._run_validation(
+                    args=[flag, "--dry-run"],
+                    extra_env={"EXAMPLES_DIR": examples_dir},
+                )
+                self.assertEqual(res.returncode, 0, f"Dry-run ({flag}) failed: {res.stderr}\n{res.stdout}")
+                combined = res.stdout + res.stderr
+                self.assertIn("[DRY-RUN]", combined)
+                self.assertIn("--oversubscribe", combined)
+                for expected in (
+                    "quickstart_stencil1d",
+                    "multi_kernel",
+                    "his",
+                    "stencil2d",
+                    "cardiac_tissue",
+                    "his_snapshots",
+                    "cardiac_snapshots",
+                    "vtk_snapshots",
+                ):
+                    self.assertIn(expected, combined)
+                self.assertEqual(len(self._get_invocations()), 0)
+
+    def test_examples_suite_execution_oversubscribe_vtk_preservation_and_status_json(self):
+        """--examples must execute all scientific example checks with --oversubscribe, preserve .vtk files, and record status."""
+        examples_dir = self._setup_example_binaries()
+        self._create_mock_mpirun_for_examples()
+        res = self._run_validation(
+            args=["--examples"],
+            extra_env={"EXAMPLES_DIR": examples_dir},
+        )
+        self.assertEqual(res.returncode, 0, f"Examples validation failed: {res.stderr}\n{res.stdout}")
+
+        invocations = self._get_invocations()
+        for expected_bin in (
+            "quickstart_stencil1d",
+            "multi_kernel",
+            "his",
+            "stencil2d",
+            "cardiac_tissue",
+            "his_snapshots",
+            "cardiac_snapshots",
+        ):
+            calls = [
+                inv for inv in invocations
+                if any(os.path.basename(a) == expected_bin for a in inv["args"])
+            ]
+            self.assertGreaterEqual(len(calls), 1, f"Expected invocation of {expected_bin}")
+            for call in calls:
+                self.assertIn("--oversubscribe", call["args"])
+                self.assertIn("--allow-run-as-root", call["args"])
+                self.assertEqual(call["args"][call["args"].index("-np") + 1], "2")
+
+        his_vtk_dir = os.path.join(self.runs_dir, "vtk_snapshots", "his")
+        cardiac_vtk_dir = os.path.join(self.runs_dir, "vtk_snapshots", "cardiac")
+        his_vtks = sorted(f for f in os.listdir(his_vtk_dir) if f.endswith(".vtk"))
+        cardiac_vtks = sorted(f for f in os.listdir(cardiac_vtk_dir) if f.endswith(".vtk"))
+        self.assertEqual(his_vtks, ["his_0000.vtk", "his_0001.vtk", "his_0002.vtk"])
+        self.assertEqual(cardiac_vtks, ["tissue_0000.vtk", "tissue_0001.vtk", "tissue_0002.vtk"])
+        for p in [os.path.join(his_vtk_dir, f) for f in his_vtks] + [os.path.join(cardiac_vtk_dir, f) for f in cardiac_vtks]:
+            self.assertGreater(os.path.getsize(p), 0, f"Preserved VTK file is empty: {p}")
+
+        with open(os.path.join(self.runs_dir, "colab_status.json"), "r", encoding="utf-8") as f:
+            status_data = json.load(f)
+        self.assertEqual(status_data["status"], "PASS")
+        ex_phase = status_data["phases"].get("phase4_examples", {})
+        self.assertEqual(ex_phase.get("status"), "PASS")
+        self.assertEqual(ex_phase.get("vtk_snapshots_dir"), os.path.join(self.runs_dir, "vtk_snapshots"))
+        self.assertEqual(ex_phase.get("his_vtk_count"), 3)
+        self.assertEqual(ex_phase.get("cardiac_vtk_count"), 3)
+        for key in (
+            "quickstart_stencil1d",
+            "multi_kernel",
+            "his",
+            "his_double",
+            "stencil2d_map",
+            "stencil2d_lu",
+            "stencil2d_lu_default",
+            "stencil2d_double_static",
+            "cardiac_tissue",
+            "his_snapshots",
+            "cardiac_snapshots",
+        ):
+            self.assertEqual(ex_phase.get(key), "PASS", f"Expected PASS for {key}")
+
+    def test_examples_only_preserves_prior_phases_and_fails_on_vtk_or_example_error(self):
+        """--examples-only must preserve existing phase statuses and fail on example errors or missing/empty VTKs."""
+        examples_dir = self._setup_example_binaries()
+        self._create_mock_mpirun_for_examples()
+
+        # First run base validation without examples to create colab_status.json
+        res_base = self._run_validation()
+        self.assertEqual(res_base.returncode, 0, f"Base validation failed: {res_base.stderr}")
+        if os.path.exists(self.invocations_log):
+            os.remove(self.invocations_log)
+
+        # Now run --examples-only in the same RUNS_DIR
+        res_ex = self._run_validation(
+            args=["--examples-only"],
+            extra_env={"EXAMPLES_DIR": examples_dir},
+        )
+        self.assertEqual(res_ex.returncode, 0, f"Examples-only failed: {res_ex.stderr}\n{res_ex.stdout}")
+        invoked_bins = [os.path.basename(a) for inv in self._get_invocations() for a in inv["args"]]
+        self.assertNotIn("test_topo_metrics", invoked_bins)
+        self.assertNotIn("kneighbor", invoked_bins)
+        self.assertIn("his_snapshots", invoked_bins)
+        self.assertIn("cardiac_snapshots", invoked_bins)
+
+        with open(os.path.join(self.runs_dir, "colab_status.json"), "r", encoding="utf-8") as f:
+            status_data = json.load(f)
+        self.assertEqual(status_data["status"], "PASS")
+        self.assertEqual(status_data["phases"]["phase1_unit_tests"]["status"], "PASS")
+        self.assertEqual(status_data["phases"]["phase3_fast_benchmarks"]["status"], "PASS")
+        self.assertEqual(status_data["phases"]["phase4_examples"]["status"], "PASS")
+
+        # Failure cases: missing VTK, empty VTK, example binary exit non-zero
+        for label, mock_kwargs, expected_key in (
+            ("his_vtk_missing", {"vtk_defect": "his:missing"}, "his_snapshots"),
+            ("cardiac_vtk_empty", {"vtk_defect": "cardiac:empty"}, "cardiac_snapshots"),
+            ("stencil2d_fail", {"fail_example": "stencil2d"}, "stencil2d_map"),
+        ):
+            with self.subTest(case=label):
+                self._create_mock_mpirun_for_examples(**mock_kwargs)
+                res_fail = self._run_validation(
+                    args=["--examples-only"],
+                    extra_env={"EXAMPLES_DIR": examples_dir},
+                )
+                self.assertNotEqual(res_fail.returncode, 0, f"Expected failure for {label}")
+                with open(os.path.join(self.runs_dir, "colab_status.json"), "r", encoding="utf-8") as f:
+                    fail_status = json.load(f)
+                self.assertEqual(fail_status["status"], "FAIL")
+                self.assertEqual(fail_status["phases"]["phase4_examples"]["status"], "FAIL")
+                self.assertEqual(fail_status["phases"]["phase4_examples"][expected_key], "FAIL")
+
+    def test_examples_fails_when_example_binary_missing(self):
+        """--examples must fail preflight check if any required example binary is missing."""
+        examples_dir = self._setup_example_binaries()
+        os.remove(os.path.join(examples_dir, "his", "bin", "his_snapshots"))
+        res = self._run_validation(
+            args=["--examples-only"],
+            extra_env={"EXAMPLES_DIR": examples_dir},
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("Missing required", res.stderr + res.stdout)
+        self.assertIn("his_snapshots", res.stderr + res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
