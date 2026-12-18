@@ -11,12 +11,21 @@ BUILD_SCRIPT = os.path.join(REPO_ROOT, "colab", "build.sh")
 
 EXPECTED_BINARIES = [
     "topo_probe",
+    "migration_profiler",
     "kneighbor",
     "leanmd",
 ]
 EXPECTED_TEST_BINARIES = [
     "test_topo_metrics",
     "test_algorithms",
+    "test_numa_cost",
+    "test_contention_power",
+    "test_hierarchical",
+    "test_0_elements",
+    "test_benchmarks",
+    "test_hierarchical_1gpu",
+    "test_runtime_simulated",
+    "test_probe_runtime_integration",
     "test_async_halo_opencl",
 ]
 
@@ -36,14 +45,19 @@ class TestColabBuild(unittest.TestCase):
     def tearDown(self):
         self.temp_dir.cleanup()
 
-    def _create_mock_build(self, exit_code: int = 0, create_binaries: bool = True):
+    def _create_mock_build(self, exit_code: int = 0, create_binaries: bool = True, omit_binaries=None):
+        omit = set(omit_binaries or [])
         create_block = ""
         if create_binaries:
             lines = []
             for b in EXPECTED_BINARIES:
+                if b in omit:
+                    continue
                 p = os.path.join(self.bin_dir, b)
                 lines.append(f'printf "#!/bin/sh\\nexit 0\\n" > "{p}" && chmod +x "{p}"')
             for tb in EXPECTED_TEST_BINARIES:
+                if tb in omit:
+                    continue
                 p = os.path.join(self.test_bin_dir, tb)
                 lines.append(f'printf "#!/bin/sh\\nexit 0\\n" > "{p}" && chmod +x "{p}"')
             create_block = "\n".join(lines)
@@ -183,6 +197,43 @@ exit {exit_code}
         res = self._run_build(extra_env={"BUILD_SCRIPT": self.mock_build})
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("Missing", res.stderr + res.stdout)
+
+    def test_fails_when_migration_profiler_missing(self):
+        """Should fail when migration_profiler is missing even if other binaries exist."""
+        self._create_mock_build(exit_code=0, create_binaries=True, omit_binaries={"migration_profiler"})
+        res = self._run_build(extra_env={"BUILD_SCRIPT": self.mock_build})
+        self.assertNotEqual(res.returncode, 0)
+        combined = res.stderr + res.stdout
+        self.assertIn("Missing", combined)
+        self.assertIn("migration_profiler", combined)
+
+    def test_fails_when_migration_profiler_not_executable(self):
+        """Should fail when migration_profiler exists but lacks executable permission."""
+        mp_path = os.path.join(self.bin_dir, "migration_profiler")
+        self._create_mock_build(exit_code=0, create_binaries=True, omit_binaries={"migration_profiler"})
+        with open(mp_path, "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\nexit 0\n")
+        os.chmod(mp_path, 0o644)
+        res = self._run_build(extra_env={"BUILD_SCRIPT": self.mock_build})
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("migration_profiler", res.stderr + res.stdout)
+
+    def test_fails_when_expanded_test_binary_missing(self):
+        """Should fail when any newly covered C++ test binary is missing after build."""
+        for tb in (
+            "test_0_elements",
+            "test_benchmarks",
+            "test_hierarchical_1gpu",
+            "test_runtime_simulated",
+            "test_probe_runtime_integration",
+        ):
+            with self.subTest(test_binary=tb):
+                for entry in os.listdir(self.test_bin_dir):
+                    os.remove(os.path.join(self.test_bin_dir, entry))
+                self._create_mock_build(exit_code=0, create_binaries=True, omit_binaries={tb})
+                res = self._run_build(extra_env={"BUILD_SCRIPT": self.mock_build})
+                self.assertNotEqual(res.returncode, 0, f"Expected failure when {tb} is missing")
+                self.assertIn(tb, res.stderr + res.stdout)
 
 
 if __name__ == "__main__":
