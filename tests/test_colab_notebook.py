@@ -5,6 +5,8 @@ harmony build/CLI references, cell execution sequence, operational boundaries,
 and GLOSSARY.md domain terminology compliance.
 """
 
+import contextlib
+import io
 import json
 import os
 import re
@@ -163,19 +165,23 @@ class TestColabNotebook(unittest.TestCase):
                 patched = re.sub(r'^BRANCH_OR_TAG\s*=.*$', f'BRANCH_OR_TAG = {branch_or_tag!r}', patched, flags=re.MULTILINE)
                 patched = re.sub(r'^COMMIT_SHA\s*=.*$', f'COMMIT_SHA = {commit_sha!r}', patched, flags=re.MULTILINE)
                 patched = re.sub(r'^PR_NUMBER\s*=.*$', f'PR_NUMBER = {pr_number!r}', patched, flags=re.MULTILINE)
+                buf = io.StringIO()
                 orig_cwd = os.getcwd()
                 try:
-                    exec(compile(patched, "<ingestion_cell>", "exec"), {})
+                    with contextlib.redirect_stdout(buf):
+                        exec(compile(patched, "<ingestion_cell>", "exec"), {})
                 finally:
                     os.chdir(orig_cwd)
+                return buf.getvalue()
 
             remote_url = f"file://{remote_repo}"
 
             # 1) Initial shallow clone on master
-            run_cell(remote_url, "master", "", "")
+            out1 = run_cell(remote_url, "master", "", "")
             self.assertTrue(os.path.isfile(os.path.join(target_repo, ".git", "shallow")))
             head_sha = subprocess.check_output(["git", "-C", target_repo, "rev-parse", "HEAD"], text=True).strip()
             self.assertEqual(head_sha, c2_sha)
+            self.assertIn(c2_sha[:7], out1, "Ingestion cell must print checked-out commit line to sys.stdout")
 
             # Plant sentinel file to verify existing repo is updated incrementally, not deleted
             sentinel = os.path.join(target_repo, ".keep_sentinel")
@@ -183,16 +189,18 @@ class TestColabNotebook(unittest.TestCase):
                 f.write("keep")
 
             # 2) Incremental checkout of PR ref refs/pull/21/head
-            run_cell(remote_url, "master", "", "21")
+            out2 = run_cell(remote_url, "master", "", "21")
             self.assertTrue(os.path.exists(sentinel), "Existing repo directory must not be wiped on re-run")
             head_sha = subprocess.check_output(["git", "-C", target_repo, "rev-parse", "HEAD"], text=True).strip()
             self.assertEqual(head_sha, pr_sha)
+            self.assertIn(pr_sha[:7], out2)
 
             # 3) Incremental checkout of an older commit SHA (requires fetch/unshallow)
-            run_cell(remote_url, "master", c1_sha, "")
+            out3 = run_cell(remote_url, "master", c1_sha, "")
             self.assertTrue(os.path.exists(sentinel))
             head_sha = subprocess.check_output(["git", "-C", target_repo, "rev-parse", "HEAD"], text=True).strip()
             self.assertEqual(head_sha, c1_sha)
+            self.assertIn(c1_sha[:7], out3)
 
     def test_no_stale_fork_or_branch_references_in_notebook(self):
         """Notebook cells and metadata must not reference the deleted fork or stale migration branch."""
@@ -254,7 +262,7 @@ class TestColabNotebook(unittest.TestCase):
                 f"Validation runner cell must define #@param form input for {var_name}",
             )
 
-        def run_validation_cell(n_val, iterations_val, balance_interval_val, device_val):
+        def run_validation_cell(n_val, iterations_val, balance_interval_val, device_val, returncode=0, lines=None):
             patched = re.sub(r'^%cd\s+.*$', 'pass', src, flags=re.MULTILINE)
             patched = re.sub(r'^N\s*=.*$', f'N = {n_val!r}', patched, flags=re.MULTILINE)
             patched = re.sub(r'^ITERATIONS\s*=.*$', f'ITERATIONS = {iterations_val!r}', patched, flags=re.MULTILINE)
@@ -266,28 +274,49 @@ class TestColabNotebook(unittest.TestCase):
             )
             patched = re.sub(r'^DEVICE\s*=.*$', f'DEVICE = {device_val!r}', patched, flags=re.MULTILINE)
             recorded_cmds = []
+            sample_lines = ["Phase 1: PASS\n", "Phase 2: PASS\n"] if lines is None else lines
 
-            def fake_run(cmd, **kwargs):
-                recorded_cmds.append(cmd)
-                return subprocess.CompletedProcess(cmd, 0)
+            class FakePopen:
+                def __init__(self, cmd, **kwargs):
+                    recorded_cmds.append((cmd, kwargs))
+                    self.stdout = iter(sample_lines)
+                    self.returncode = returncode
 
-            with mock.patch("subprocess.run", side_effect=fake_run):
-                exec(compile(patched, "<validation_cell>", "exec"), {})
-            return recorded_cmds
+                def __enter__(self):
+                    return self
 
-        cmds_default = run_validation_cell(25000, 10, 2, "")
+                def __exit__(self, exc_type, exc, tb):
+                    return False
+
+                def wait(self):
+                    return self.returncode
+
+            buf = io.StringIO()
+            with mock.patch("subprocess.Popen", side_effect=FakePopen):
+                with contextlib.redirect_stdout(buf):
+                    exec(compile(patched, "<validation_cell>", "exec"), {})
+            return recorded_cmds, buf.getvalue()
+
+        cmds_default, out_default = run_validation_cell(25000, 10, 2, "")
         self.assertEqual(len(cmds_default), 1)
-        cmd0 = cmds_default[0]
+        cmd0, kwargs0 = cmds_default[0]
         self.assertIn("colab/run_validation.sh", cmd0)
         self.assertEqual(cmd0[cmd0.index("--n") + 1], "25000")
         self.assertEqual(cmd0[cmd0.index("--iterations") + 1], "10")
         self.assertEqual(cmd0[cmd0.index("--balance-interval") + 1], "2")
         self.assertNotIn("--device", cmd0)
+        self.assertEqual(kwargs0.get("stdout"), subprocess.PIPE)
+        self.assertEqual(kwargs0.get("stderr"), subprocess.STDOUT)
+        self.assertIn("Phase 1: PASS", out_default)
+        self.assertIn("Phase 2: PASS", out_default)
 
-        cmds_gpu = run_validation_cell(50000, 20, 5, "gpu")
+        cmds_gpu, _ = run_validation_cell(50000, 20, 5, "gpu")
         self.assertEqual(len(cmds_gpu), 1)
-        cmd1 = cmds_gpu[0]
+        cmd1, _ = cmds_gpu[0]
         self.assertEqual(cmd1[cmd1.index("--device") + 1], "gpu")
+
+        with self.assertRaises(subprocess.CalledProcessError):
+            run_validation_cell(50000, 20, 5, "", returncode=1, lines=["Phase 2: FAIL\n"])
 
     def test_extended_benchmark_cell_uses_refactored_binaries_and_cli(self):
         """Must contain optional cell referencing ./bin/kneighbor, ./bin/leanmd, and harmony CLI flags."""
