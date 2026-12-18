@@ -317,6 +317,38 @@ class TestColabNotebook(unittest.TestCase):
         cmd1, _ = cmds_gpu[0]
         self.assertEqual(cmd1[cmd1.index("--device") + 1], "gpu")
 
+        self.assertRegex(src, r'ENABLE_TELEMETRY\s*=.*#@param')
+        self.assertIn("--telemetry", cmd0)
+
+        def run_validation_cell_with_tel(enable_tel):
+            patched = re.sub(r'^%cd\s+.*$', 'pass', src, flags=re.MULTILINE)
+            patched = re.sub(r'^ENABLE_TELEMETRY\s*=.*$', f'ENABLE_TELEMETRY = {enable_tel!r}', patched, flags=re.MULTILINE)
+            recorded = []
+
+            class FakePopen:
+                def __init__(self, cmd, **kwargs):
+                    recorded.append(cmd)
+                    self.stdout = iter(["OK\n"])
+                    self.returncode = 0
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, exc_type, exc, tb):
+                    return False
+
+                def wait(self):
+                    return self.returncode
+
+            with mock.patch("subprocess.Popen", side_effect=FakePopen):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    exec(compile(patched, "<validation_cell_tel>", "exec"), {})
+            return recorded[0]
+
+        cmd_tel_off = run_validation_cell_with_tel(False)
+        self.assertIn("--no-telemetry", cmd_tel_off)
+        self.assertNotIn("--telemetry", cmd_tel_off)
+
         with self.assertRaises(subprocess.CalledProcessError):
             run_validation_cell(50000, 20, 5, "", returncode=1, lines=["Phase 2: FAIL\n"])
 
@@ -339,6 +371,90 @@ class TestColabNotebook(unittest.TestCase):
         self.assertIn("--balance-algo", src)
         self.assertNotIn(".out", src)
         self.assertNotIn("--steps", src)
+        self.assertRegex(src, r'ENABLE_TELEMETRY\s*=.*#@param')
+        self.assertIn("telemetry_probe.sh", src)
+
+        # Verify distinct # Step N: labels across all code cells and all 9 Phase 1 tests in markdown
+        step_numbers = []
+        for c_src in code_cells:
+            m = re.match(r'^#\s*Step\s+(\d+):', c_src.strip())
+            if m:
+                step_numbers.append(int(m.group(1)))
+        self.assertEqual(len(step_numbers), len(set(step_numbers)), f"Duplicate # Step N: labels found: {step_numbers}")
+        self.assertIn(7, step_numbers)
+
+        all_markdown = "\n".join(
+            self._get_cell_source(c)
+            for c in self.notebook_data.get("cells", [])
+            if c.get("cell_type") == "markdown"
+        )
+        for p1_test in (
+            "test_topo_metrics",
+            "test_algorithms",
+            "test_numa_cost",
+            "test_contention_power",
+            "test_hierarchical",
+            "test_0_elements",
+            "test_benchmarks",
+            "test_hierarchical_1gpu",
+            "test_runtime_simulated",
+        ):
+            self.assertIn(p1_test, all_markdown, f"Phase 1 markdown missing {p1_test}")
+
+        # Exercise Extended Validation Run telemetry toggle and cleanup offline
+        with tempfile.TemporaryDirectory() as tmpdir:
+            os.makedirs(os.path.join(tmpdir, "benchmarks"), exist_ok=True)
+            with open(os.path.join(tmpdir, "benchmarks", "telemetry_probe.sh"), "w", encoding="utf-8") as f:
+                f.write("#!/usr/bin/env bash\necho ok\n")
+            os.makedirs(os.path.join(tmpdir, "runs", "colab_20261218_120000"), exist_ok=True)
+
+            def exec_extended(enable_tel, fail_second=False, killed_out=None):
+                patched = src.replace('"/content/HARMONY"', repr(tmpdir))
+                patched = re.sub(r'^%cd\s+.*$', 'os.chdir(REPO_DIR)', patched, flags=re.MULTILINE)
+                patched = re.sub(r'^ENABLE_TELEMETRY\s*=.*$', f'ENABLE_TELEMETRY = {enable_tel!r}', patched, flags=re.MULTILINE)
+                spawned = []
+                killed = killed_out if killed_out is not None else []
+
+                class FakeProc:
+                    def __init__(self, cmd, **kwargs):
+                        self.cmd = cmd
+                        self.pid = 42000 + len(spawned)
+                        self.stdout = iter(["OK\n"])
+                        self.returncode = 1 if (fail_second and len(spawned) == 2) else 0
+                        spawned.append((cmd, kwargs))
+
+                    def __enter__(self):
+                        return self
+
+                    def __exit__(self, exc_type, exc, tb):
+                        return False
+
+                    def wait(self, timeout=None):
+                        return self.returncode
+
+                orig_cwd = os.getcwd()
+                try:
+                    with mock.patch("subprocess.Popen", side_effect=FakeProc):
+                        with mock.patch("os.killpg", side_effect=lambda pid, sig: killed.append((pid, sig))):
+                            with contextlib.redirect_stdout(io.StringIO()):
+                                exec(compile(patched, "<extended_cell>", "exec"), {})
+                finally:
+                    os.chdir(orig_cwd)
+                return spawned, killed
+
+            spawned_on, killed_on = exec_extended(True, fail_second=False)
+            self.assertEqual(len(spawned_on), 5)  # 1 telemetry sampler + 4 benchmark runs
+            self.assertTrue(spawned_on[0][1].get("start_new_session"))
+            self.assertEqual(len(killed_on), 1)
+
+            spawned_off, killed_off = exec_extended(False, fail_second=False)
+            self.assertEqual(len(spawned_off), 4)
+            self.assertEqual(killed_off, [])
+
+            killed_on_fail = []
+            with self.assertRaises(subprocess.CalledProcessError):
+                exec_extended(True, fail_second=True, killed_out=killed_on_fail)
+            self.assertEqual(len(killed_on_fail), 1)
 
     def test_cell_sequence_order(self):
         """Cells must appear in logical workflow order: check -> clone -> bootstrap -> build -> validate -> extended."""
@@ -485,6 +601,22 @@ class TestColabNotebook(unittest.TestCase):
         self.assertIn("4096", out)
         self.assertIn("ADR-0002", out)
         self.assertTrue("cannot substitute" in out.lower() or "does not replace" in out.lower())
+
+        # Missing topo_probe_measured.json & migration_profile.txt (e.g. --examples-only) must not raise FileNotFoundError
+        with tempfile.TemporaryDirectory() as tmpdir:
+            runs_root = os.path.join(tmpdir, "runs")
+            run_dir = os.path.join(runs_root, "colab_20261218_130000")
+            os.makedirs(run_dir, exist_ok=True)
+            with open(os.path.join(run_dir, "colab_status.json"), "w", encoding="utf-8") as f:
+                json.dump({"status": "PASS", "phases": {"hardware_profiling": {"status": "SKIPPED"}}}, f)
+            patched = src.replace('"/content/HARMONY/runs"', repr(runs_root))
+            patched = re.sub(r'^%cd\s+.*$', 'pass', patched, flags=re.MULTILINE)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                exec(compile(patched, "<hardware_profile_cell_missing>", "exec"), {})
+            missing_out = buf.getvalue()
+        self.assertIn("SKIPPED", missing_out)
+        self.assertIn("ADR-0002", missing_out)
 
     def test_scientific_examples_section_param_toggle_and_invocation(self):
         """Notebook must expose an #@param toggle/section for scientific examples respecting ADR-0002."""
@@ -771,6 +903,17 @@ class TestColabNotebook(unittest.TestCase):
             self.assertEqual(len(recorded_suptitles), 4)
             for title in recorded_suptitles:
                 self.assertIn("ADR-0002", title)
+
+        # 4) Non-finite VTK slice (min/max == None) must not raise TypeError when formatting
+        with tempfile.TemporaryDirectory() as tmpdir:
+            runs_root = os.path.join(tmpdir, "runs")
+            his_dir = os.path.join(runs_root, "colab_20261218_120000", "vtk_snapshots", "his")
+            os.makedirs(his_dir, exist_ok=True)
+            with open(os.path.join(his_dir, "his_0000.vtk"), "w", encoding="utf-8") as f:
+                f.write("# vtk DataFile Version 3.0\nHIS\nASCII\nDATASET STRUCTURED_POINTS\nDIMENSIONS 2 2 1\nORIGIN 0 0 0\nSPACING 0.1 0.1 0.1\nPOINT_DATA 4\nSCALARS A_antigen float 1\nLOOKUP_TABLE default\nnan nan nan nan\n")
+            nan_outputs = exec_viz_cells(REPO_ROOT, runs_root)
+            self.assertIn("min=N/A", nan_outputs[3])
+            self.assertIn("max=N/A", nan_outputs[3])
 
 
 if __name__ == "__main__":

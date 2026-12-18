@@ -106,6 +106,11 @@ class TestVisualizeValidationBenchmarks(unittest.TestCase):
         self.assertEqual(hw["bytes_moved"], 8192)
         self.assertIn("super_job_summary", summary)
         self.assertGreaterEqual(len(summary["super_job_summary"]), 2)
+        for artifact in ("super_matrix_summary.csv", "super_matrix_paired.csv", "SUPER_JOB_REPORT.md"):
+            self.assertFalse(
+                (run_dir / artifact).exists(),
+                f"Read-path summarize_phase3_benchmarks must not write {artifact} into run_dir",
+            )
 
     def test_summarize_phase3_benchmarks_missing_dir_graceful(self):
         self.assertIsNotNone(vv)
@@ -237,6 +242,20 @@ class TestVisualizeValidationHardwareProfile(unittest.TestCase):
         self.assertFalse(corrupt_profile["topo_probe"]["present"])
         self.assertIsNotNone(corrupt_profile["topo_probe"].get("error"))
 
+        for bad_payload in (
+            {"pcie_latency_ns": ["not-a-float"]},
+            {"mpi_latency_ns": [None]},
+            {"pcie_bandwidth_gbps": 42},
+        ):
+            with self.subTest(payload=bad_payload):
+                (self.tmpdir / "topo_probe_measured.json").write_text(
+                    json.dumps(bad_payload),
+                    encoding="utf-8",
+                )
+                malformed = vv.parse_topo_probe_json(self.tmpdir / "topo_probe_measured.json")
+                self.assertFalse(malformed["present"])
+                self.assertIsNotNone(malformed.get("error"))
+
 
 class TestVisualizeValidationVtk(unittest.TestCase):
     """Tests for ASCII and BINARY legacy VTK STRUCTURED_POINTS parsing and 2D slice summaries."""
@@ -322,6 +341,67 @@ class TestVisualizeValidationVtk(unittest.TestCase):
 
         z_slice = vv.extract_vtk_slice(parsed, field_name="Vm", axis="z", index=0)
         self.assertEqual(z_slice["grid"], [[-85.0, -20.0], [15.0, 20.0]])
+
+    def test_parse_vtk_rejects_unsupported_scalar_type(self):
+        for fmt, payload in (
+            ("BINARY", b"\x00\x01\x00\x02\x00\x03\x00\x04\n"),
+            ("ASCII", b"1 2 3 4\n"),
+        ):
+            with self.subTest(format=fmt):
+                vtk_path = self.tmpdir / f"bad_type_{fmt.lower()}.vtk"
+                vtk_path.write_bytes(
+                    b"# vtk DataFile Version 3.0\n"
+                    b"Unsupported scalar type test\n"
+                    + fmt.encode("ascii") + b"\n"
+                    b"DATASET STRUCTURED_POINTS\n"
+                    b"DIMENSIONS 2 2 1\n"
+                    b"ORIGIN 0 0 0\n"
+                    b"SPACING 1 1 1\n"
+                    b"POINT_DATA 4\n"
+                    b"SCALARS weird_field unsupported_dtype 1\n"
+                    b"LOOKUP_TABLE default\n"
+                    + payload
+                )
+                parsed = vv.parse_vtk_structured_points(vtk_path)
+                self.assertFalse(parsed["present"])
+                self.assertIn("Unsupported VTK scalar type", parsed.get("error", ""))
+
+    def test_extract_vtk_slice_handles_multicomponent_and_rejects_truncated_buffers(self):
+        multi_comp_vtk = {
+            "dimensions": (2, 2, 1),
+            "fields": {
+                "vec2": {
+                    "type": "float",
+                    "components": 2,
+                    "values": [10.0, 99.0, 20.0, 88.0, 30.0, 77.0, 40.0, 66.0],
+                }
+            },
+        }
+        sl = vv.extract_vtk_slice(multi_comp_vtk, field_name="vec2", axis="z", index=0)
+        self.assertEqual(sl["grid"], [[10.0, 20.0], [30.0, 40.0]])
+        self.assertAlmostEqual(sl["min"], 10.0)
+        self.assertAlmostEqual(sl["max"], 40.0)
+
+        truncated_single = {
+            "dimensions": (2, 2, 1),
+            "fields": {"Vm": {"type": "float", "components": 1, "values": [1.0, 2.0, 3.0]}},
+        }
+        with self.assertRaises(ValueError):
+            vv.extract_vtk_slice(truncated_single, field_name="Vm", axis="z", index=0)
+
+        truncated_multi = {
+            "dimensions": (2, 2, 1),
+            "fields": {"vec2": {"type": "float", "components": 2, "values": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]}},
+        }
+        with self.assertRaises(ValueError):
+            vv.extract_vtk_slice(truncated_multi, field_name="vec2", axis="z", index=0)
+
+        invalid_comp = {
+            "dimensions": (2, 2, 1),
+            "fields": {"bad": {"type": "float", "components": 0, "values": [1.0, 2.0, 3.0, 4.0]}},
+        }
+        with self.assertRaises(ValueError):
+            vv.extract_vtk_slice(invalid_comp, field_name="bad", axis="z", index=0)
 
     def test_summarize_vtk_snapshots_handles_present_and_absent_suites(self):
         absent = vv.summarize_vtk_snapshots(self.tmpdir)

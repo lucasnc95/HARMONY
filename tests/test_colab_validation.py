@@ -1280,6 +1280,77 @@ fi
         self.assertIn("Missing required", res.stderr + res.stdout)
         self.assertIn("his_snapshots", res.stderr + res.stdout)
 
+    def test_missing_cli_option_value_reports_clear_error(self):
+        """Value-taking CLI options with missing values must fail cleanly instead of triggering set -u unbound variable."""
+        value_opts = (
+            "--examples-dir",
+            "--examples-ranks",
+            "--bin-dir",
+            "--test-bin-dir",
+            "--runs-dir",
+            "--steps",
+            "--iterations",
+            "--interval",
+            "--balance-interval",
+            "--n",
+            "--device",
+            "--launcher",
+        )
+        for opt in value_opts:
+            with self.subTest(opt=opt):
+                res = self._run_validation(args=[opt])
+                self.assertNotEqual(res.returncode, 0)
+                combined = res.stderr + res.stdout
+                self.assertNotIn("unbound variable", combined.lower())
+                self.assertIn(opt, combined)
+                self.assertIn("requires an argument", combined.lower())
+
+    def test_no_telemetry_and_telemetry_flags(self):
+        """--no-telemetry must disable Phase 3 telemetry sampling while --telemetry and default keep it enabled."""
+        pid_file = os.path.join(self.temp_dir.name, "no_tel_smi.txt")
+        self._create_mock_nvidia_smi(pid_log_file=pid_file)
+
+        res_dry = self._run_validation(args=["--dry-run", "--no-telemetry"])
+        self.assertEqual(res_dry.returncode, 0, f"Dry-run --no-telemetry failed: {res_dry.stderr}")
+        self.assertIn("disabled", (res_dry.stdout + res_dry.stderr).lower())
+
+        res_off = self._run_validation(args=["--no-telemetry"])
+        self.assertEqual(res_off.returncode, 0, f"--no-telemetry failed: {res_off.stderr}\n{res_off.stdout}")
+        self.assertFalse(os.path.exists(pid_file), "nvidia-smi must not run with --no-telemetry")
+        self.assertFalse(os.path.exists(os.path.join(self.runs_dir, "hardware_telemetry.log")))
+        with open(os.path.join(self.runs_dir, "colab_status.json"), "r", encoding="utf-8") as f:
+            status_off = json.load(f)
+        self.assertEqual(status_off["status"], "PASS")
+        self.assertIs(status_off["telemetry"].get("enabled"), False)
+        self.assertIsNone(status_off["telemetry"]["log_file"])
+        self.assertEqual(status_off["telemetry"]["sample_count"], 0)
+        self.assertFalse(status_off["telemetry"]["throttling_detected"])
+
+        res_on = self._run_validation(args=["--telemetry"], extra_env={"TELEMETRY_INTERVAL_S": "0.1"})
+        self.assertEqual(res_on.returncode, 0, f"--telemetry failed: {res_on.stderr}\n{res_on.stdout}")
+        self.assertTrue(os.path.exists(os.path.join(self.runs_dir, "hardware_telemetry.log")))
+        with open(os.path.join(self.runs_dir, "colab_status.json"), "r", encoding="utf-8") as f:
+            status_on = json.load(f)
+        self.assertIs(status_on["telemetry"].get("enabled"), True)
+        self.assertGreaterEqual(status_on["telemetry"]["sample_count"], 1)
+
+    def test_dry_run_command_lines_align_with_runtime_flags(self):
+        """--dry-run planned mpirun lines must include --allow-run-as-root --oversubscribe and Phase 3 CSV/device flags."""
+        res = self._run_validation(args=["--dry-run", "--device", "gpu"])
+        self.assertEqual(res.returncode, 0, f"Dry-run failed: {res.stderr}")
+        combined = res.stdout + res.stderr
+        mpirun_lines = [line for line in combined.splitlines() if line.strip().startswith("- mpirun")]
+        self.assertGreaterEqual(len(mpirun_lines), 19)
+        for line in mpirun_lines:
+            self.assertIn("--allow-run-as-root", line, f"Missing --allow-run-as-root in: {line}")
+            self.assertIn("--oversubscribe", line, f"Missing --oversubscribe in: {line}")
+        phase3_lines = [line for line in mpirun_lines if "kneighbor" in line or "leanmd" in line]
+        self.assertEqual(len(phase3_lines), 4)
+        for line in phase3_lines:
+            self.assertIn("--output-csv", line)
+            self.assertIn("--report-csv", line)
+            self.assertIn("--device gpu", line)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -21,13 +21,31 @@ TELEMETRY_PROBE_SCRIPT="${TELEMETRY_PROBE_SCRIPT:-${root_dir}/benchmarks/telemet
 TELEMETRY_INTERVAL_S="${TELEMETRY_INTERVAL_S:-1}"
 EXAMPLES_RANKS="${EXAMPLES_RANKS:-2}"
 
+require_arg() {
+    local opt="$1"
+    local argc="$2"
+    if [[ "${argc}" -lt 2 ]]; then
+        echo "ERROR: Option ${opt} requires an argument." >&2
+        exit 1
+    fi
+}
+
 dry_run=0
 run_examples=0
 examples_only=0
+enable_telemetry=1
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --dry-run)
             dry_run=1
+            shift
+            ;;
+        --telemetry)
+            enable_telemetry=1
+            shift
+            ;;
+        --no-telemetry)
+            enable_telemetry=0
             shift
             ;;
         --examples)
@@ -40,42 +58,52 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         --examples-dir)
+            require_arg "$1" "$#"
             EXAMPLES_DIR="$2"
             shift 2
             ;;
         --examples-ranks)
+            require_arg "$1" "$#"
             EXAMPLES_RANKS="$2"
             shift 2
             ;;
         --bin-dir)
+            require_arg "$1" "$#"
             BIN_DIR="$2"
             shift 2
             ;;
         --test-bin-dir)
+            require_arg "$1" "$#"
             TEST_BIN_DIR="$2"
             shift 2
             ;;
         --runs-dir)
+            require_arg "$1" "$#"
             RUNS_DIR="$2"
             shift 2
             ;;
         --steps|--iterations)
+            require_arg "$1" "$#"
             BENCH_STEPS="$2"
             shift 2
             ;;
         --interval|--balance-interval)
+            require_arg "$1" "$#"
             BENCH_INTERVAL="$2"
             shift 2
             ;;
         --n)
+            require_arg "$1" "$#"
             BENCH_N="$2"
             shift 2
             ;;
         --device)
+            require_arg "$1" "$#"
             BENCH_DEVICE="$2"
             shift 2
             ;;
         --launcher)
+            require_arg "$1" "$#"
             MPI_LAUNCHER="$2"
             shift 2
             ;;
@@ -100,6 +128,8 @@ Options:
   --examples-only       Execute only the scientific examples check suite (Phase 4)
   --examples-dir <DIR>  Directory containing compiled examples (default: examples/)
   --examples-ranks <N>  MPI rank count for scientific examples (default: 2)
+  --telemetry           Enable background Phase 3 GPU telemetry (default)
+  --no-telemetry        Disable background Phase 3 GPU telemetry
   --dry-run             Display planned execution stages without executing binaries
   -h, --help            Show this help message and exit
 EOF
@@ -122,6 +152,11 @@ if [[ "${COLAB_EXAMPLES_ONLY:-0}" == "1" ]]; then
     run_examples=1
     examples_only=1
 fi
+if [[ "${COLAB_ENABLE_TELEMETRY:-}" == "0" ]]; then
+    enable_telemetry=0
+elif [[ "${COLAB_ENABLE_TELEMETRY:-}" == "1" ]]; then
+    enable_telemetry=1
+fi
 
 export OMPI_ALLOW_RUN_AS_ROOT=1
 export OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1
@@ -138,45 +173,55 @@ resolve_test_bin() {
 }
 
 if [[ "${dry_run}" -eq 1 ]]; then
+    mpi_prefix="${MPI_LAUNCHER} --allow-run-as-root --oversubscribe"
+    device_flag=""
+    if [[ -n "${BENCH_DEVICE}" ]]; then
+        device_flag=" --device ${BENCH_DEVICE}"
+    fi
     echo "=== [DRY-RUN] HARMONY Pre-Cluster Validation Plan ==="
     echo "Binary Directory:      ${BIN_DIR}"
     echo "Test Binary Directory: ${TEST_BIN_DIR:-${root_dir}/tests/bin}"
     echo "Run Directory:         ${RUNS_DIR}"
-    echo "Launcher:              ${MPI_LAUNCHER} (with --allow-run-as-root --oversubscribe)"
+    echo "Launcher:              ${mpi_prefix}"
     echo "Benchmark Specs:       N=${BENCH_N}, iterations=${BENCH_STEPS}, balance-interval=${BENCH_INTERVAL}"
     if [[ "${examples_only}" -eq 0 ]]; then
         echo ""
         echo "[DRY-RUN] Phase 1: Unit Tests"
-        echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_topo_metrics)"
-        echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_algorithms)"
-        echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_numa_cost)"
-        echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_contention_power)"
-        echo "  - ${MPI_LAUNCHER} -np 2 $(resolve_test_bin test_hierarchical)"
-        echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_0_elements)"
-        echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_benchmarks)"
-        echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_hierarchical_1gpu)"
-        echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_runtime_simulated)"
+        echo "  - ${mpi_prefix} -np 1 $(resolve_test_bin test_topo_metrics)"
+        echo "  - ${mpi_prefix} -np 1 $(resolve_test_bin test_algorithms)"
+        echo "  - ${mpi_prefix} -np 1 $(resolve_test_bin test_numa_cost)"
+        echo "  - ${mpi_prefix} -np 1 $(resolve_test_bin test_contention_power)"
+        echo "  - ${mpi_prefix} -np 2 $(resolve_test_bin test_hierarchical)"
+        echo "  - ${mpi_prefix} -np 1 $(resolve_test_bin test_0_elements)"
+        echo "  - ${mpi_prefix} -np 1 $(resolve_test_bin test_benchmarks)"
+        echo "  - ${mpi_prefix} -np 1 $(resolve_test_bin test_hierarchical_1gpu)"
+        echo "  - ${mpi_prefix} -np 1 $(resolve_test_bin test_runtime_simulated)"
         echo ""
         echo "[DRY-RUN] Phase 2: OpenCL Halo Integration"
-        echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_async_halo_opencl) --require-gpu"
-        echo "  - ${MPI_LAUNCHER} -np 2 $(resolve_test_bin test_async_halo_opencl) --require-gpu"
+        echo "  - ${mpi_prefix} -np 1 $(resolve_test_bin test_async_halo_opencl) --require-gpu"
+        echo "  - ${mpi_prefix} -np 2 $(resolve_test_bin test_async_halo_opencl) --require-gpu"
         echo ""
         echo "[DRY-RUN] Probe Integration"
-        echo "  - ${MPI_LAUNCHER} -np 1 ${BIN_DIR}/topo_probe --synthetic --output-json ${RUNS_DIR}/topo_probe_synthetic_np1.json"
-        echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_probe_runtime_integration) ${RUNS_DIR}/topo_probe_synthetic_np1.json"
-        echo "  - ${MPI_LAUNCHER} -np 2 ${BIN_DIR}/topo_probe --synthetic --output-json ${RUNS_DIR}/topo_probe_synthetic_np2.json"
-        echo "  - ${MPI_LAUNCHER} -np 2 $(resolve_test_bin test_probe_runtime_integration) ${RUNS_DIR}/topo_probe_synthetic_np2.json"
+        echo "  - ${mpi_prefix} -np 1 ${BIN_DIR}/topo_probe --synthetic --output-json ${RUNS_DIR}/topo_probe_synthetic_np1.json"
+        echo "  - ${mpi_prefix} -np 1 $(resolve_test_bin test_probe_runtime_integration) ${RUNS_DIR}/topo_probe_synthetic_np1.json"
+        echo "  - ${mpi_prefix} -np 2 ${BIN_DIR}/topo_probe --synthetic --output-json ${RUNS_DIR}/topo_probe_synthetic_np2.json"
+        echo "  - ${mpi_prefix} -np 2 $(resolve_test_bin test_probe_runtime_integration) ${RUNS_DIR}/topo_probe_synthetic_np2.json"
         echo ""
         echo "[DRY-RUN] Hardware Profiling"
-        echo "  - ${MPI_LAUNCHER} -np 2 ${BIN_DIR}/topo_probe --output-json ${RUNS_DIR}/topo_probe_measured.json"
-        echo "  - ${MPI_LAUNCHER} -np 2 ${BIN_DIR}/migration_profiler ${RUNS_DIR}/migration_profile.txt"
+        echo "  - ${mpi_prefix} -np 2 ${BIN_DIR}/topo_probe --output-json ${RUNS_DIR}/topo_probe_measured.json"
+        echo "  - ${mpi_prefix} -np 2 ${BIN_DIR}/migration_profiler ${RUNS_DIR}/migration_profile.txt"
         echo ""
         echo "[DRY-RUN] Phase 3: Fast Benchmarks"
-        echo "  - Background telemetry: ${TELEMETRY_PROBE_SCRIPT} -> ${RUNS_DIR}/hardware_telemetry.log (interval=${TELEMETRY_INTERVAL_S}s)"
-        echo "  - ${MPI_LAUNCHER} -np 2 ${BIN_DIR}/kneighbor --n ${BENCH_N} --iterations ${BENCH_STEPS} --balance-interval ${BENCH_INTERVAL} --balance-algo erad"
-        echo "  - ${MPI_LAUNCHER} -np 2 ${BIN_DIR}/kneighbor --n ${BENCH_N} --iterations ${BENCH_STEPS} --balance-interval ${BENCH_INTERVAL} --balance-algo hwtopolb"
-        echo "  - ${MPI_LAUNCHER} -np 2 ${BIN_DIR}/leanmd --n ${BENCH_N} --iterations ${BENCH_STEPS} --balance-interval ${BENCH_INTERVAL} --balance-algo erad"
-        echo "  - ${MPI_LAUNCHER} -np 2 ${BIN_DIR}/leanmd --n ${BENCH_N} --iterations ${BENCH_STEPS} --balance-interval ${BENCH_INTERVAL} --balance-algo hwtopolb"
+        if [[ "${enable_telemetry}" -eq 1 ]]; then
+            echo "  - Background telemetry: ${TELEMETRY_PROBE_SCRIPT} -> ${RUNS_DIR}/hardware_telemetry.log (interval=${TELEMETRY_INTERVAL_S}s)"
+        else
+            echo "  - Background telemetry: DISABLED (--no-telemetry)"
+        fi
+        for dry_bench in kneighbor leanmd; do
+            for dry_algo in erad hwtopolb; do
+                echo "  - ${mpi_prefix} -np 2 ${BIN_DIR}/${dry_bench} --n ${BENCH_N} --iterations ${BENCH_STEPS} --balance-interval ${BENCH_INTERVAL} --balance-algo ${dry_algo} --output-csv ${RUNS_DIR}/${dry_bench}_${dry_algo}.csv --report-csv ${RUNS_DIR}/${dry_bench}_${dry_algo}_report.csv${device_flag}"
+            done
+        done
     fi
     if [[ "${run_examples}" -eq 1 ]]; then
         echo ""
@@ -306,6 +351,7 @@ TELEMETRY_WARNING=""
 write_status_json() {
     local current_status="$1"
     local status_file="${RUNS_DIR}/colab_status.json"
+    TELEMETRY_ENABLED="${enable_telemetry}" \
     TELEMETRY_LOG_FILE="${TELEMETRY_LOG_FILE}" \
     TELEMETRY_SAMPLE_COUNT="${TELEMETRY_SAMPLE_COUNT}" \
     TELEMETRY_THROTTLING_DETECTED="${TELEMETRY_THROTTLING_DETECTED}" \
@@ -350,6 +396,7 @@ import sys
 throttle_reasons = json.loads(os.environ.get("TELEMETRY_THROTTLE_REASONS_JSON", "[]") or "[]")
 warning_raw = os.environ.get("TELEMETRY_WARNING", "")
 telemetry_data = {
+    "enabled": os.environ.get("TELEMETRY_ENABLED", "1") == "1",
     "log_file": os.environ.get("TELEMETRY_LOG_FILE", "") or None,
     "sample_count": int(os.environ.get("TELEMETRY_SAMPLE_COUNT", "0") or "0"),
     "throttling_detected": os.environ.get("TELEMETRY_THROTTLING_DETECTED", "false").lower() == "true",
@@ -545,73 +592,7 @@ inspect_telemetry_throttling() {
     fi
 
     local parsed
-    parsed="$(python3 - "${telemetry_log}" <<'PY'
-import json
-import re
-import sys
-
-log_path = sys.argv[1]
-benign_tokens = {
-    "",
-    "none",
-    "gpuidle",
-    "gpu_idle",
-    "gpu idle",
-    "not active",
-    "not supported",
-    "[not supported]",
-    "[n/a]",
-    "n/a",
-}
-
-sample_count = 0
-active_reasons = []
-seen = set()
-
-with open(log_path, encoding="utf-8", errors="replace") as f:
-    for raw_line in f:
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
-        parts = [p.strip() for p in line.split(",")]
-        if len(parts) >= 10 and parts[1].isdigit():
-            gpu_name = parts[3]
-            throttle_raw = ", ".join(parts[9:]).strip()
-        elif len(parts) >= 8:
-            gpu_name = parts[1]
-            throttle_raw = ", ".join(parts[7:]).strip()
-        else:
-            continue
-
-        if gpu_name.lower() == "placeholder" or throttle_raw.startswith("[N/A]"):
-            continue
-
-        sample_count += 1
-        for token in re.split(r"[,|]+", throttle_raw):
-            tok = token.strip()
-            if not tok:
-                continue
-            if re.match(r"^0x[0-9a-fA-F]+$", tok):
-                mask = int(tok, 16)
-                if (mask & ~0x1) != 0 and tok not in seen:
-                    seen.add(tok)
-                    active_reasons.append(tok)
-            elif tok.lower() not in benign_tokens and tok not in seen:
-                seen.add(tok)
-                active_reasons.append(tok)
-
-throttled = len(active_reasons) > 0
-warning = (
-    f"WARNING: Active GPU clock throttling detected during Phase 3: {', '.join(active_reasons)}"
-    if throttled
-    else ""
-)
-print(sample_count)
-print("true" if throttled else "false")
-print(json.dumps(active_reasons))
-print(warning)
-PY
-)"
+    parsed="$(python3 "${script_dir}/visualize_validation.py" --inspect-telemetry "${telemetry_log}")"
 
     local lines=()
     mapfile -t lines <<< "${parsed}"
@@ -639,6 +620,27 @@ trap cleanup_on_exit EXIT
 trap 'stop_telemetry_sampler 0; exit 130' INT
 trap 'stop_telemetry_sampler 0; exit 143' TERM
 
+fail_stage() {
+    local phase_var="$1"
+    local status_var="$2"
+    local message="$3"
+    local log_file="${4:-}"
+    local exit_code="${5:-1}"
+
+    if [[ -n "${status_var}" ]]; then
+        printf -v "${status_var}" '%s' "FAIL"
+    fi
+    if [[ -n "${phase_var}" ]]; then
+        printf -v "${phase_var}" '%s' "FAIL"
+    fi
+    echo "    FAIL: ${message}" >&2
+    if [[ -n "${log_file}" && -f "${log_file}" ]]; then
+        cat "${log_file}" >&2
+    fi
+    cleanup_on_error
+    exit "${exit_code}"
+}
+
 run_unit_test() {
     local test_name="$1"
     local ranks="$2"
@@ -654,12 +656,7 @@ run_unit_test() {
         printf -v "${status_var}" '%s' "PASS"
         echo "    PASS: ${test_name}"
     else
-        printf -v "${status_var}" '%s' "FAIL"
-        phase1_status="FAIL"
-        echo "    FAIL: ${test_name} failed (see ${log_file})" >&2
-        cat "${log_file}" >&2
-        cleanup_on_error
-        exit 1
+        fail_stage "phase1_status" "${status_var}" "${test_name} failed (see ${log_file})" "${log_file}" 1
     fi
 }
 
@@ -677,16 +674,11 @@ run_halo_check() {
         printf -v "${status_var}" '%s' "PASS"
         echo "    PASS: test_async_halo_opencl --require-gpu (-np ${ranks})"
     else
-        printf -v "${status_var}" '%s' "FAIL"
-        phase2_status="FAIL"
+        local msg="test_async_halo_opencl --require-gpu (-np ${ranks}) exited with code ${rc}"
         if [[ $rc -eq 77 ]]; then
-            echo "    FAIL: test_async_halo_opencl --require-gpu (-np ${ranks}) exited with code 77 (SKIP rejected in fail-closed GPU mode)" >&2
-        else
-            echo "    FAIL: test_async_halo_opencl --require-gpu (-np ${ranks}) exited with code ${rc}" >&2
+            msg="test_async_halo_opencl --require-gpu (-np ${ranks}) exited with code 77 (SKIP rejected in fail-closed GPU mode)"
         fi
-        cat "${log_file}" >&2
-        cleanup_on_error
-        exit "${rc}"
+        fail_stage "phase2_status" "${status_var}" "${msg}" "${log_file}" "${rc}"
     fi
 }
 
@@ -706,16 +698,13 @@ run_probe_integration() {
     echo "--> Executing topo_probe --synthetic (-np ${ranks})..."
     ${MPI_LAUNCHER} --allow-run-as-root --oversubscribe -np "${ranks}" "${probe_bin}" --synthetic --output-json "${probe_json}" > "${probe_log}" 2>&1 || rc=$?
     if [[ $rc -ne 0 ]] || [[ ! -s "${probe_json}" ]]; then
-        printf -v "${probe_status_var}" '%s' "FAIL"
-        probe_integration_status="FAIL"
+        local msg="topo_probe --synthetic (-np ${ranks}) did not emit non-empty JSON: ${probe_json}"
+        local exit_rc=1
         if [[ $rc -ne 0 ]]; then
-            echo "    FAIL: topo_probe --synthetic (-np ${ranks}) exited with code ${rc}" >&2
-        else
-            echo "    FAIL: topo_probe --synthetic (-np ${ranks}) did not emit non-empty JSON: ${probe_json}" >&2
+            msg="topo_probe --synthetic (-np ${ranks}) exited with code ${rc}"
+            exit_rc="${rc}"
         fi
-        cat "${probe_log}" >&2
-        cleanup_on_error
-        [[ $rc -ne 0 ]] && exit "${rc}" || exit 1
+        fail_stage "probe_integration_status" "${probe_status_var}" "${msg}" "${probe_log}" "${exit_rc}"
     fi
     printf -v "${probe_status_var}" '%s' "PASS"
     echo "    PASS: topo_probe --synthetic (-np ${ranks})"
@@ -724,12 +713,7 @@ run_probe_integration() {
     echo "--> Executing test_probe_runtime_integration (-np ${ranks})..."
     ${MPI_LAUNCHER} --allow-run-as-root --oversubscribe -np "${ranks}" "${integ_bin}" "${probe_json}" > "${integ_log}" 2>&1 || rc=$?
     if [[ $rc -ne 0 ]]; then
-        printf -v "${integ_status_var}" '%s' "FAIL"
-        probe_integration_status="FAIL"
-        echo "    FAIL: test_probe_runtime_integration (-np ${ranks}) exited with code ${rc}" >&2
-        cat "${integ_log}" >&2
-        cleanup_on_error
-        exit "${rc}"
+        fail_stage "probe_integration_status" "${integ_status_var}" "test_probe_runtime_integration (-np ${ranks}) exited with code ${rc}" "${integ_log}" "${rc}"
     fi
     printf -v "${integ_status_var}" '%s' "PASS"
     echo "    PASS: test_probe_runtime_integration (-np ${ranks})"
@@ -748,16 +732,13 @@ run_hardware_profiling() {
     echo "--> Executing topo_probe in measured mode (-np 2)..."
     ${MPI_LAUNCHER} --allow-run-as-root --oversubscribe -np 2 "${probe_bin}" --output-json "${probe_json}" > "${probe_log}" 2>&1 || rc=$?
     if [[ $rc -ne 0 ]] || [[ ! -s "${probe_json}" ]]; then
-        topo_probe_measured_status="FAIL"
-        hardware_profiling_status="FAIL"
+        local msg="topo_probe (measured) did not emit non-empty JSON: ${probe_json}"
+        local exit_rc=1
         if [[ $rc -ne 0 ]]; then
-            echo "    FAIL: topo_probe (measured) exited with code ${rc}" >&2
-        else
-            echo "    FAIL: topo_probe (measured) did not emit non-empty JSON: ${probe_json}" >&2
+            msg="topo_probe (measured) exited with code ${rc}"
+            exit_rc="${rc}"
         fi
-        cat "${probe_log}" >&2
-        cleanup_on_error
-        [[ $rc -ne 0 ]] && exit "${rc}" || exit 1
+        fail_stage "hardware_profiling_status" "topo_probe_measured_status" "${msg}" "${probe_log}" "${exit_rc}"
     fi
 
     if ! python3 - "${probe_json}" <<'PY'
@@ -768,12 +749,7 @@ if data.get("synthetic") is not False:
     sys.exit(1)
 PY
     then
-        topo_probe_measured_status="FAIL"
-        hardware_profiling_status="FAIL"
-        echo "    FAIL: topo_probe (measured) JSON is invalid or marked synthetic: ${probe_json}" >&2
-        cat "${probe_log}" >&2
-        cleanup_on_error
-        exit 1
+        fail_stage "hardware_profiling_status" "topo_probe_measured_status" "topo_probe (measured) JSON is invalid or marked synthetic: ${probe_json}" "${probe_log}" 1
     fi
     topo_probe_measured_status="PASS"
     echo "    PASS: topo_probe (measured) -> ${probe_json}"
@@ -783,16 +759,13 @@ PY
     echo "--> Executing migration_profiler (-np 2)..."
     ${MPI_LAUNCHER} --allow-run-as-root --oversubscribe -np 2 "${profiler_bin}" "${profile_out}" > "${profiler_log}" 2>&1 || rc=$?
     if [[ $rc -ne 0 ]] || [[ ! -s "${profile_out}" ]]; then
-        migration_profiler_status="FAIL"
-        hardware_profiling_status="FAIL"
+        local msg="migration_profiler did not emit non-empty profile: ${profile_out}"
+        local exit_rc=1
         if [[ $rc -ne 0 ]]; then
-            echo "    FAIL: migration_profiler exited with code ${rc}" >&2
-        else
-            echo "    FAIL: migration_profiler did not emit non-empty profile: ${profile_out}" >&2
+            msg="migration_profiler exited with code ${rc}"
+            exit_rc="${rc}"
         fi
-        cat "${profiler_log}" >&2
-        cleanup_on_error
-        [[ $rc -ne 0 ]] && exit "${rc}" || exit 1
+        fail_stage "hardware_profiling_status" "migration_profiler_status" "${msg}" "${profiler_log}" "${exit_rc}"
     fi
     migration_profiler_status="PASS"
     hardware_profiling_status="PASS"
@@ -828,16 +801,11 @@ run_benchmark_case() {
     "${cmd[@]}" > "${bench_log}" 2>&1 || bench_rc=$?
 
     if [[ $bench_rc -ne 0 ]] || grep -qi "verification failed" "${bench_log}"; then
-        printf -v "${status_var}" '%s' "FAIL"
-        phase3_status="FAIL"
+        local msg="${bench} (${algo_lower}) verification failed or non-finite output detected!"
         if [[ $bench_rc -ne 0 ]]; then
-            echo "    FAIL: ${bench} (${algo_lower}) exited with non-zero code ${bench_rc}" >&2
-        else
-            echo "    FAIL: ${bench} (${algo_lower}) verification failed or non-finite output detected!" >&2
+            msg="${bench} (${algo_lower}) exited with non-zero code ${bench_rc}"
         fi
-        cat "${bench_log}" >&2
-        cleanup_on_error
-        exit 1
+        fail_stage "phase3_status" "${status_var}" "${msg}" "${bench_log}" 1
     fi
 
     local csv_spec csv_flag csv_path
@@ -845,12 +813,7 @@ run_benchmark_case() {
         csv_flag="${csv_spec%%:*}"
         csv_path="${csv_spec#*:}"
         if [[ ! -s "${csv_path}" ]]; then
-            printf -v "${status_var}" '%s' "FAIL"
-            phase3_status="FAIL"
-            echo "    FAIL: ${bench} (${algo_lower}) missing or empty ${csv_flag} artifact: ${csv_path}" >&2
-            cat "${bench_log}" >&2
-            cleanup_on_error
-            exit 1
+            fail_stage "phase3_status" "${status_var}" "${bench} (${algo_lower}) missing or empty ${csv_flag} artifact: ${csv_path}" "${bench_log}" 1
         fi
     done
 
@@ -883,12 +846,7 @@ run_example_check() {
         printf -v "${status_var}" '%s' "PASS"
         echo "    PASS: ${check_name}"
     else
-        printf -v "${status_var}" '%s' "FAIL"
-        phase4_examples_status="FAIL"
-        echo "    FAIL: example ${check_name} failed with code ${rc} (see ${log_file})" >&2
-        cat "${log_file}" >&2
-        cleanup_on_error
-        exit 1
+        fail_stage "phase4_examples_status" "${status_var}" "example ${check_name} failed with code ${rc} (see ${log_file})" "${log_file}" 1
     fi
 }
 
@@ -918,11 +876,7 @@ run_example_snapshot_check() {
     shopt -u nullglob
 
     if [[ "${vtk_count}" -lt 1 || "${empty_count}" -gt 0 ]]; then
-        printf -v "${status_var}" '%s' "FAIL"
-        phase4_examples_status="FAIL"
-        echo "    FAIL: ${check_name} did not produce valid non-empty .vtk snapshots in ${vtk_out_dir} (valid=${vtk_count}, empty=${empty_count})" >&2
-        cleanup_on_error
-        exit 1
+        fail_stage "phase4_examples_status" "${status_var}" "${check_name} did not produce valid non-empty .vtk snapshots in ${vtk_out_dir} (valid=${vtk_count}, empty=${empty_count})" "" 1
     fi
     echo "    Preserved ${vtk_count} .vtk snapshot(s) in ${vtk_out_dir}"
 }
@@ -954,13 +908,17 @@ if [[ "${examples_only}" -eq 0 ]]; then
     run_hardware_profiling
 
     echo "=== [Pre-Cluster Validation] Phase 3: Fast Benchmarks (erad & hwtopolb) ==="
-    start_telemetry_sampler
+    if [[ "${enable_telemetry}" -eq 1 ]]; then
+        start_telemetry_sampler
+    fi
     run_benchmark_case "kneighbor" "erad" "kneighbor_erad_status"
     run_benchmark_case "kneighbor" "hwtopolb" "kneighbor_hwtopolb_status"
     run_benchmark_case "leanmd" "erad" "leanmd_erad_status"
     run_benchmark_case "leanmd" "hwtopolb" "leanmd_hwtopolb_status"
-    stop_telemetry_sampler 1
-    inspect_telemetry_throttling
+    if [[ "${enable_telemetry}" -eq 1 ]]; then
+        stop_telemetry_sampler 1
+        inspect_telemetry_throttling
+    fi
     phase3_status="PASS"
 fi
 
@@ -1027,12 +985,16 @@ if [[ "${examples_only}" -eq 0 ]]; then
     echo "  - kneighbor (hwtopolb):          ${kneighbor_hwtopolb_status}"
     echo "  - leanmd (erad):                 ${leanmd_erad_status}"
     echo "  - leanmd (hwtopolb):             ${leanmd_hwtopolb_status}"
-    echo "Phase 3 GPU Telemetry:             ${TELEMETRY_SAMPLE_COUNT} sample(s) -> ${TELEMETRY_LOG_FILE}"
-    if [[ "${TELEMETRY_THROTTLING_DETECTED}" == "true" ]]; then
-        echo "GPU Clock Throttling:              WARNING (${TELEMETRY_THROTTLE_REASONS_JSON})"
-        echo "${TELEMETRY_WARNING}" >&2
+    if [[ "${enable_telemetry}" -eq 1 ]]; then
+        echo "Phase 3 GPU Telemetry:             ${TELEMETRY_SAMPLE_COUNT} sample(s) -> ${TELEMETRY_LOG_FILE}"
+        if [[ "${TELEMETRY_THROTTLING_DETECTED}" == "true" ]]; then
+            echo "GPU Clock Throttling:              WARNING (${TELEMETRY_THROTTLE_REASONS_JSON})"
+            echo "${TELEMETRY_WARNING}" >&2
+        else
+            echo "GPU Clock Throttling:              NONE"
+        fi
     else
-        echo "GPU Clock Throttling:              NONE"
+        echo "Phase 3 GPU Telemetry:             DISABLED (--no-telemetry)"
     fi
 fi
 if [[ "${run_examples}" -eq 1 ]]; then
