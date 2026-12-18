@@ -55,8 +55,19 @@ class TestColabValidation(unittest.TestCase):
     def tearDown(self):
         self.temp_dir.cleanup()
 
-    def _create_mock_mpirun(self, fail_target=None, fail_code=1, non_finite_bench=None, skip_halo_np2=False):
-        """Creates a mock mpirun script that logs all invocations and simulates behaviors."""
+    def _create_mock_mpirun(
+        self,
+        fail_target=None,
+        fail_code=1,
+        non_finite_bench=None,
+        halo_np1_code=0,
+        halo_np2_code=0,
+        csv_defect=None,
+    ):
+        """Creates a mock mpirun script that logs all invocations and simulates behaviors.
+
+        csv_defect: optional '<bench>:<algo>:<output|report>:<missing|empty>' specifier.
+        """
         path = os.path.join(self.mock_bin, "mpirun")
         script = f"""#!/usr/bin/env bash
 set -e
@@ -89,26 +100,66 @@ fi
 
 if [[ "$cmd_args" == *"test_async_halo_opencl"* ]]; then
     if [[ "$cmd_args" == *"-np 1"* ]]; then
-        echo "SKIP: asynchronous OpenCL halo test needs >= 1 OpenCL GPU per MPI rank"
-        exit 77
-    fi
-    if [[ "$cmd_args" == *"-np 2"* ]]; then
-        if [[ "{'1' if skip_halo_np2 else '0'}" == "1" ]]; then
+        if [[ {halo_np1_code} -eq 77 ]]; then
             echo "SKIP: asynchronous OpenCL halo test needs >= 1 OpenCL GPU per MPI rank"
             exit 77
+        elif [[ {halo_np1_code} -ne 0 ]]; then
+            echo "Preflight failed: requires >= 1 verified OpenCL GPU per MPI rank" >&2
+            exit {halo_np1_code}
+        fi
+        echo "PASS: asynchronous OpenCL halo matches two-step CPU reference"
+        exit 0
+    fi
+    if [[ "$cmd_args" == *"-np 2"* ]]; then
+        if [[ {halo_np2_code} -eq 77 ]]; then
+            echo "SKIP: asynchronous OpenCL halo test needs >= 1 OpenCL GPU per MPI rank"
+            exit 77
+        elif [[ {halo_np2_code} -ne 0 ]]; then
+            echo "Preflight failed: requires >= 1 verified OpenCL GPU per MPI rank" >&2
+            exit {halo_np2_code}
         fi
         echo "PASS: asynchronous OpenCL halo matches two-step CPU reference"
         exit 0
     fi
 fi
 
-if [[ "$cmd_args" == *"kneighbor"* ]]; then
-    echo "[kneighbor] algo=erad mode=gpu_opencl total_time_s=1.234 loop_time_s=0.987 num_rebalances=4"
-    exit 0
-fi
+if [[ "$cmd_args" == *"kneighbor"* || "$cmd_args" == *"leanmd"* ]]; then
+    bench_name="kneighbor"
+    [[ "$cmd_args" == *"leanmd"* ]] && bench_name="leanmd"
+    algo=""
+    out_csv=""
+    rep_csv=""
+    args=("$@")
+    for ((i=0; i<${{#args[@]}}; i++)); do
+        case "${{args[$i]}}" in
+            --balance-algo) algo="${{args[$((i+1))]}}" ;;
+            --output-csv) out_csv="${{args[$((i+1))]}}" ;;
+            --report-csv) rep_csv="${{args[$((i+1))]}}" ;;
+        esac
+    done
 
-if [[ "$cmd_args" == *"leanmd"* ]]; then
-    echo "[leanmd] algo=erad mode=gpu_opencl total_time_s=1.567 loop_time_s=1.234 num_rebalances=4"
+    defect="{csv_defect or ''}"
+    if [[ -n "$out_csv" ]]; then
+        if [[ "$defect" == "${{bench_name}}:${{algo}}:output:missing" ]]; then
+            :
+        elif [[ "$defect" == "${{bench_name}}:${{algo}}:output:empty" ]]; then
+            : > "$out_csv"
+        else
+            echo "step,elapsed_s" > "$out_csv"
+            echo "0,0.01" >> "$out_csv"
+        fi
+    fi
+    if [[ -n "$rep_csv" ]]; then
+        if [[ "$defect" == "${{bench_name}}:${{algo}}:report:missing" ]]; then
+            :
+        elif [[ "$defect" == "${{bench_name}}:${{algo}}:report:empty" ]]; then
+            : > "$rep_csv"
+        else
+            echo "bench,algo,total_time_s" > "$rep_csv"
+            echo "${{bench_name}},${{algo}},1.234" >> "$rep_csv"
+        fi
+    fi
+    echo "[${{bench_name}}] algo=${{algo}} mode=gpu_opencl total_time_s=1.234 loop_time_s=0.987 num_rebalances=4"
     exit 0
 fi
 
@@ -171,6 +222,7 @@ exit 0
         self.assertIn("[DRY-RUN]", combined)
         self.assertIn("Phase 1", combined)
         self.assertIn("Phase 2", combined)
+        self.assertIn("--require-gpu", combined)
         self.assertIn("Phase 3", combined)
         self.assertEqual(len(self._get_invocations()), 0, "No mpirun calls expected in dry run")
 
@@ -208,7 +260,7 @@ exit 0
             self.assertEqual(args[args.index("-np") + 1], expected_np)
 
     def test_phase2_halo_integration_np1_and_np2(self):
-        """Phase 2 must execute test_async_halo_opencl with -np 1 and -np 2 --oversubscribe."""
+        """Phase 2 must execute test_async_halo_opencl with --require-gpu for -np 1 and -np 2."""
         res = self._run_validation()
         self.assertEqual(res.returncode, 0, f"Validation run failed: {res.stderr}\n{res.stdout}")
         invocations = self._get_invocations()
@@ -218,25 +270,42 @@ exit 0
 
         np1_call = [c for c in halo_calls if "-np" in c["args"] and c["args"][c["args"].index("-np") + 1] == "1"]
         self.assertEqual(len(np1_call), 1)
+        self.assertIn("--require-gpu", np1_call[0]["args"])
 
         np2_call = [c for c in halo_calls if "-np" in c["args"] and c["args"][c["args"].index("-np") + 1] == "2"]
         self.assertEqual(len(np2_call), 1)
         self.assertIn("--oversubscribe", np2_call[0]["args"])
+        self.assertIn("--require-gpu", np2_call[0]["args"])
 
-    def test_phase2_skip_code_77_handling(self):
-        """Exit code 77 from halo test must be handled cleanly as SKIP without failing."""
-        self._create_mock_mpirun(skip_halo_np2=True)
+    def _assert_phase2_fails(self, halo_np1_code=0, halo_np2_code=0, expected_np1="PASS", expected_np2="PENDING"):
+        self._create_mock_mpirun(halo_np1_code=halo_np1_code, halo_np2_code=halo_np2_code)
         res = self._run_validation()
-        self.assertEqual(res.returncode, 0, f"Should pass when halo test returns skip 77: {res.stderr}\n{res.stdout}")
+        self.assertNotEqual(res.returncode, 0, f"Expected non-zero exit when halo fails: {res.stdout}\n{res.stderr}")
 
         status_path = os.path.join(self.runs_dir, "colab_status.json")
         self.assertTrue(os.path.exists(status_path))
         with open(status_path, "r", encoding="utf-8") as f:
             status_data = json.load(f)
 
-        self.assertEqual(status_data["status"], "PASS")
-        self.assertEqual(status_data["phases"]["phase2_halo_integration"]["test_async_halo_opencl_np1"], "SKIP")
-        self.assertEqual(status_data["phases"]["phase2_halo_integration"]["test_async_halo_opencl_np2"], "SKIP")
+        self.assertEqual(status_data["status"], "FAIL")
+        phase2 = status_data["phases"]["phase2_halo_integration"]
+        self.assertEqual(phase2["status"], "FAIL")
+        self.assertEqual(phase2["test_async_halo_opencl_np1"], expected_np1)
+        self.assertEqual(phase2["test_async_halo_opencl_np2"], expected_np2)
+
+    def test_phase2_rejects_skip_code_77(self):
+        """Exit code 77 (SKIP) from 1-rank or 2-rank halo test must fail Phase 2 and overall status."""
+        with self.subTest(ranks=1):
+            self._assert_phase2_fails(halo_np1_code=77, expected_np1="FAIL", expected_np2="PENDING")
+        with self.subTest(ranks=2):
+            self._assert_phase2_fails(halo_np2_code=77, expected_np1="PASS", expected_np2="FAIL")
+
+    def test_phase2_rejects_nonzero_gpu_failure(self):
+        """Non-zero exit code from halo --require-gpu must fail Phase 2 and overall status."""
+        with self.subTest(ranks=1):
+            self._assert_phase2_fails(halo_np1_code=1, expected_np1="FAIL", expected_np2="PENDING")
+        with self.subTest(ranks=2):
+            self._assert_phase2_fails(halo_np2_code=1, expected_np1="PASS", expected_np2="FAIL")
 
     def test_phase3_fast_benchmarks_matrix_and_flags(self):
         """Phase 3 must execute kneighbor and leanmd using refactored harmony CLI flags."""
@@ -328,6 +397,46 @@ exit 0
                 os.path.exists(os.path.join(self.runs_dir, log_name)),
                 f"Missing log artifact {log_name} in {self.runs_dir}",
             )
+
+        for bench in ("kneighbor", "leanmd"):
+            for algo in ("erad", "hwtopolb"):
+                for suffix in (".csv", "_report.csv"):
+                    csv_path = os.path.join(self.runs_dir, f"{bench}_{algo}{suffix}")
+                    self.assertTrue(os.path.exists(csv_path), f"Missing CSV artifact {csv_path}")
+                    self.assertGreater(os.path.getsize(csv_path), 0, f"Empty CSV artifact {csv_path}")
+
+    def test_phase3_rejects_missing_or_empty_csv_artifacts(self):
+        """Phase 3 must fail if --output-csv or --report-csv is missing or empty."""
+        cases = [
+            ("kneighbor", "erad", "output", "missing"),
+            ("kneighbor", "erad", "report", "empty"),
+            ("kneighbor", "hwtopolb", "output", "empty"),
+            ("kneighbor", "hwtopolb", "report", "missing"),
+            ("leanmd", "erad", "output", "missing"),
+            ("leanmd", "erad", "report", "empty"),
+            ("leanmd", "hwtopolb", "output", "empty"),
+            ("leanmd", "hwtopolb", "report", "missing"),
+        ]
+        for bench, algo, kind, mode in cases:
+            with self.subTest(bench=bench, algo=algo, kind=kind, mode=mode):
+                # Clean RUNS_DIR between subtests so stale CSVs from prior subtests cannot mask missing files
+                for entry in os.listdir(self.runs_dir):
+                    os.remove(os.path.join(self.runs_dir, entry))
+                self._create_mock_mpirun(csv_defect=f"{bench}:{algo}:{kind}:{mode}")
+                res = self._run_validation()
+                self.assertNotEqual(
+                    res.returncode,
+                    0,
+                    f"Expected failure when {bench} ({algo}) {kind} CSV is {mode}",
+                )
+                status_path = os.path.join(self.runs_dir, "colab_status.json")
+                self.assertTrue(os.path.exists(status_path))
+                with open(status_path, "r", encoding="utf-8") as f:
+                    status_data = json.load(f)
+                self.assertEqual(status_data["status"], "FAIL")
+                phase3 = status_data["phases"]["phase3_fast_benchmarks"]
+                self.assertEqual(phase3["status"], "FAIL")
+                self.assertEqual(phase3[f"{bench}_{algo}"], "FAIL")
 
     def test_fails_on_unit_test_failure(self):
         """Should fail with non-zero exit code if Phase 1 unit test fails."""
