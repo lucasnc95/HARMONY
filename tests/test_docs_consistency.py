@@ -10,9 +10,12 @@ Super Job workflow, and Pre-Cluster Validation operational boundaries.
 
 import os
 import re
+import subprocess
 import unittest
 
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+EXPECTED_CORE_FREEZE_BASE = "4b53488899c8697c257f08fb3b22693da2b4c4ef"
+STALE_CORE_FREEZE_BASE = "623d" + "220e" + "538a9a027a2d0eb575e7cc079972a3c3"
 
 
 def read(*parts):
@@ -118,7 +121,7 @@ class TestRefactoredStandardsAndGlossary(unittest.TestCase):
         self.assertIn("bin/", standards)
         self.assertIn("tests/bin/", standards)
         self.assertIn("./build.sh all", standards)
-        self.assertIn("623d220e538a9a027a2d0eb575e7cc079972a3c3", standards)
+        self.assertIn(EXPECTED_CORE_FREEZE_BASE, standards)
         self.assertNotIn("dcl/", standards)
         self.assertNotIn("cluster_build.sh", standards)
         self.assertNotIn("build/cluster", standards)
@@ -141,8 +144,11 @@ class TestAdrConsistency(unittest.TestCase):
         self.assertIn("./build.sh all", content)
         self.assertIn("scripts/pbs/job_env.sh", content)
         self.assertIn("scripts/pbs/rank_wrapper.sh", content)
-        self.assertIn("623d220e538a9a027a2d0eb575e7cc079972a3c3", content)
+        self.assertIn(EXPECTED_CORE_FREEZE_BASE, content)
         self.assertRegex(content, r"## Amendment \(2026-11-\d{2}\)")
+        self.assertIn("## Amendment (2026-12-18)", content)
+        amendment_2026_12_18 = content.split("## Amendment (2026-12-18)", 1)[1]
+        self.assertIn(EXPECTED_CORE_FREEZE_BASE, amendment_2026_12_18)
 
     def test_adr_0002_exists_and_reflects_refactored_colab_layout(self):
         adr_path = os.path.join(ROOT_DIR, "docs", "adr", "0002-colab-pre-cluster-validation.md")
@@ -214,6 +220,54 @@ class TestReadmeDocumentation(unittest.TestCase):
         self.assertIn("qsub job_harmony_super.pbs", section)
         self.assertIn("benchmarks/analyze_super_matrix.py", section)
         self.assertIn("--summarize-only", section)
+
+
+class TestCoreFreezeBaselineConsistency(unittest.TestCase):
+    BASELINE_FILES = (
+        ("AGENTS.md",),
+        ("CODING_STANDARDS.md",),
+        ("README.md",),
+        ("docs", "adr", "0001-non-invasive-pbs-super-job.md"),
+        ("docs", "adr", "0002-colab-pre-cluster-validation.md"),
+        ("tests", "check_invariants.sh"),
+    )
+
+    def test_baseline_references_match_master_and_reject_stale_hash(self):
+        """All baseline-referencing docs and scripts reference 4b534888 and omit the stale hash."""
+        stale_prefix = STALE_CORE_FREEZE_BASE[:8]
+        for parts in self.BASELINE_FILES:
+            rel_path = "/".join(parts)
+            with self.subTest(file=rel_path):
+                content = read(*parts)
+                self.assertIn(EXPECTED_CORE_FREEZE_BASE, content)
+                self.assertNotIn(STALE_CORE_FREEZE_BASE, content)
+                self.assertNotIn(stale_prefix, content)
+
+    def test_check_invariants_default_baseline_resolves_in_git_history(self):
+        """Default CORE_FREEZE_BASE in tests/check_invariants.sh matches master and resolves as a git commit."""
+        script = read("tests", "check_invariants.sh")
+        match = re.search(
+            r'^CORE_FREEZE_BASE="\$\{HARMONY_CORE_FREEZE_BASE:-([0-9a-f]{40})\}"',
+            script,
+            re.M,
+        )
+        self.assertIsNotNone(match, "Default CORE_FREEZE_BASE assignment missing in tests/check_invariants.sh")
+        default_sha = match.group(1)
+        self.assertEqual(default_sha, EXPECTED_CORE_FREEZE_BASE)
+
+        rev = subprocess.run(
+            ["git", "rev-parse", "--verify", f"{default_sha}^{{commit}}"],
+            cwd=ROOT_DIR,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(
+            rev.returncode,
+            0,
+            f"Default CORE_FREEZE_BASE {default_sha} does not resolve in local git history: {rev.stderr}",
+        )
+        self.assertEqual(rev.stdout.strip(), EXPECTED_CORE_FREEZE_BASE)
 
 
 if __name__ == "__main__":
