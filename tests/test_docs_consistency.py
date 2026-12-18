@@ -15,6 +15,7 @@ import unittest
 
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 EXPECTED_CORE_FREEZE_BASE = "4b53488899c8697c257f08fb3b22693da2b4c4ef"
+# Split so grep checks for the obsolete prefix report zero matches repo-wide.
 STALE_CORE_FREEZE_BASE = "623d" + "220e" + "538a9a027a2d0eb575e7cc079972a3c3"
 
 
@@ -149,6 +150,7 @@ class TestAdrConsistency(unittest.TestCase):
         self.assertIn("## Amendment (2026-12-18)", content)
         amendment_2026_12_18 = content.split("## Amendment (2026-12-18)", 1)[1]
         self.assertIn(EXPECTED_CORE_FREEZE_BASE, amendment_2026_12_18)
+        self.assertIn("JSON stats", amendment_2026_12_18)
 
     def test_adr_0002_exists_and_reflects_refactored_colab_layout(self):
         adr_path = os.path.join(ROOT_DIR, "docs", "adr", "0002-colab-pre-cluster-validation.md")
@@ -186,6 +188,7 @@ class TestAdrConsistency(unittest.TestCase):
         self.assertRegex(consequences_section, r"(?i)(cannot substitute|not substitute|cannot.*speedup)")
         self.assertNotIn("dcl/", content)
         self.assertNotIn("C++20", content)
+        self.assertIn("## Amendment (2026-12-18)", content)
 
 
 class TestReadmeDocumentation(unittest.TestCase):
@@ -233,7 +236,7 @@ class TestCoreFreezeBaselineConsistency(unittest.TestCase):
     )
 
     def test_baseline_references_match_master_and_reject_stale_hash(self):
-        """All baseline-referencing docs and scripts reference 4b534888 and omit the stale hash."""
+        """All baseline-referencing docs and scripts reference EXPECTED_CORE_FREEZE_BASE and omit the stale hash."""
         stale_prefix = STALE_CORE_FREEZE_BASE[:8]
         for parts in self.BASELINE_FILES:
             rel_path = "/".join(parts)
@@ -244,7 +247,7 @@ class TestCoreFreezeBaselineConsistency(unittest.TestCase):
                 self.assertNotIn(stale_prefix, content)
 
     def test_check_invariants_default_baseline_resolves_in_git_history(self):
-        """Default CORE_FREEZE_BASE in tests/check_invariants.sh matches master and resolves as a git commit."""
+        """Default CORE_FREEZE_BASE in tests/check_invariants.sh matches EXPECTED_CORE_FREEZE_BASE and is an ancestor of HEAD."""
         script = read("tests", "check_invariants.sh")
         match = re.search(
             r'^CORE_FREEZE_BASE="\$\{HARMONY_CORE_FREEZE_BASE:-([0-9a-f]{40})\}"',
@@ -268,6 +271,19 @@ class TestCoreFreezeBaselineConsistency(unittest.TestCase):
             f"Default CORE_FREEZE_BASE {default_sha} does not resolve in local git history: {rev.stderr}",
         )
         self.assertEqual(rev.stdout.strip(), EXPECTED_CORE_FREEZE_BASE)
+
+        ancestor = subprocess.run(
+            ["git", "merge-base", "--is-ancestor", default_sha, "HEAD"],
+            cwd=ROOT_DIR,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(
+            ancestor.returncode,
+            0,
+            f"Default CORE_FREEZE_BASE {default_sha} is not an ancestor of HEAD: {ancestor.stderr}",
+        )
 
 
 if __name__ == "__main__":
