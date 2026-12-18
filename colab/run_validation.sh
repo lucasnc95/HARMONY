@@ -119,8 +119,8 @@ if [[ "${dry_run}" -eq 1 ]]; then
     echo "  - ${MPI_LAUNCHER} -np 2 $(resolve_test_bin test_hierarchical)"
     echo ""
     echo "[DRY-RUN] Phase 2: OpenCL Halo Integration"
-    echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_async_halo_opencl)"
-    echo "  - ${MPI_LAUNCHER} -np 2 $(resolve_test_bin test_async_halo_opencl)"
+    echo "  - ${MPI_LAUNCHER} -np 1 $(resolve_test_bin test_async_halo_opencl) --require-gpu"
+    echo "  - ${MPI_LAUNCHER} -np 2 $(resolve_test_bin test_async_halo_opencl) --require-gpu"
     echo ""
     echo "[DRY-RUN] Phase 3: Fast Benchmarks"
     echo "  - ${MPI_LAUNCHER} -np 2 ${BIN_DIR}/kneighbor --n ${BENCH_N} --iterations ${BENCH_STEPS} --balance-interval ${BENCH_INTERVAL} --balance-algo erad"
@@ -249,18 +249,19 @@ run_halo_check() {
     local log_file="${RUNS_DIR}/test_async_halo_opencl_np${ranks}.log"
     local rc=0
 
-    echo "--> Executing test_async_halo_opencl (-np ${ranks})..."
-    ${MPI_LAUNCHER} --allow-run-as-root --oversubscribe -np "${ranks}" "${halo_bin}" > "${log_file}" 2>&1 || rc=$?
+    echo "--> Executing test_async_halo_opencl --require-gpu (-np ${ranks})..."
+    ${MPI_LAUNCHER} --allow-run-as-root --oversubscribe -np "${ranks}" "${halo_bin}" --require-gpu > "${log_file}" 2>&1 || rc=$?
     if [[ $rc -eq 0 ]]; then
         printf -v "${status_var}" '%s' "PASS"
-        echo "    PASS: test_async_halo_opencl (-np ${ranks})"
-    elif [[ $rc -eq 77 ]]; then
-        printf -v "${status_var}" '%s' "SKIP"
-        echo "    SKIP: test_async_halo_opencl (-np ${ranks}, insufficient OpenCL GPUs)"
+        echo "    PASS: test_async_halo_opencl --require-gpu (-np ${ranks})"
     else
         printf -v "${status_var}" '%s' "FAIL"
         phase2_status="FAIL"
-        echo "    FAIL: test_async_halo_opencl (-np ${ranks}) exited with code ${rc}" >&2
+        if [[ $rc -eq 77 ]]; then
+            echo "    FAIL: test_async_halo_opencl --require-gpu (-np ${ranks}) exited with code 77 (SKIP rejected in fail-closed GPU mode)" >&2
+        else
+            echo "    FAIL: test_async_halo_opencl --require-gpu (-np ${ranks}) exited with code ${rc}" >&2
+        fi
         cat "${log_file}" >&2
         cleanup_on_error
         exit "${rc}"
@@ -290,6 +291,8 @@ run_benchmark_case() {
         cmd+=(--device "${BENCH_DEVICE}")
     fi
 
+    rm -f "${bench_csv}" "${bench_report_csv}"
+
     echo "--> Running ${bench} with 2 ranks (algo=${algo_lower}, N=${BENCH_N}, iterations=${BENCH_STEPS})..."
     "${cmd[@]}" > "${bench_log}" 2>&1 || bench_rc=$?
 
@@ -305,6 +308,20 @@ run_benchmark_case() {
         cleanup_on_error
         exit 1
     fi
+
+    local csv_spec csv_flag csv_path
+    for csv_spec in "--output-csv:${bench_csv}" "--report-csv:${bench_report_csv}"; do
+        csv_flag="${csv_spec%%:*}"
+        csv_path="${csv_spec#*:}"
+        if [[ ! -s "${csv_path}" ]]; then
+            printf -v "${status_var}" '%s' "FAIL"
+            phase3_status="FAIL"
+            echo "    FAIL: ${bench} (${algo_lower}) missing or empty ${csv_flag} artifact: ${csv_path}" >&2
+            cat "${bench_log}" >&2
+            cleanup_on_error
+            exit 1
+        fi
+    done
 
     printf -v "${status_var}" '%s' "PASS"
     echo "    PASS: ${bench} (${algo_lower}) completed and verified finite"
