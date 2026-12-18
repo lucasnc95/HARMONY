@@ -477,6 +477,224 @@ exit 0
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("Missing required binary", res.stderr + res.stdout)
 
+    def _create_mock_nvidia_smi(
+        self,
+        throttle_reason="0x0000000000000000",
+        gpu_name="Tesla T4",
+        temp="58",
+        util="74",
+        gfx_clk="1590",
+        mem_clk="5001",
+        power="48.5",
+        pid_log_file=None,
+    ):
+        """Creates a mock nvidia-smi in self.mock_bin for telemetry probe tests."""
+        path = os.path.join(self.mock_bin, "nvidia-smi")
+        pid_snippet = ""
+        if pid_log_file:
+            pid_snippet = f'echo "$$" >> "{pid_log_file}"\n'
+        script = f"""#!/usr/bin/env bash
+set -e
+{pid_snippet}if [[ "$*" == *"--query-gpu="* ]]; then
+    echo "2026/12/18 09:30:00.000, {gpu_name}, {temp}, {util}, {gfx_clk}, {mem_clk}, {power}, {throttle_reason}"
+    exit 0
+fi
+if [[ "$*" == *"--query-compute-apps="* ]]; then
+    exit 0
+fi
+exit 0
+"""
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(script)
+        st = os.stat(path)
+        os.chmod(path, st.st_mode | stat.S_IEXEC)
+        return path
+
+    def test_phase3_background_telemetry_sampling_and_idle_no_warning(self):
+        """Phase 3 must sample telemetry via telemetry_probe.sh into hardware_telemetry.log without false-positive throttling on idle."""
+        for reason in ("0x0000000000000000", "0x0000000000000001", "GpuIdle", "None"):
+            with self.subTest(throttle_reason=reason):
+                for entry in os.listdir(self.runs_dir):
+                    os.remove(os.path.join(self.runs_dir, entry))
+                self._create_mock_nvidia_smi(throttle_reason=reason)
+                res = self._run_validation(extra_env={"TELEMETRY_INTERVAL_S": "0.1"})
+                self.assertEqual(res.returncode, 0, f"Validation failed: {res.stderr}\n{res.stdout}")
+
+                telem_log = os.path.join(self.runs_dir, "hardware_telemetry.log")
+                self.assertTrue(os.path.exists(telem_log), "hardware_telemetry.log must be created in RUNS_DIR")
+                with open(telem_log, "r", encoding="utf-8") as f:
+                    telem_text = f.read()
+                self.assertIn("Tesla T4", telem_text)
+                self.assertIn(reason, telem_text)
+
+                status_path = os.path.join(self.runs_dir, "colab_status.json")
+                with open(status_path, "r", encoding="utf-8") as f:
+                    status_data = json.load(f)
+                self.assertEqual(status_data["status"], "PASS")
+                self.assertIn("telemetry", status_data)
+                telem = status_data["telemetry"]
+                self.assertEqual(telem["log_file"], telem_log)
+                self.assertGreaterEqual(telem["sample_count"], 1)
+                self.assertFalse(telem["throttling_detected"])
+                self.assertEqual(telem["throttle_reasons"], [])
+                self.assertIsNone(telem["warning"])
+
+    def _is_pid_alive(self, pid):
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+
+    def test_phase3_telemetry_cleanup_on_failure_and_err_trap(self):
+        """Background telemetry sampler and child processes must be terminated cleanly on failure and ERR trap."""
+        for mode in ("bench_fail", "err_trap"):
+            with self.subTest(mode=mode):
+                for entry in os.listdir(self.runs_dir):
+                    full = os.path.join(self.runs_dir, entry)
+                    if os.path.isdir(full):
+                        os.rmdir(full)
+                    else:
+                        os.remove(full)
+
+                pid_file = os.path.join(self.temp_dir.name, f"pids_{mode}.txt")
+                if os.path.exists(pid_file):
+                    os.remove(pid_file)
+
+                # Mock nvidia-smi that logs sampler/probe/sleep PIDs and stays busy briefly
+                smi_path = os.path.join(self.mock_bin, "nvidia-smi")
+                with open(smi_path, "w", encoding="utf-8") as f:
+                    f.write(
+                        f"""#!/usr/bin/env bash
+probe_pid="$PPID"
+sampler_pid="$(ps -o ppid= -p "$probe_pid" 2>/dev/null | tr -d '[:space:]')"
+echo "$$" >> "{pid_file}"
+echo "$probe_pid" >> "{pid_file}"
+[[ -n "$sampler_pid" ]] && echo "$sampler_pid" >> "{pid_file}"
+if [[ "$*" == *"--query-gpu="* ]]; then
+    echo "2026/12/18 09:30:00.000, Tesla T4, 58, 74, 1590, 5001, 48.5, 0x0000000000000000"
+    sleep 15 &
+    child_sleep=$!
+    echo "$child_sleep" >> "{pid_file}"
+    wait "$child_sleep"
+    exit 0
+fi
+exit 0
+"""
+                    )
+                os.chmod(smi_path, 0o755)
+
+                if mode == "bench_fail":
+                    self._create_mock_mpirun(fail_target="leanmd", fail_code=1)
+                else:
+                    self._create_mock_mpirun()
+                    # Creating a directory where rm -f expects a CSV triggers ERR trap during Phase 3
+                    os.makedirs(os.path.join(self.runs_dir, "leanmd_erad.csv"), exist_ok=True)
+
+                env = os.environ.copy()
+                env["PATH"] = f"{self.mock_bin}:{env['PATH']}"
+                env["INVOCATIONS_LOG"] = self.invocations_log
+                env["BIN_DIR"] = self.fake_bin_dir
+                env["TEST_BIN_DIR"] = self.fake_test_bin_dir
+                env["RUNS_DIR"] = self.runs_dir
+                env["TELEMETRY_INTERVAL_S"] = "30"
+
+                res = subprocess.run(
+                    ["bash", VALIDATION_SCRIPT],
+                    cwd=REPO_ROOT,
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                    timeout=8,
+                )
+                self.assertNotEqual(res.returncode, 0)
+
+                status_path = os.path.join(self.runs_dir, "colab_status.json")
+                self.assertTrue(os.path.exists(status_path))
+                with open(status_path, "r", encoding="utf-8") as f:
+                    status_data = json.load(f)
+                self.assertEqual(status_data["status"], "FAIL")
+
+                self.assertTrue(os.path.exists(pid_file), "Telemetry probe must have started")
+                with open(pid_file, "r", encoding="utf-8") as f:
+                    pids = sorted({int(line.strip()) for line in f if line.strip()})
+                self.assertGreater(len(pids), 0)
+                for pid in pids:
+                    self.assertFalse(
+                        self._is_pid_alive(pid),
+                        f"Orphaned telemetry process PID {pid} still alive after {mode}",
+                    )
+
+    def test_phase3_throttling_detection_and_reporting(self):
+        """Active non-idle clocks_throttle_reasons.active must set warning in colab_status.json and summary."""
+        cases = [
+            ("0x0000000000000004", "0x0000000000000004"),
+            ("0x0000000000000021", "0x0000000000000021"),
+            ("SwPowerCap", "SwPowerCap"),
+            ("GpuIdle, HwThermalSlowdown", "HwThermalSlowdown"),
+        ]
+        for smi_reason, expected_reason in cases:
+            with self.subTest(smi_reason=smi_reason):
+                for entry in os.listdir(self.runs_dir):
+                    os.remove(os.path.join(self.runs_dir, entry))
+                self._create_mock_nvidia_smi(throttle_reason=smi_reason)
+                res = self._run_validation(extra_env={"TELEMETRY_INTERVAL_S": "0.1"})
+                self.assertEqual(res.returncode, 0, f"Validation failed: {res.stderr}\n{res.stdout}")
+
+                status_path = os.path.join(self.runs_dir, "colab_status.json")
+                with open(status_path, "r", encoding="utf-8") as f:
+                    status_data = json.load(f)
+                self.assertEqual(status_data["status"], "PASS")
+                telem = status_data["telemetry"]
+                self.assertTrue(telem["throttling_detected"])
+                self.assertIn(expected_reason, telem["throttle_reasons"])
+                self.assertNotIn("GpuIdle", telem["throttle_reasons"])
+                self.assertIsNotNone(telem["warning"])
+                self.assertIn(expected_reason, telem["warning"])
+
+                combined = res.stdout + res.stderr
+                self.assertIn("WARNING", combined)
+                self.assertIn(expected_reason, combined)
+
+    def test_phase3_telemetry_unavailable_fallback_no_false_positive(self):
+        """Placeholder lines when nvidia-smi is unavailable must not trigger false throttling warnings."""
+        no_smi_probe = os.path.join(self.temp_dir.name, "probe_no_smi.sh")
+        with open(no_smi_probe, "w", encoding="utf-8") as f:
+            f.write(
+                """#!/usr/bin/env bash
+echo "localhost, 0, 2026-12-18 09:30:00, placeholder, N/A, N/A, N/A, N/A, N/A, [N/A] (nvidia-smi not available)"
+echo "# [compute-apps] host=localhost rank=0 shared_workload=none"
+"""
+            )
+        os.chmod(no_smi_probe, 0o755)
+        res = self._run_validation(
+            extra_env={
+                "TELEMETRY_PROBE_SCRIPT": no_smi_probe,
+                "TELEMETRY_INTERVAL_S": "0.1",
+            }
+        )
+        self.assertEqual(res.returncode, 0, f"Validation failed: {res.stderr}\n{res.stdout}")
+        status_path = os.path.join(self.runs_dir, "colab_status.json")
+        with open(status_path, "r", encoding="utf-8") as f:
+            status_data = json.load(f)
+        telem = status_data["telemetry"]
+        self.assertEqual(telem["sample_count"], 0)
+        self.assertFalse(telem["throttling_detected"])
+        self.assertEqual(telem["throttle_reasons"], [])
+        self.assertIsNone(telem["warning"])
+
+    def test_dry_run_mentions_telemetry_without_invoking_nvidia_smi(self):
+        """--dry-run must report Phase 3 telemetry plan without executing nvidia-smi or writing telemetry log."""
+        pid_file = os.path.join(self.temp_dir.name, "dry_run_smi.txt")
+        self._create_mock_nvidia_smi(pid_log_file=pid_file)
+        res = self._run_validation(args=["--dry-run"])
+        self.assertEqual(res.returncode, 0, f"Dry-run failed: {res.stderr}\n{res.stdout}")
+        self.assertIn("hardware_telemetry.log", res.stdout + res.stderr)
+        self.assertFalse(os.path.exists(pid_file))
+        self.assertFalse(os.path.exists(os.path.join(self.runs_dir, "hardware_telemetry.log")))
+
 
 if __name__ == "__main__":
     unittest.main()

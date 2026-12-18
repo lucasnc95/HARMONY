@@ -3,7 +3,7 @@
 # HARMONY Pre-Cluster Validation: Functional Tests and Fast Benchmarks
 # Three-phase validation runner for single-node Google Colab GPU environments.
 # ==============================================================================
-set -euo pipefail
+set -Eeuo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root_dir="$(cd "${script_dir}/.." && pwd)"
@@ -16,6 +16,8 @@ BENCH_STEPS="${BENCH_STEPS:-20}"
 BENCH_INTERVAL="${BENCH_INTERVAL:-5}"
 BENCH_N="${BENCH_N:-50000}"
 BENCH_DEVICE="${BENCH_DEVICE:-}"
+TELEMETRY_PROBE_SCRIPT="${TELEMETRY_PROBE_SCRIPT:-${root_dir}/benchmarks/telemetry_probe.sh}"
+TELEMETRY_INTERVAL_S="${TELEMETRY_INTERVAL_S:-1}"
 
 dry_run=0
 while [[ $# -gt 0 ]]; do
@@ -123,6 +125,7 @@ if [[ "${dry_run}" -eq 1 ]]; then
     echo "  - ${MPI_LAUNCHER} -np 2 $(resolve_test_bin test_async_halo_opencl) --require-gpu"
     echo ""
     echo "[DRY-RUN] Phase 3: Fast Benchmarks"
+    echo "  - Background telemetry: ${TELEMETRY_PROBE_SCRIPT} -> ${RUNS_DIR}/hardware_telemetry.log (interval=${TELEMETRY_INTERVAL_S}s)"
     echo "  - ${MPI_LAUNCHER} -np 2 ${BIN_DIR}/kneighbor --n ${BENCH_N} --iterations ${BENCH_STEPS} --balance-interval ${BENCH_INTERVAL} --balance-algo erad"
     echo "  - ${MPI_LAUNCHER} -np 2 ${BIN_DIR}/kneighbor --n ${BENCH_N} --iterations ${BENCH_STEPS} --balance-interval ${BENCH_INTERVAL} --balance-algo hwtopolb"
     echo "  - ${MPI_LAUNCHER} -np 2 ${BIN_DIR}/leanmd --n ${BENCH_N} --iterations ${BENCH_STEPS} --balance-interval ${BENCH_INTERVAL} --balance-algo erad"
@@ -167,16 +170,32 @@ kneighbor_hwtopolb_status="PENDING"
 leanmd_erad_status="PENDING"
 leanmd_hwtopolb_status="PENDING"
 
+TELEMETRY_PID=""
+TELEMETRY_LOG_FILE=""
+TELEMETRY_SAMPLE_COUNT=0
+TELEMETRY_THROTTLING_DETECTED="false"
+TELEMETRY_THROTTLE_REASONS_JSON="[]"
+TELEMETRY_WARNING=""
+
 write_status_json() {
     local current_status="$1"
     local status_file="${RUNS_DIR}/colab_status.json"
+    TELEMETRY_LOG_FILE="${TELEMETRY_LOG_FILE}" \
+    TELEMETRY_SAMPLE_COUNT="${TELEMETRY_SAMPLE_COUNT}" \
+    TELEMETRY_THROTTLING_DETECTED="${TELEMETRY_THROTTLING_DETECTED}" \
+    TELEMETRY_THROTTLE_REASONS_JSON="${TELEMETRY_THROTTLE_REASONS_JSON}" \
+    TELEMETRY_WARNING="${TELEMETRY_WARNING}" \
     python3 - "$current_status" \
         "$phase1_status" "$topo_status" "$algo_status" "$numa_status" "$contention_status" "$hierarchical_status" \
         "$phase2_status" "$halo_np1_status" "$halo_np2_status" \
         "$phase3_status" "$kneighbor_erad_status" "$kneighbor_hwtopolb_status" "$leanmd_erad_status" "$leanmd_hwtopolb_status" \
         "${RUNS_DIR}" "$(date -Iseconds 2>/dev/null || date)" "${status_file}" <<'PY'
 import json
+import os
 import sys
+
+throttle_reasons = json.loads(os.environ.get("TELEMETRY_THROTTLE_REASONS_JSON", "[]") or "[]")
+warning_raw = os.environ.get("TELEMETRY_WARNING", "")
 
 data = {
     "status": sys.argv[1],
@@ -202,6 +221,13 @@ data = {
             "leanmd_hwtopolb": sys.argv[15],
         },
     },
+    "telemetry": {
+        "log_file": os.environ.get("TELEMETRY_LOG_FILE", "") or None,
+        "sample_count": int(os.environ.get("TELEMETRY_SAMPLE_COUNT", "0") or "0"),
+        "throttling_detected": os.environ.get("TELEMETRY_THROTTLING_DETECTED", "false").lower() == "true",
+        "throttle_reasons": throttle_reasons,
+        "warning": warning_raw if warning_raw else None,
+    },
     "run_dir": sys.argv[16],
     "timestamp": sys.argv[17],
 }
@@ -210,12 +236,207 @@ with open(sys.argv[18], "w", encoding="utf-8") as f:
 PY
 }
 
+start_telemetry_sampler() {
+    local telemetry_log="${RUNS_DIR}/hardware_telemetry.log"
+    local probe_script="${TELEMETRY_PROBE_SCRIPT}"
+    local interval="${TELEMETRY_INTERVAL_S}"
+
+    TELEMETRY_LOG_FILE="${telemetry_log}"
+    : > "${telemetry_log}"
+
+    if [[ ! -f "${probe_script}" ]]; then
+        echo "# [telemetry-unavailable] reason=probe_script_missing path=${probe_script}" >> "${telemetry_log}"
+        return 0
+    fi
+
+    (
+        child_pid=""
+        cleanup_sampler() {
+            if [[ -n "${child_pid}" ]]; then
+                kill_process_tree "${child_pid}"
+            fi
+            exit 0
+        }
+        trap cleanup_sampler TERM INT HUP
+
+        while true; do
+            local now
+            now="$(date -u +"%Y-%m-%d %H:%M:%S" 2>/dev/null || date +"%Y-%m-%d %H:%M:%S")"
+            echo "# [telemetry] phase=phase3 timestamp=${now}" >> "${telemetry_log}"
+            bash "${probe_script}" >> "${telemetry_log}" 2>&1 &
+            child_pid=$!
+            wait "${child_pid}" 2>/dev/null || true
+            child_pid=""
+
+            sleep "${interval}" &
+            child_pid=$!
+            wait "${child_pid}" 2>/dev/null || break
+            child_pid=""
+        done
+    ) >/dev/null 2>&1 &
+    TELEMETRY_PID=$!
+}
+
+kill_process_tree() {
+    local root_pid="$1"
+    [[ -n "${root_pid}" ]] || return 0
+    local descendants=""
+    if command -v ps >/dev/null 2>&1; then
+        descendants="$(python3 - "${root_pid}" <<'PY' 2>/dev/null || true
+import subprocess
+import sys
+
+root = int(sys.argv[1])
+out = subprocess.check_output(["ps", "-eo", "pid=,ppid="], text=True)
+children = {}
+for line in out.splitlines():
+    parts = line.split()
+    if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+        pid, ppid = int(parts[0]), int(parts[1])
+        children.setdefault(ppid, []).append(pid)
+
+stack = list(children.get(root, []))
+desc = []
+while stack:
+    pid = stack.pop()
+    desc.append(str(pid))
+    stack.extend(children.get(pid, []))
+print(" ".join(reversed(desc)))
+PY
+)"
+    fi
+    if [[ -n "${descendants}" ]]; then
+        kill -TERM ${descendants} 2>/dev/null || true
+    fi
+    kill -TERM "${root_pid}" 2>/dev/null || true
+}
+
+stop_telemetry_sampler() {
+    local wait_first_sample="${1:-0}"
+    if [[ -z "${TELEMETRY_PID:-}" ]]; then
+        return 0
+    fi
+
+    if [[ "${wait_first_sample}" == "1" && -n "${TELEMETRY_LOG_FILE:-}" && -f "${TELEMETRY_LOG_FILE}" ]]; then
+        local waited=0
+        while [[ $waited -lt 10 ]] && kill -0 "${TELEMETRY_PID}" 2>/dev/null; do
+            if grep -qvE '^(#|$)' "${TELEMETRY_LOG_FILE}" 2>/dev/null; then
+                break
+            fi
+            sleep 0.05
+            waited=$((waited + 1))
+        done
+    fi
+
+    kill_process_tree "${TELEMETRY_PID}"
+    wait "${TELEMETRY_PID}" 2>/dev/null || true
+    TELEMETRY_PID=""
+}
+
+inspect_telemetry_throttling() {
+    local telemetry_log="${TELEMETRY_LOG_FILE:-${RUNS_DIR}/hardware_telemetry.log}"
+    if [[ ! -f "${telemetry_log}" ]]; then
+        TELEMETRY_SAMPLE_COUNT=0
+        TELEMETRY_THROTTLING_DETECTED="false"
+        TELEMETRY_THROTTLE_REASONS_JSON="[]"
+        TELEMETRY_WARNING=""
+        return 0
+    fi
+
+    local parsed
+    parsed="$(python3 - "${telemetry_log}" <<'PY'
+import json
+import re
+import sys
+
+log_path = sys.argv[1]
+benign_tokens = {
+    "",
+    "none",
+    "gpuidle",
+    "gpu_idle",
+    "gpu idle",
+    "not active",
+    "not supported",
+    "[not supported]",
+    "[n/a]",
+    "n/a",
+}
+
+sample_count = 0
+active_reasons = []
+seen = set()
+
+with open(log_path, encoding="utf-8", errors="replace") as f:
+    for raw_line in f:
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) >= 10 and parts[1].isdigit():
+            gpu_name = parts[3]
+            throttle_raw = ", ".join(parts[9:]).strip()
+        elif len(parts) >= 8:
+            gpu_name = parts[1]
+            throttle_raw = ", ".join(parts[7:]).strip()
+        else:
+            continue
+
+        if gpu_name.lower() == "placeholder" or throttle_raw.startswith("[N/A]"):
+            continue
+
+        sample_count += 1
+        for token in re.split(r"[,|]+", throttle_raw):
+            tok = token.strip()
+            if not tok:
+                continue
+            if re.match(r"^0x[0-9a-fA-F]+$", tok):
+                mask = int(tok, 16)
+                if (mask & ~0x1) != 0 and tok not in seen:
+                    seen.add(tok)
+                    active_reasons.append(tok)
+            elif tok.lower() not in benign_tokens and tok not in seen:
+                seen.add(tok)
+                active_reasons.append(tok)
+
+throttled = len(active_reasons) > 0
+warning = (
+    f"WARNING: Active GPU clock throttling detected during Phase 3: {', '.join(active_reasons)}"
+    if throttled
+    else ""
+)
+print(sample_count)
+print("true" if throttled else "false")
+print(json.dumps(active_reasons))
+print(warning)
+PY
+)"
+
+    local lines=()
+    mapfile -t lines <<< "${parsed}"
+    TELEMETRY_SAMPLE_COUNT="${lines[0]:-0}"
+    TELEMETRY_THROTTLING_DETECTED="${lines[1]:-false}"
+    TELEMETRY_THROTTLE_REASONS_JSON="${lines[2]:-[]}"
+    TELEMETRY_WARNING="${lines[3]:-}"
+}
+
 cleanup_on_error() {
+    stop_telemetry_sampler 0
+    inspect_telemetry_throttling
     write_status_json "FAIL"
     echo "" >&2
     echo "=== [Pre-Cluster Validation] FAILED: Execution aborted due to an error ===" >&2
+    if [[ -n "${TELEMETRY_WARNING}" ]]; then
+        echo "${TELEMETRY_WARNING}" >&2
+    fi
+}
+cleanup_on_exit() {
+    stop_telemetry_sampler 0
 }
 trap cleanup_on_error ERR
+trap cleanup_on_exit EXIT
+trap 'stop_telemetry_sampler 0; exit 130' INT
+trap 'stop_telemetry_sampler 0; exit 143' TERM
 
 run_unit_test() {
     local test_name="$1"
@@ -341,10 +562,13 @@ run_halo_check 2 "halo_np2_status"
 phase2_status="PASS"
 
 echo "=== [Pre-Cluster Validation] Phase 3: Fast Benchmarks (erad & hwtopolb) ==="
+start_telemetry_sampler
 run_benchmark_case "kneighbor" "erad" "kneighbor_erad_status"
 run_benchmark_case "kneighbor" "hwtopolb" "kneighbor_hwtopolb_status"
 run_benchmark_case "leanmd" "erad" "leanmd_erad_status"
 run_benchmark_case "leanmd" "hwtopolb" "leanmd_hwtopolb_status"
+stop_telemetry_sampler 1
+inspect_telemetry_throttling
 phase3_status="PASS"
 
 write_status_json "PASS"
@@ -367,6 +591,13 @@ echo "  - kneighbor (erad):              ${kneighbor_erad_status}"
 echo "  - kneighbor (hwtopolb):          ${kneighbor_hwtopolb_status}"
 echo "  - leanmd (erad):                 ${leanmd_erad_status}"
 echo "  - leanmd (hwtopolb):             ${leanmd_hwtopolb_status}"
+echo "Phase 3 GPU Telemetry:             ${TELEMETRY_SAMPLE_COUNT} sample(s) -> ${TELEMETRY_LOG_FILE}"
+if [[ "${TELEMETRY_THROTTLING_DETECTED}" == "true" ]]; then
+    echo "GPU Clock Throttling:              WARNING (${TELEMETRY_THROTTLE_REASONS_JSON})"
+    echo "${TELEMETRY_WARNING}" >&2
+else
+    echo "GPU Clock Throttling:              NONE"
+fi
 echo "========================================================================"
 echo "Artifacts and logs saved in: ${RUNS_DIR}"
 echo "Status file emitted at:     ${RUNS_DIR}/colab_status.json"
