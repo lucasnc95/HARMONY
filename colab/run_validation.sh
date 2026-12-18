@@ -295,37 +295,26 @@ start_telemetry_sampler() {
         return 0
     fi
 
-    (
-        child_pid=""
-        cleanup_sampler() {
-            if [[ -n "${child_pid}" ]]; then
-                kill_process_tree "${child_pid}"
-            fi
-            exit 0
-        }
-        trap cleanup_sampler TERM INT HUP
-
-        while true; do
-            local now
-            now="$(date -u +"%Y-%m-%d %H:%M:%S" 2>/dev/null || date +"%Y-%m-%d %H:%M:%S")"
-            echo "# [telemetry] phase=phase3 timestamp=${now}" >> "${telemetry_log}"
-            bash "${probe_script}" >> "${telemetry_log}" 2>&1 &
-            child_pid=$!
-            wait "${child_pid}" 2>/dev/null || true
-            child_pid=""
-
-            sleep "${interval}" &
-            child_pid=$!
-            wait "${child_pid}" 2>/dev/null || break
-            child_pid=""
-        done
-    ) >/dev/null 2>&1 &
+    python3 -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
+        bash -c '
+            probe_script="$1"
+            telemetry_log="$2"
+            interval="$3"
+            trap "exit 0" TERM INT HUP
+            while true; do
+                now="$(date -u +"%Y-%m-%d %H:%M:%S" 2>/dev/null || date +"%Y-%m-%d %H:%M:%S")"
+                echo "# [telemetry] phase=phase3 timestamp=${now}" >> "${telemetry_log}"
+                bash "${probe_script}" >> "${telemetry_log}" 2>&1 || true
+                sleep "${interval}" || break
+            done
+        ' _ "${probe_script}" "${telemetry_log}" "${interval}" >/dev/null 2>&1 &
     TELEMETRY_PID=$!
 }
 
 kill_process_tree() {
     local root_pid="$1"
     [[ -n "${root_pid}" ]] || return 0
+    kill -TERM -- -"${root_pid}" 2>/dev/null || true
     local descendants=""
     if command -v ps >/dev/null 2>&1; then
         descendants="$(python3 - "${root_pid}" <<'PY' 2>/dev/null || true
@@ -376,6 +365,7 @@ stop_telemetry_sampler() {
 
     kill_process_tree "${TELEMETRY_PID}"
     wait "${TELEMETRY_PID}" 2>/dev/null || true
+    kill -TERM -- -"${TELEMETRY_PID}" 2>/dev/null || true
     TELEMETRY_PID=""
 }
 

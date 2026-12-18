@@ -602,8 +602,10 @@ exit 0
                         os.remove(full)
 
                 pid_file = os.path.join(self.temp_dir.name, f"pids_{mode}.txt")
-                if os.path.exists(pid_file):
-                    os.remove(pid_file)
+                ready_file = os.path.join(self.temp_dir.name, f"probe_ready_{mode}.flag")
+                for p in (pid_file, ready_file):
+                    if os.path.exists(p):
+                        os.remove(p)
 
                 # Mock nvidia-smi that logs sampler/probe/sleep PIDs and stays busy briefly
                 smi_path = os.path.join(self.mock_bin, "nvidia-smi")
@@ -620,6 +622,7 @@ if [[ "$*" == *"--query-gpu="* ]]; then
     sleep 15 &
     child_sleep=$!
     echo "$child_sleep" >> "{pid_file}"
+    : > "{ready_file}"
     wait "$child_sleep"
     exit 0
 fi
@@ -634,6 +637,24 @@ exit 0
                     self._create_mock_mpirun()
                     # Creating a directory where rm -f expects a CSV triggers ERR trap during Phase 3
                     os.makedirs(os.path.join(self.runs_dir, "leanmd_erad.csv"), exist_ok=True)
+
+                # Wrap mock mpirun so kneighbor waits until the telemetry probe is actively running
+                mpirun_path = os.path.join(self.mock_bin, "mpirun")
+                mpirun_inner = os.path.join(self.mock_bin, "mpirun_inner")
+                os.replace(mpirun_path, mpirun_inner)
+                with open(mpirun_path, "w", encoding="utf-8") as f:
+                    f.write(
+                        f"""#!/usr/bin/env bash
+if [[ "$*" == *"kneighbor"* ]]; then
+    for _ in $(seq 1 150); do
+        [[ -f "{ready_file}" ]] && break
+        sleep 0.02
+    done
+fi
+exec "{mpirun_inner}" "$@"
+"""
+                    )
+                os.chmod(mpirun_path, 0o755)
 
                 env = os.environ.copy()
                 env["PATH"] = f"{self.mock_bin}:{env['PATH']}"
