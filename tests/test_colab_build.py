@@ -11,12 +11,21 @@ BUILD_SCRIPT = os.path.join(REPO_ROOT, "colab", "build.sh")
 
 EXPECTED_BINARIES = [
     "topo_probe",
+    "migration_profiler",
     "kneighbor",
     "leanmd",
 ]
 EXPECTED_TEST_BINARIES = [
     "test_topo_metrics",
     "test_algorithms",
+    "test_numa_cost",
+    "test_contention_power",
+    "test_hierarchical",
+    "test_0_elements",
+    "test_benchmarks",
+    "test_hierarchical_1gpu",
+    "test_runtime_simulated",
+    "test_probe_runtime_integration",
     "test_async_halo_opencl",
 ]
 
@@ -36,14 +45,19 @@ class TestColabBuild(unittest.TestCase):
     def tearDown(self):
         self.temp_dir.cleanup()
 
-    def _create_mock_build(self, exit_code: int = 0, create_binaries: bool = True):
+    def _create_mock_build(self, exit_code: int = 0, create_binaries: bool = True, omit_binaries=None):
+        omit = set(omit_binaries or [])
         create_block = ""
         if create_binaries:
             lines = []
             for b in EXPECTED_BINARIES:
+                if b in omit:
+                    continue
                 p = os.path.join(self.bin_dir, b)
                 lines.append(f'printf "#!/bin/sh\\nexit 0\\n" > "{p}" && chmod +x "{p}"')
             for tb in EXPECTED_TEST_BINARIES:
+                if tb in omit:
+                    continue
                 p = os.path.join(self.test_bin_dir, tb)
                 lines.append(f'printf "#!/bin/sh\\nexit 0\\n" > "{p}" && chmod +x "{p}"')
             create_block = "\n".join(lines)
@@ -183,6 +197,157 @@ exit {exit_code}
         res = self._run_build(extra_env={"BUILD_SCRIPT": self.mock_build})
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("Missing", res.stderr + res.stdout)
+
+    def test_fails_when_migration_profiler_missing(self):
+        """Should fail when migration_profiler is missing even if other binaries exist."""
+        self._create_mock_build(exit_code=0, create_binaries=True, omit_binaries={"migration_profiler"})
+        res = self._run_build(extra_env={"BUILD_SCRIPT": self.mock_build})
+        self.assertNotEqual(res.returncode, 0)
+        combined = res.stderr + res.stdout
+        self.assertIn("Missing", combined)
+        self.assertIn("migration_profiler", combined)
+
+    def test_fails_when_migration_profiler_not_executable(self):
+        """Should fail when migration_profiler exists but lacks executable permission."""
+        mp_path = os.path.join(self.bin_dir, "migration_profiler")
+        self._create_mock_build(exit_code=0, create_binaries=True, omit_binaries={"migration_profiler"})
+        with open(mp_path, "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\nexit 0\n")
+        os.chmod(mp_path, 0o644)
+        res = self._run_build(extra_env={"BUILD_SCRIPT": self.mock_build})
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("migration_profiler", res.stderr + res.stdout)
+
+    def test_fails_when_expanded_test_binary_missing(self):
+        """Should fail when any newly covered C++ test binary is missing after build."""
+        for tb in (
+            "test_0_elements",
+            "test_benchmarks",
+            "test_hierarchical_1gpu",
+            "test_runtime_simulated",
+            "test_probe_runtime_integration",
+        ):
+            with self.subTest(test_binary=tb):
+                for entry in os.listdir(self.test_bin_dir):
+                    os.remove(os.path.join(self.test_bin_dir, entry))
+                self._create_mock_build(exit_code=0, create_binaries=True, omit_binaries={tb})
+                res = self._run_build(extra_env={"BUILD_SCRIPT": self.mock_build})
+                self.assertNotEqual(res.returncode, 0, f"Expected failure when {tb} is missing")
+                self.assertIn(tb, res.stderr + res.stdout)
+
+    def test_examples_dry_run_displays_target_and_binaries(self):
+        """--examples --dry-run must display the examples target and all expected example binaries."""
+        examples_dir = os.path.join(self.temp_dir.name, "examples")
+        os.makedirs(examples_dir, exist_ok=True)
+        self._create_mock_build()
+        res = self._run_build(
+            args=["--examples", "--dry-run"],
+            extra_env={
+                "BUILD_SCRIPT": self.mock_build,
+                "EXAMPLES_DIR": examples_dir,
+            },
+        )
+        self.assertEqual(res.returncode, 0, f"Dry-run failed: {res.stderr}\n{res.stdout}")
+        combined = res.stdout + res.stderr
+        self.assertIn("[DRY-RUN]", combined)
+        self.assertIn("examples", combined)
+        for rel_bin in (
+            "quickstart_stencil1d/bin/quickstart_stencil1d",
+            "multi_kernel/bin/multi_kernel",
+            "his/bin/his",
+            "his/bin/his_snapshots",
+            "stencil2d/bin/stencil2d",
+            "cardiac_tissue/bin/cardiac_tissue",
+            "cardiac_tissue/bin/cardiac_snapshots",
+        ):
+            self.assertIn(rel_bin, combined)
+        self.assertFalse(os.path.exists(self.log_file), "Build script must not run during --dry-run")
+
+    def test_examples_flag_and_env_invoke_build_sh_and_verify_binaries(self):
+        """--examples and COLAB_BUILD_EXAMPLES=1 must pass examples to ./build.sh and verify binaries."""
+        example_rel_bins = (
+            "quickstart_stencil1d/bin/quickstart_stencil1d",
+            "multi_kernel/bin/multi_kernel",
+            "his/bin/his",
+            "his/bin/his_snapshots",
+            "stencil2d/bin/stencil2d",
+            "cardiac_tissue/bin/cardiac_tissue",
+            "cardiac_tissue/bin/cardiac_snapshots",
+        )
+        for mode, args, extra_flag in (
+            ("cli", ["--examples"], {}),
+            ("env", [], {"COLAB_BUILD_EXAMPLES": "1"}),
+        ):
+            with self.subTest(mode=mode):
+                examples_dir = os.path.join(self.temp_dir.name, f"examples_{mode}")
+                os.makedirs(examples_dir, exist_ok=True)
+                self._create_mock_build()
+                # Extend mock_build to also emit the compiled example binaries
+                with open(self.mock_build, "r", encoding="utf-8") as f:
+                    mock_src = f.read()
+                create_ex = []
+                for rel in example_rel_bins:
+                    full = os.path.join(examples_dir, rel)
+                    create_ex.append(f'mkdir -p "{os.path.dirname(full)}"')
+                    create_ex.append(f'printf "#!/bin/sh\\nexit 0\\n" > "{full}" && chmod +x "{full}"')
+                mock_src = mock_src.replace(
+                    "exit 0\n",
+                    "\n".join(create_ex) + "\nexit 0\n",
+                )
+                with open(self.mock_build, "w", encoding="utf-8") as f:
+                    f.write(mock_src)
+                os.chmod(self.mock_build, 0o755)
+
+                if os.path.exists(self.log_file):
+                    os.remove(self.log_file)
+                env = {"BUILD_SCRIPT": self.mock_build, "EXAMPLES_DIR": examples_dir, **extra_flag}
+                res = self._run_build(args=args, extra_env=env)
+                self.assertEqual(res.returncode, 0, f"Examples build ({mode}) failed: {res.stderr}\n{res.stdout}")
+                with open(self.log_file, "r", encoding="utf-8") as f:
+                    record = json.load(f)
+                for target in ("lib", "tools", "benchmarks", "tests", "examples"):
+                    self.assertIn(target, record["args"])
+
+    def test_examples_build_fails_when_example_binary_missing(self):
+        """--examples must fail if any compiled example binary is missing or not executable."""
+        example_rel_bins = (
+            "quickstart_stencil1d/bin/quickstart_stencil1d",
+            "multi_kernel/bin/multi_kernel",
+            "his/bin/his",
+            "his/bin/his_snapshots",
+            "stencil2d/bin/stencil2d",
+            "cardiac_tissue/bin/cardiac_tissue",
+            "cardiac_tissue/bin/cardiac_snapshots",
+        )
+        for missing_rel in ("his/bin/his_snapshots", "cardiac_tissue/bin/cardiac_snapshots", "stencil2d/bin/stencil2d"):
+            with self.subTest(missing=missing_rel):
+                examples_dir = os.path.join(self.temp_dir.name, "examples_missing")
+                if os.path.exists(examples_dir):
+                    for root_p, _, files_p in os.walk(examples_dir):
+                        for fn in files_p:
+                            os.remove(os.path.join(root_p, fn))
+                os.makedirs(examples_dir, exist_ok=True)
+                self._create_mock_build()
+                with open(self.mock_build, "r", encoding="utf-8") as f:
+                    mock_src = f.read()
+                create_ex = []
+                for rel in example_rel_bins:
+                    if rel == missing_rel:
+                        continue
+                    full = os.path.join(examples_dir, rel)
+                    create_ex.append(f'mkdir -p "{os.path.dirname(full)}"')
+                    create_ex.append(f'printf "#!/bin/sh\\nexit 0\\n" > "{full}" && chmod +x "{full}"')
+                mock_src = mock_src.replace("exit 0\n", "\n".join(create_ex) + "\nexit 0\n")
+                with open(self.mock_build, "w", encoding="utf-8") as f:
+                    f.write(mock_src)
+                os.chmod(self.mock_build, 0o755)
+
+                res = self._run_build(
+                    args=["--examples"],
+                    extra_env={"BUILD_SCRIPT": self.mock_build, "EXAMPLES_DIR": examples_dir},
+                )
+                self.assertNotEqual(res.returncode, 0, f"Expected failure when {missing_rel} is missing")
+                self.assertIn(os.path.basename(missing_rel), res.stderr + res.stdout)
 
 
 if __name__ == "__main__":

@@ -192,10 +192,32 @@ class TestReadmeDocumentation(unittest.TestCase):
     def test_readme_open_in_colab_badge(self):
         readme = read("README.md")
         badge_img = "https://colab.research.google.com/assets/colab-badge.svg"
-        target_link = "https://colab.research.google.com/github/lispz1610/HARMONY/blob/feature/migrate-to-upstream-harmony/colab/harmony_colab.ipynb"
+        target_link = "https://colab.research.google.com/github/lucasnc95/HARMONY/blob/master/colab/harmony_colab.ipynb"
         top_lines = "\n".join(readme.splitlines()[:40])
         self.assertIn(badge_img, top_lines)
         self.assertIn(target_link, top_lines)
+
+    def test_no_stale_fork_or_branch_references_in_repository(self):
+        stale_terms = (
+            "lispz" + "1610",
+            "feature/migrate-to-" + "upstream-harmony",
+        )
+        skip_dirs = {".git", "__pycache__", "bin", "lib"}
+        skip_exts = {".pyc", ".o", ".a", ".so"}
+        offenders = []
+        for dirpath, dirnames, filenames in os.walk(ROOT_DIR):
+            dirnames[:] = [d for d in dirnames if d not in skip_dirs]
+            for filename in filenames:
+                if os.path.splitext(filename)[1] in skip_exts:
+                    continue
+                full_path = os.path.join(dirpath, filename)
+                rel_path = os.path.relpath(full_path, ROOT_DIR)
+                with open(full_path, encoding="utf-8", errors="ignore") as handle:
+                    for line_no, line in enumerate(handle, 1):
+                        for term in stale_terms:
+                            if term in line:
+                                offenders.append(f"{rel_path}:{line_no}: {term}")
+        self.assertEqual(offenders, [])
 
     def test_readme_pre_cluster_validation_section(self):
         readme = read("README.md")
