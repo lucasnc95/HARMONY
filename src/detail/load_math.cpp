@@ -447,7 +447,7 @@ double compute_partition_capacities(
         use_contention_adjustment && metrics != nullptr && !metrics->memory_contention_factor.empty();
     double total_capacity = 0.0;
     for (std::size_t i = 0; i < n; ++i) {
-        if (partitions[i].element_count == 0 || times[i] <= 1.0e-12) continue;
+        if (partitions[i].element_count == 0 || !std::isfinite(times[i]) || times[i] <= 1.0e-12) continue;
         double cap = static_cast<double>(partitions[i].element_count) / times[i];
         if (apply_contention) {
             const int dev_idx = (partitions[i].device_global_index >= 0)

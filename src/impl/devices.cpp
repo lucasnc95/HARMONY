@@ -131,6 +131,16 @@ void Runtime::Impl::clear_runtime_state() {
     adaptive_prev_shares_.clear();
     adaptive_skew_bits_ = 0;
     adaptive_last_skew_window_.clear();
+    adaptive_verify_pending_ = false;
+    adaptive_last_was_rollback_ = false;
+    prev_partitions_.clear();
+    adaptive_prev_elements_.clear();
+    adaptive_prev_iter_times_.clear();
+    adaptive_t_max_before_ = 0.0;
+    adaptive_boundary_cooldown_dir_.clear();
+    adaptive_boundary_cooldown_until_.clear();
+    adaptive_damping_active_ = false;
+    adaptive_cached_capacities_.clear();
     run_header_printed_ = false;
     balance_policy_.reset();
     topo_metrics_.reset();

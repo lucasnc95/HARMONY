@@ -625,7 +625,7 @@ void Runtime::Impl::maybe_balance_after_step(const ExecutionStep& step) {
         reset_balance_window_events();
         record.reason = "no proportional field to move";
     } else if (is_adaptive) {
-        record.applied = maybe_rebalance_adaptive(fields, policy, record, adaptive_elapsed_window);
+        record.applied = maybe_rebalance_adaptive(fields, policy, record, adaptive_elapsed_window, step.halos);
     } else {
         record.applied = is_threshold ? maybe_rebalance_from_timings(fields, policy, record)
                                       : maybe_rebalance_profiled(fields, policy, record);
