@@ -177,7 +177,7 @@ clinfo_full="$(clinfo 2>&1)" || true
 has_gpu_device=0
 
 # Check CL_DEVICE_TYPE_GPU or GPU in Device Type field
-if echo "${clinfo_full}" | grep -Ei "Device Type\s*:\s*.*(GPU|CL_DEVICE_TYPE_GPU)" >/dev/null 2>&1; then
+if echo "${clinfo_full}" | grep -Ei "Device Type\s*:?\s*.*(GPU|CL_DEVICE_TYPE_GPU)" >/dev/null 2>&1; then
     has_gpu_device=1
 fi
 
@@ -199,7 +199,10 @@ fi
 
 if [[ "${enable_cpu_opencl}" -eq 1 ]]; then
     has_cpu_device=0
-    if echo "${clinfo_full}" | grep -Ei "Device Type\s*:\s*.*(CPU|CL_DEVICE_TYPE_CPU)" >/dev/null 2>&1; then
+    if echo "${clinfo_full}" | grep -Ei "Device Type\s*:?\s*.*(CPU|CL_DEVICE_TYPE_CPU)" >/dev/null 2>&1; then
+        has_cpu_device=1
+    fi
+    if [ "${has_cpu_device}" -eq 0 ] && echo "${clinfo_list}" | grep -Eqi "pocl|portable computing language|pthread|\bcpu\b"; then
         has_cpu_device=1
     fi
     if [ "${has_cpu_device}" -eq 0 ]; then

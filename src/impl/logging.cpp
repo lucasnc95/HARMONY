@@ -356,8 +356,14 @@ void Runtime::Impl::print_run_header(const ExecutionStep& step) {
                           : "on");
         }
         const std::string interval = detail::format_count(static_cast<std::size_t>(std::max(1, p.interval)));
+        const std::size_t effective_warmup =
+            p.warmup > 0 ? static_cast<std::size_t>(p.warmup)
+                         : (p.mode == BalanceMode::adaptive ? std::size_t{10} : std::size_t{0});
         key_value(out, "Warm-up probe",
-                  p.warmup > 0 ? "iteration " + detail::format_count(static_cast<std::size_t>(p.warmup)) : "none");
+                  effective_warmup > 0
+                      ? "iteration " + detail::format_count(effective_warmup) +
+                            (p.warmup == 0 ? " (default)" : "")
+                      : "none");
         key_value(out, "Balancing schedule",
                   p.mode == BalanceMode::adaptive
                       ? "AIMD geometric (warmup -> polish -> backoff)"

@@ -863,7 +863,7 @@ tissues only) and reports the verification.
 | `--dv-max` / `--ca-tol` | `0.005` / `2e-5` | substep tolerances (smaller = heavier) |
 | `--min-substeps` / `--max-substeps` | `1` / `1000` | substep limits |
 | `--precision` | `float` | `float` or `double` |
-| `--balance-mode` / `--balance-strategy` | `dynamic` / `threshold` | as in HIS |
+| `--balance-mode` / `--balance-strategy` | `dynamic` / `threshold` | as in HIS (`off`, `static`, `dynamic` or `adaptive`) |
 | `--rebalance-interval` / `--rebalance-threshold` | `200` steps / `0.01` | |
 | `--balance-warmup` | `0` (none) | step of the warm-up probe |
 | `--device` | `all` | `all`, `gpu` or `cpu`: OpenCL devices used |
@@ -886,7 +886,7 @@ mpirun -np 2 examples/his/bin/his --x 50 --y 50 --z 3200 --iterations 10000 \
 | `--x --y --z` | `50 50 3200` | mesh dimensions |
 | `--iterations` | `10000` | time steps |
 | `--precision` | `float` | `float` or `double` |
-| `--balance-mode` | `dynamic` | `off`, `static` or `dynamic` |
+| `--balance-mode` | `dynamic` | `off`, `static`, `dynamic` or `adaptive` |
 | `--balance-strategy` | `threshold` | `threshold` or `profiled` |
 | `--rebalance-interval` | `1000` | iterations between attempts |
 | `--balance-warmup` | `0` (none) | iteration of the warm-up probe |
@@ -935,7 +935,7 @@ comparison of the results (they must be bit-identical).
 | `--precision` | `float` | `float` or `double` (both versions) |
 | `--flop-repeat` / `--chains` | `64` / `1` | the floating-point loop of `lu`/`map` does 4 × `flop-repeat` × `chains` operations per element. With 1 chain each work-item only has dependent operations, which favours GPUs; with 4 chains a CPU can fill its vector units |
 | `--device` | `all` | `all`, `gpu` or `cpu` |
-| `--balance-mode` / `--balance-strategy` | `off` / `profiled` | balancing (HARMONY only) |
+| `--balance-mode` / `--balance-strategy` | `off` / `profiled` | balancing (HARMONY only; `off`, `static`, `dynamic` or `adaptive`) |
 | `--rebalance-interval` / `--balance-warmup` / `--rebalance-threshold` / `--profiling-file` | | as in the other examples |
 | `--halo-sync` | `overlap` | `overlap`, `local` or `global` (HARMONY only) |
 | `--timing-file` | — | appends the wall time (with `--impl both`: HARMONY and MPI+OpenCL) |
@@ -1037,9 +1037,10 @@ Run Pre-Cluster Validation in two ways:
 1. **Interactive Notebook (1-click)**:
    Open [`colab/harmony_colab.ipynb`](colab/harmony_colab.ipynb) via the Colab badge at the top of this README, select a GPU runtime (`Runtime -> Change runtime type -> T4 GPU`), and run the cells sequentially.
 2. **Modular CLI Scripts**:
-   - `bash colab/bootstrap.sh`: Provisions Open MPI, OpenCL headers, ICD loader, and `clinfo`, and verifies an OpenCL GPU via `nvidia-smi` and `clinfo` (rejecting CPU-only fallback).
-   - `bash colab/build.sh`: Compiles `lib/libharmony.a`, `bin/topo_probe`, `bin/kneighbor`, `bin/leanmd`, and `tests/bin/test_*` via `./build.sh lib tools benchmarks tests`.
+   - `bash colab/bootstrap.sh [--with-cpu-opencl]`: Provisions Open MPI, OpenCL headers, ICD loader, and `clinfo`, and verifies an OpenCL GPU via `nvidia-smi` and `clinfo` (rejecting CPU-only fallback). Pass `--with-cpu-opencl` (or `COLAB_ENABLE_CPU_OPENCL=1`) to also install and verify an OpenCL CPU ICD (`pocl-opencl-icd`) for heterogeneous GPU+CPU runs.
+   - `bash colab/build.sh [--all]`: Compiles `lib/libharmony.a`, `bin/topo_probe`, `bin/kneighbor`, `bin/leanmd`, and `tests/bin/test_*` via `./build.sh lib tools benchmarks tests`. Pass `--all` (or `COLAB_BUILD_ALL=1`) to run the unified `./build.sh all` target including the scientific examples.
    - `bash colab/run_validation.sh`: Executes the 3-phase validation suite (Phase 1 R1-R5 unit tests, Phase 2 1- and 2-rank `tests/bin/test_async_halo_opencl`, Phase 3 short `bin/kneighbor` and `bin/leanmd` runs under `erad` and `hwtopolb`), writing logs and `colab_status.json`.
+   - `bash colab/run_comparative_benchmarks.sh`: Runs scaled-for-Colab comparative baseline-vs-`adaptive` Pre-Cluster Validation across the scientific examples (`his`, `ocean`, `lu`, `map`, `cardiac`) plus `kneighbor` and `leanmd` using untimed warm-ups and paired Unprofiled Repetitions (Rotated Matrix or policy A/B/A Test), with optional `--baseline-ref` A/B worktree comparison; writes `comparative_summary.csv` and `comparative_summary.json`.
 
 ### Super Job Variance Investigation Workflow
 

@@ -5,7 +5,7 @@ Supports:
   plus kneighbor and leanmd across configurable MPI rank counts and heterogeneous GPU+CPU OpenCL.
 - Comparing baseline policies (off, static_threshold, static_profiled, dynamic_threshold,
   dynamic_profiled) against adaptive, with optional A/B binary comparison via --baseline-ref.
-- Untimed warm-up followed by paired Unprofiled Repetitions using Rotated Matrix or A/B/A Test ordering.
+- Untimed warm-up followed by paired Unprofiled Repetitions using Rotated Matrix or policy A/B/A Test ordering.
 - Structured CSV and JSON summary artifacts capturing wall_time_s, migration_count, bytes_moved,
   peak_step_time_s, and numerical verification status.
 
@@ -330,7 +330,8 @@ def _order_arms_for_repetition(
         rotated = list(arms[shift:]) + list(arms[:shift])
         return [(v, g, p, "") for v, g, p in rotated]
 
-    # A/B/A Test ordering: pair each baseline arm (A) with the target adaptive arm (B) as A1 -> B -> A2.
+    # Policy A/B/A Test ordering (distinct from GLOSSARY ERAD -> HWTOPOLB -> ERAD A/B/A):
+    # pair each baseline arm (A) with the target adaptive arm (B) as A1 -> B -> A2.
     # If no adaptive arm is present, alternate the first two arms as A1 -> B -> A2.
     adaptive_arms = [a for a in arms if a[2] == "adaptive"]
     baseline_arms = [a for a in arms if a[2] != "adaptive"]
@@ -485,7 +486,7 @@ def build_comparative_manifest(
                 })
                 run_index += 1
 
-                # 2. Paired Unprofiled Repetitions in Rotated Matrix or A/B/A Test order.
+                # 2. Paired Unprofiled Repetitions in Rotated Matrix or policy A/B/A Test order.
                 for rep in range(repetitions):
                     rep_seed = base_seed + rep
                     seq = _order_arms_for_repetition(arms, order, rep)
@@ -693,11 +694,15 @@ def parse_report_csv(path: Path) -> Dict[str, Any]:
     probes_applied = _safe_int(run_row.get("warmup_probes_applied"))
     attempts_applied = _safe_int(run_row.get("balance_attempts_applied"))
     if probes_applied is not None and attempts_applied is not None:
-        total_applied = probes_applied + attempts_applied
-    else:
+        total_applied: Optional[int] = probes_applied + attempts_applied
+    elif bal_rows:
         total_applied = mig_count
+    else:
+        total_applied = None
 
     run_bytes = _safe_int(run_row.get("bytes_moved"))
+    out_bytes: Optional[int] = run_bytes if run_bytes is not None else (bytes_moved if bal_rows else None)
+    out_mig_time: Optional[float] = mig_time if bal_rows else None
     wall_s = _safe_float(run_row.get("wall_s"))
     iters = _safe_int(run_row.get("iterations"))
     if not peak_candidates and wall_s is not None and iters and iters > 0:
@@ -706,8 +711,8 @@ def parse_report_csv(path: Path) -> Dict[str, Any]:
     return {
         "wall_time_s": wall_s,
         "migration_count": total_applied,
-        "bytes_moved": run_bytes if run_bytes is not None else bytes_moved,
-        "migration_time_s": mig_time,
+        "bytes_moved": out_bytes,
+        "migration_time_s": out_mig_time,
         "peak_step_time_s": max(peak_candidates) if peak_candidates else None,
     }
 
@@ -776,10 +781,13 @@ def _build_grouped_summary(records: Sequence[Dict[str, Any]]) -> List[Dict[str, 
     for key in sorted(groups.keys()):
         rows = groups[key]
         workload, variant, git_ref, policy, algo, ranks, device = key
-        walls = [r["wall_time_s"] for r in rows if r["wall_time_s"] is not None]
-        peaks = [r["peak_step_time_s"] for r in rows if r["peak_step_time_s"] is not None]
-        migs = [float(r["migration_count"]) for r in rows if r["migration_count"] is not None]
-        moved = [float(r["bytes_moved"]) for r in rows if r["bytes_moved"] is not None]
+        # Exclude FAIL rows from aggregate timing/migration stats so crashed runs
+        # do not distort medians or speedup_vs_baseline.
+        stats_rows = [r for r in rows if r["verification_status"] != "FAIL"]
+        walls = [r["wall_time_s"] for r in stats_rows if r["wall_time_s"] is not None]
+        peaks = [r["peak_step_time_s"] for r in stats_rows if r["peak_step_time_s"] is not None]
+        migs = [float(r["migration_count"]) for r in stats_rows if r["migration_count"] is not None]
+        moved = [float(r["bytes_moved"]) for r in stats_rows if r["bytes_moved"] is not None]
         pass_count = sum(1 for r in rows if r["verification_status"] == "PASS")
         fail_count = sum(1 for r in rows if r["verification_status"] == "FAIL")
         grouped.append({
@@ -838,7 +846,17 @@ def _build_pairwise_comparisons(grouped: Sequence[Dict[str, Any]]) -> List[Dict[
                     "candidate_variant": cand["variant"],
                     "candidate_ref": cand["git_ref"],
                     "candidate_policy": cand["policy"],
+                    "baseline_pass_count": base["verification_pass_count"],
+                    "baseline_fail_count": base["verification_fail_count"],
+                    "baseline_wall_n": base["wall_time_s"]["count"],
+                    "baseline_wall_min_s": base["wall_time_s"]["min"],
+                    "baseline_wall_max_s": base["wall_time_s"]["max"],
                     "baseline_median_wall_s": b_wall,
+                    "candidate_pass_count": cand["verification_pass_count"],
+                    "candidate_fail_count": cand["verification_fail_count"],
+                    "candidate_wall_n": cand["wall_time_s"]["count"],
+                    "candidate_wall_min_s": cand["wall_time_s"]["min"],
+                    "candidate_wall_max_s": cand["wall_time_s"]["max"],
                     "candidate_median_wall_s": c_wall,
                     "speedup_vs_baseline": round(speedup, 6) if speedup is not None else None,
                     "peak_step_ratio_vs_baseline": round(peak_ratio, 6) if peak_ratio is not None else None,
@@ -886,20 +904,14 @@ def aggregate_comparative_results(runs_dir: Any) -> Dict[str, Any]:
         migration_count = exec_data.get("migration_count")
         if migration_count is None:
             migration_count = rep_data.get("migration_count")
-        if migration_count is None:
-            migration_count = 0
 
         bytes_moved = exec_data.get("bytes_moved")
         if bytes_moved is None:
             bytes_moved = rep_data.get("bytes_moved")
-        if bytes_moved is None:
-            bytes_moved = 0
 
         migration_time_s = exec_data.get("migration_time_s")
         if migration_time_s is None:
             migration_time_s = rep_data.get("migration_time_s")
-        if migration_time_s is None:
-            migration_time_s = 0.0
 
         peak_step_time_s = step_data.get("peak_step_time_s")
         if peak_step_time_s is None:
