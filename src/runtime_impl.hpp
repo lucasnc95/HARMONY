@@ -387,6 +387,15 @@ private:
                                       const AutoBalancePolicy& policy, BalanceRecord& record);
     bool maybe_rebalance_profiled(const std::vector<FieldHandle>& requested_fields,
                                   const AutoBalancePolicy& policy, BalanceRecord& record);
+    bool maybe_rebalance_adaptive(const std::vector<FieldHandle>& requested_fields,
+                                  const AutoBalancePolicy& policy, BalanceRecord& record,
+                                  std::size_t current_window);
+    std::size_t update_adaptive_coherence_horizon(const std::vector<double>& times,
+                                                  const std::vector<DevicePartition>& parts,
+                                                  std::size_t current_window,
+                                                  std::size_t remaining_iterations,
+                                                  bool unbounded_total);
+    bool evaluate_adaptive_skew_watchdog();
     bool maybe_rebalance_hierarchical(const std::vector<FieldHandle>& requested_fields,
                                       const AutoBalancePolicy& policy, BalanceRecord& record);
     std::vector<double> collect_global_balance_times_from_window(const char* context);
@@ -466,6 +475,18 @@ private:
     double migration_slope_{0.0};
     double migration_sync_latency_{0.0};
     std::size_t migration_calibration_samples_{0};
+
+    // Adaptive load-balancing state (replicated deterministically across ranks).
+    bool adaptive_schedule_initialized_{false};
+    bool adaptive_polish_pending_{false};
+    std::size_t adaptive_warmup_steps_{0};
+    std::size_t adaptive_window_{0};
+    std::size_t adaptive_last_check_iteration_{0};
+    std::size_t adaptive_next_check_iteration_{0};
+    std::size_t adaptive_coherence_horizon_{0};
+    std::vector<double> adaptive_prev_shares_;
+    std::uint32_t adaptive_skew_bits_{0};
+    std::vector<double> adaptive_last_skew_window_;
 
     // Timing.
     std::array<double, static_cast<int>(Phase::count)> phase_seconds_{};

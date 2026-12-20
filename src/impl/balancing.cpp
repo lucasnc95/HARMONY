@@ -21,6 +21,7 @@
 #include <exception>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <numeric>
 #include <random>
 #include <sstream>
@@ -1041,6 +1042,207 @@ bool Runtime::Impl::maybe_rebalance_profiled(const std::vector<FieldHandle>& req
                         "cost " + detail::format_seconds(migration_cost) + " (" +
                         detail::format_count(remaining_iterations) + " iterations left)";
     }
+
+    if (local_decision == 0) {
+        reset_balance_window_events();
+        return false;
+    }
+
+    apply_partitions(fields, old_parts, new_parts, record);
+    return true;
+}
+
+namespace {
+
+constexpr std::size_t kAdaptiveMaxHorizon = (1ull << 24);  // cap when total_iterations <= 0
+constexpr double kAdaptiveCoherenceTolerance = 0.03;       // normalized capacity share shift tolerance
+constexpr double kAdaptiveSkewTrigger = 0.25;              // normalized local inter-device skew trigger
+
+} // namespace
+
+std::size_t Runtime::Impl::update_adaptive_coherence_horizon(
+    const std::vector<double>& times,
+    const std::vector<DevicePartition>& parts,
+    std::size_t current_window,
+    std::size_t remaining_iterations,
+    bool unbounded_total) {
+    const std::size_t window_steps = std::max<std::size_t>(1, current_window);
+    const std::size_t horizon_cap =
+        unbounded_total ? kAdaptiveMaxHorizon : std::max<std::size_t>(1, remaining_iterations);
+
+    std::vector<double> capacity;
+    const double total_capacity =
+        detail::compute_partition_capacities(times, parts, nullptr, false, capacity);
+    if (total_capacity <= 0.0 || capacity.size() != parts.size()) {
+        if (adaptive_coherence_horizon_ == 0) {
+            adaptive_coherence_horizon_ = std::min(2 * window_steps, horizon_cap);
+        } else {
+            adaptive_coherence_horizon_ = std::min(adaptive_coherence_horizon_, horizon_cap);
+        }
+        return unbounded_total ? adaptive_coherence_horizon_
+                               : std::min(remaining_iterations, adaptive_coherence_horizon_);
+    }
+
+    std::vector<double> shares(capacity.size(), 0.0);
+    for (std::size_t i = 0; i < capacity.size(); ++i) {
+        shares[i] = capacity[i] / total_capacity;
+    }
+
+    if (adaptive_prev_shares_.size() != shares.size()) {
+        adaptive_coherence_horizon_ = std::min(2 * window_steps, horizon_cap);
+    } else {
+        double max_delta = 0.0;
+        for (std::size_t i = 0; i < shares.size(); ++i) {
+            max_delta = std::max(max_delta, std::abs(shares[i] - adaptive_prev_shares_[i]));
+        }
+        if (max_delta < kAdaptiveCoherenceTolerance) {
+            const std::size_t base = std::max<std::size_t>(1, adaptive_coherence_horizon_);
+            const std::size_t doubled = (base <= horizon_cap / 2) ? (base * 2) : horizon_cap;
+            adaptive_coherence_horizon_ = std::min(doubled, horizon_cap);
+        } else {
+            adaptive_coherence_horizon_ = std::min(window_steps, horizon_cap);
+        }
+    }
+
+    adaptive_prev_shares_ = std::move(shares);
+    return unbounded_total ? adaptive_coherence_horizon_
+                           : std::min(remaining_iterations, adaptive_coherence_horizon_);
+}
+
+bool Runtime::Impl::evaluate_adaptive_skew_watchdog() {
+    bool has_sample = false;
+    double local_skew = 0.0;
+
+    if (!simulated_times_.empty()) {
+        std::size_t local_count = 0;
+        double min_t = std::numeric_limits<double>::infinity();
+        double max_t = 0.0;
+        for (std::size_t i = 0; i < partitions_.size() && i < simulated_times_.size(); ++i) {
+            const DevicePartition& dp = partitions_[i];
+            if (dp.owning_rank != rank_ || dp.element_count == 0) continue;
+            const double t = simulated_times_[i];
+            if (!std::isfinite(t) || t <= 0.0) continue;
+            min_t = std::min(min_t, t);
+            max_t = std::max(max_t, t);
+            ++local_count;
+        }
+        if (local_count >= 2 && max_t > 0.0) {
+            has_sample = true;
+            local_skew = (max_t - min_t) / max_t;
+        }
+    } else if (activity_.size() >= 2) {
+        // Strictly non-blocking CL_COMPLETE event harvest; never clFinish/clWaitForEvents.
+        update_balance_window_events(false);
+        if (adaptive_last_skew_window_.size() != activity_.size()) {
+            adaptive_last_skew_window_.assign(activity_.size(), 0.0);
+        }
+        std::size_t local_count = 0;
+        double min_delta = std::numeric_limits<double>::infinity();
+        double max_delta = 0.0;
+        for (const DevicePartition& dp : partitions_) {
+            if (dp.owning_rank != rank_ || dp.element_count == 0) continue;
+            if (dp.local_index < 0 || static_cast<std::size_t>(dp.local_index) >= activity_.size()) continue;
+            const std::size_t d = static_cast<std::size_t>(dp.local_index);
+            const double delta = std::max(0.0, activity_[d].window[0] - adaptive_last_skew_window_[d]);
+            min_delta = std::min(min_delta, delta);
+            max_delta = std::max(max_delta, delta);
+            ++local_count;
+        }
+        if (local_count >= 2 && min_delta > 0.0 && max_delta > 0.0) {
+            has_sample = true;
+            local_skew = (max_delta - min_delta) / max_delta;
+            for (std::size_t d = 0; d < activity_.size(); ++d) {
+                adaptive_last_skew_window_[d] = activity_[d].window[0];
+            }
+        }
+    }
+
+    if (has_sample) {
+        adaptive_skew_bits_ =
+            (adaptive_skew_bits_ << 1) | static_cast<std::uint32_t>(local_skew > kAdaptiveSkewTrigger);
+    }
+
+    const unsigned char local_trigger =
+        (__builtin_popcount(adaptive_skew_bits_ & 0x7u) >= 3) ? 1u : 0u;
+    unsigned char global_trigger = 0u;
+    {
+        PhaseTimer mpi_timer(*this, Phase::mpi_balance);
+        detail::check_mpi(
+            MPI_Allreduce(&local_trigger, &global_trigger, 1, MPI_UNSIGNED_CHAR, MPI_BOR, comm_),
+            "MPI_Allreduce(adaptive skew watchdog)");
+    }
+    return global_trigger != 0u;
+}
+
+bool Runtime::Impl::maybe_rebalance_adaptive(const std::vector<FieldHandle>& requested_fields,
+                                             const AutoBalancePolicy& policy,
+                                             BalanceRecord& record,
+                                             std::size_t current_window) {
+    if (!partition_.has_value() || partitions_.empty()) {
+        record.reason = "no partition defined";
+        return false;
+    }
+
+    const bool unbounded_total = (policy.total_iterations <= 0);
+    const std::size_t remaining_iterations = unbounded_total
+        ? std::numeric_limits<std::size_t>::max()
+        : ((iteration_counter_ < static_cast<std::size_t>(policy.total_iterations))
+               ? (static_cast<std::size_t>(policy.total_iterations) - iteration_counter_)
+               : 0);
+    if (!unbounded_total && remaining_iterations == 0) {
+        reset_balance_window_events();
+        record.reason = "no iterations left";
+        return false;
+    }
+
+    const std::vector<FieldHandle> fields = unique_existing_proportional_fields(requested_fields);
+    if (!profiling_loaded_ || profiling_file_loaded_ != policy.profiling_file) {
+        load_profiling_data(policy.profiling_file);
+    }
+
+    std::vector<DevicePartition> new_parts;
+    if (!propose_division(new_parts, policy, record, "MPI_Allreduce(adaptive balance times)")) {
+        if (!record.window_seconds.empty()) {
+            const std::size_t h_eff = update_adaptive_coherence_horizon(
+                record.window_seconds, partitions_, current_window, remaining_iterations, unbounded_total);
+            record.reason += " (H_eff=" + detail::format_count(h_eff) +
+                             ", H_coh=" + detail::format_count(adaptive_coherence_horizon_) +
+                             (unbounded_total ? ", R=unbounded)"
+                                              : ", R=" + detail::format_count(remaining_iterations) + ")");
+        }
+        return false;
+    }
+
+    const std::size_t effective_horizon = update_adaptive_coherence_horizon(
+        record.window_seconds, partitions_, current_window, remaining_iterations, unbounded_total);
+
+    const std::vector<DevicePartition> old_parts = partitions_;
+    const std::size_t critical_bytes = max_bytes_received_by_a_rank(fields, old_parts, new_parts);
+    const double migration_cost = get_migration_overhead(critical_bytes, fields.size());
+    const double gain_per_iteration =
+        std::max(0.0, record.iteration_seconds_before - record.iteration_seconds_after);
+    const double estimated_gain = gain_per_iteration * static_cast<double>(effective_horizon);
+
+    const int local_decision = (effective_horizon != 0 && migration_cost < estimated_gain) ? 1 : 0;
+    int min_decision = 0;
+    int max_decision = 0;
+    {
+        PhaseTimer mpi_timer(*this, Phase::mpi_balance);
+        detail::check_mpi(MPI_Allreduce(&local_decision, &min_decision, 1, MPI_INT, MPI_MIN, comm_),
+                          "MPI_Allreduce(adaptive rebalance decision min)");
+        detail::check_mpi(MPI_Allreduce(&local_decision, &max_decision, 1, MPI_INT, MPI_MAX, comm_),
+                          "MPI_Allreduce(adaptive rebalance decision max)");
+    }
+    if (min_decision != max_decision) {
+        throw Error("maybe_rebalance_adaptive(): inconsistent rebalance decision across ranks");
+    }
+
+    record.reason = "gain " + detail::format_seconds(estimated_gain) +
+                    (local_decision ? " > " : " <= ") +
+                    "cost " + detail::format_seconds(migration_cost) +
+                    " (H_eff=" + detail::format_count(effective_horizon) +
+                    ", H_coh=" + detail::format_count(adaptive_coherence_horizon_) +
+                    (unbounded_total ? ", R=unbounded)" : ", R=" + detail::format_count(remaining_iterations) + ")");
 
     if (local_decision == 0) {
         reset_balance_window_events();

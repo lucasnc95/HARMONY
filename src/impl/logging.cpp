@@ -102,7 +102,8 @@ std::string bandwidth(std::size_t bytes, double seconds) {
 }
 
 bool is_dynamic(BalanceMode m) {
-    return m == BalanceMode::hierarchical || m == BalanceMode::dynamic_threshold || m == BalanceMode::dynamic_profiled;
+    return m == BalanceMode::adaptive || m == BalanceMode::hierarchical ||
+           m == BalanceMode::dynamic_threshold || m == BalanceMode::dynamic_profiled;
 }
 bool is_threshold(BalanceMode m) {
     return m == BalanceMode::dynamic_threshold || m == BalanceMode::static_threshold;
@@ -110,6 +111,7 @@ bool is_threshold(BalanceMode m) {
 
 std::string policy_name(BalanceMode m) {
     if (m == BalanceMode::off) return "off";
+    if (m == BalanceMode::adaptive) return "adaptive";
     if (m == BalanceMode::hierarchical) return "hierarchical";
     return std::string(is_dynamic(m) ? "dynamic" : "static") + " " + (is_threshold(m) ? "threshold" : "profiled");
 }
@@ -357,7 +359,9 @@ void Runtime::Impl::print_run_header(const ExecutionStep& step) {
         key_value(out, "Warm-up probe",
                   p.warmup > 0 ? "iteration " + detail::format_count(static_cast<std::size_t>(p.warmup)) : "none");
         key_value(out, "Balancing schedule",
-                  is_dynamic(p.mode) ? "every " + interval + " iterations" : "iteration " + interval);
+                  p.mode == BalanceMode::adaptive
+                      ? "AIMD geometric (warmup -> polish -> backoff)"
+                      : (is_dynamic(p.mode) ? "every " + interval + " iterations" : "iteration " + interval));
         if (p.mode == BalanceMode::hierarchical) {
             key_value(out, "Inter-node gain gate", "5%");
         } else if (is_threshold(p.mode)) {

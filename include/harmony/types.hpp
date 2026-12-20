@@ -57,7 +57,8 @@ enum class BalanceMode {
     dynamic_threshold,  // a rebalance attempt every `interval` iterations
     static_profiled,    // like static_threshold, decided by the cost model
     dynamic_profiled,   // like dynamic_threshold, decided by the cost model
-    hierarchical        // two-phase intra-node + hysteresis-gated inter-node
+    hierarchical,       // two-phase intra-node + hysteresis-gated inter-node
+    adaptive            // coherence-bounded cost-benefit with lockstep AIMD scheduling
 };
 
 // Load-calculation algorithm used by automatic balancing (R4).
@@ -296,6 +297,10 @@ struct AutoBalancePolicy {
     // NUMA migration cost-to-gain ratio threshold (R2, default 0.50).
     // If < 0.0, falls back to Runtime::numa_cost_gain_ratio_threshold().
     double numa_cost_gain_ratio_threshold{0.50};
+
+    // Adaptive mode only: optional non-blocking OpenCL event skew watchdog
+    // evaluated at deterministic power-of-two sub-checkpoints when W >= 64.
+    bool enable_skew_watchdog{false};
 };
 
 // Extra meaning of a field in a step (Runtime::step().tag_field()).

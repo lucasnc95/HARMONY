@@ -95,7 +95,7 @@ const char* usage =
     "  --dv-max --ca-tol          substep tolerances (0.005, 2e-5): smaller = heavier\n"
     "  --min-substeps --max-substeps  (1, 1000)\n"
     "  --precision                float | double (float)\n"
-    "  --balance-mode             off | static | dynamic (dynamic)\n"
+    "  --balance-mode             off | static | dynamic | adaptive (dynamic)\n"
     "  --balance-strategy         threshold | profiled (threshold)\n"
     "  --rebalance-interval       steps between attempts (200)\n"
     "  --balance-warmup           step of the warm-up probe (0 = none)\n"
@@ -164,11 +164,12 @@ Options parse_options(int argc, char** argv) {
     }
 
     if (schedule == "off") o.balance = harmony::BalanceMode::off;
+    else if (schedule == "adaptive") o.balance = harmony::BalanceMode::adaptive;
     else if (schedule == "static" && strategy == "threshold") o.balance = harmony::BalanceMode::static_threshold;
     else if (schedule == "dynamic" && strategy == "threshold") o.balance = harmony::BalanceMode::dynamic_threshold;
     else if (schedule == "static" && strategy == "profiled") o.balance = harmony::BalanceMode::static_profiled;
     else if (schedule == "dynamic" && strategy == "profiled") o.balance = harmony::BalanceMode::dynamic_profiled;
-    else throw std::invalid_argument("--balance-mode off|static|dynamic, --balance-strategy threshold|profiled");
+    else throw std::invalid_argument("--balance-mode off|static|dynamic|adaptive, --balance-strategy threshold|profiled");
 
     if (o.nx < 1 || o.ny < 1 || o.nz < 3) throw std::invalid_argument("need nx, ny >= 1 and nz >= 3");
     const double coef = o.diffusivity * o.dt / (o.dx * o.dx);

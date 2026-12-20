@@ -121,6 +121,16 @@ void Runtime::Impl::clear_runtime_state() {
     migration_slope_ = 0.0;
     migration_sync_latency_ = 0.0;
     migration_calibration_samples_ = 0;
+    adaptive_schedule_initialized_ = false;
+    adaptive_polish_pending_ = false;
+    adaptive_warmup_steps_ = 0;
+    adaptive_window_ = 0;
+    adaptive_last_check_iteration_ = 0;
+    adaptive_next_check_iteration_ = 0;
+    adaptive_coherence_horizon_ = 0;
+    adaptive_prev_shares_.clear();
+    adaptive_skew_bits_ = 0;
+    adaptive_last_skew_window_.clear();
     run_header_printed_ = false;
     balance_policy_.reset();
     topo_metrics_.reset();

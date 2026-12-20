@@ -86,6 +86,7 @@ inline harmony::BalanceMode parse_balance_mode(const std::string& name, int inte
     if (name == "static_profiled") return harmony::BalanceMode::static_profiled;
     if (name == "dynamic_profiled") return harmony::BalanceMode::dynamic_profiled;
     if (name == "hierarchical") return harmony::BalanceMode::hierarchical;
+    if (name == "adaptive") return harmony::BalanceMode::adaptive;
     throw std::invalid_argument("Unknown --balance-mode: " + name);
 }
 
@@ -267,7 +268,9 @@ inline bool should_reset_sim_window(const harmony::AutoBalancePolicy& policy,
                                     int completed_iter,
                                     int total_iterations,
                                     bool& static_attempted) {
-    if (policy.mode == harmony::BalanceMode::off) return false;
+    if (policy.mode == harmony::BalanceMode::off || policy.mode == harmony::BalanceMode::adaptive) {
+        return false;
+    }
     if (total_iterations > 0 && completed_iter >= total_iterations) return false;
     const int interval = std::max(1, policy.interval);
     const bool is_dynamic = (policy.mode == harmony::BalanceMode::hierarchical ||

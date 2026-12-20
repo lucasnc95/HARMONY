@@ -156,6 +156,7 @@ const char* balance_mode_key(BalanceMode m) {
         case BalanceMode::static_profiled: return "static_profiled";
         case BalanceMode::dynamic_profiled: return "dynamic_profiled";
         case BalanceMode::hierarchical: return "hierarchical";
+        case BalanceMode::adaptive: return "adaptive";
     }
     return "off";
 }
