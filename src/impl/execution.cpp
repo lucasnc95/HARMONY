@@ -639,11 +639,12 @@ void Runtime::Impl::maybe_balance_after_step(const ExecutionStep& step) {
             adaptive_polish_pending_ = false;
             adaptive_window_ =
                 std::min(std::max<std::size_t>(1, 2 * adaptive_warmup_steps_), kAdaptiveMaxWindow);
-        } else if (record.applied) {
+        } else if (record.applied && !adaptive_last_was_rollback_) {
             adaptive_window_ = kAdaptiveVerifyWindow;
         } else {
             adaptive_window_ = std::min(adaptive_window_ << 1, kAdaptiveMaxWindow);
         }
+        adaptive_last_was_rollback_ = false;
         adaptive_next_check_iteration_ = it + adaptive_window_;
     }
 

@@ -45,6 +45,7 @@ void test_balance_mode_enum_and_policy() {
         case harmony::BalanceMode::static_profiled: mode_id = 3; break;
         case harmony::BalanceMode::dynamic_profiled: mode_id = 4; break;
         case harmony::BalanceMode::hierarchical: mode_id = 5; break;
+        case harmony::BalanceMode::adaptive: mode_id = 6; break;
     }
     assert(mode_id == 5);
 }
