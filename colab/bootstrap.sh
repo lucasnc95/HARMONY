@@ -12,6 +12,42 @@ export DEBIAN_FRONTEND=noninteractive
 export OMPI_ALLOW_RUN_AS_ROOT=1
 export OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1
 
+enable_cpu_opencl=0
+if [[ "${COLAB_ENABLE_CPU_OPENCL:-0}" == "1" ]]; then
+    enable_cpu_opencl=1
+fi
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --with-cpu-opencl)
+            enable_cpu_opencl=1
+            shift
+            ;;
+        -h|--help)
+            cat << 'EOF'
+Usage: colab/bootstrap.sh [OPTIONS]
+
+Provisions system packages and verifies OpenCL GPU discovery for HARMONY
+Pre-Cluster Validation in Google Colab.
+
+Options:
+  --with-cpu-opencl  Also install and verify an OpenCL CPU ICD (pocl-opencl-icd)
+                     alongside the physical NVIDIA OpenCL GPU
+  -h, --help         Show this help message and exit
+
+Environment:
+  COLAB_ENABLE_CPU_OPENCL=1  Same as --with-cpu-opencl
+  BOOTSTRAP_SKIP_APT=1       Skip apt-get package installation
+EOF
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $1" >&2
+            exit 1
+            ;;
+    esac
+done
+
 resolve_sudo_cmd() {
     if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
         echo "sudo -n"
@@ -61,12 +97,17 @@ if [[ "${BOOTSTRAP_SKIP_APT:-0}" != "1" ]]; then
     sudo_cmd="$(resolve_sudo_cmd)"
 
     if command -v apt-get >/dev/null 2>&1; then
-        ${sudo_cmd} apt-get update -qq
-        ${sudo_cmd} apt-get install -y --no-install-recommends \
-            build-essential \
-            openmpi-bin libopenmpi-dev \
-            ocl-icd-opencl-dev opencl-headers \
+        apt_packages=(
+            build-essential
+            openmpi-bin libopenmpi-dev
+            ocl-icd-opencl-dev opencl-headers
             clinfo
+        )
+        if [[ "${enable_cpu_opencl}" -eq 1 ]]; then
+            apt_packages+=(pocl-opencl-icd)
+        fi
+        ${sudo_cmd} apt-get update -qq
+        ${sudo_cmd} apt-get install -y --no-install-recommends "${apt_packages[@]}"
     else
         echo "WARNING: apt-get package manager not found. Skipping package installation." >&2
     fi
@@ -154,6 +195,21 @@ if [ "${has_gpu_device}" -eq 0 ]; then
     echo "Platforms detected:" >&2
     echo "${clinfo_list}" >&2
     exit 1
+fi
+
+if [[ "${enable_cpu_opencl}" -eq 1 ]]; then
+    has_cpu_device=0
+    if echo "${clinfo_full}" | grep -Ei "Device Type\s*:\s*.*(CPU|CL_DEVICE_TYPE_CPU)" >/dev/null 2>&1; then
+        has_cpu_device=1
+    fi
+    if [ "${has_cpu_device}" -eq 0 ]; then
+        echo "ERROR: --with-cpu-opencl / COLAB_ENABLE_CPU_OPENCL=1 was requested, but no OpenCL CPU device was detected." >&2
+        echo "Install and verify an OpenCL CPU ICD (such as pocl-opencl-icd) registered in /etc/OpenCL/vendors/." >&2
+        echo "Platforms detected:" >&2
+        echo "${clinfo_list}" >&2
+        exit 1
+    fi
+    echo "Heterogeneous OpenCL Environment Verified: GPU + CPU devices detected."
 fi
 
 echo "=== [Colab Bootstrap] Success: Valid OpenCL GPU Environment Configured ==="
