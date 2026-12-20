@@ -9,7 +9,7 @@ import unittest
 
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 CHECK_INVARIANTS_PATH = os.path.join(ROOT_DIR, "tests", "check_invariants.sh")
-EXPECTED_CORE_FREEZE_BASE = "4b53488899c8697c257f08fb3b22693da2b4c4ef"
+EXPECTED_CORE_FREEZE_BASE = "858432d9d1736fa9ebb52c6caf43fdb09f695580"
 
 
 class TestCheckInvariantsCli(unittest.TestCase):

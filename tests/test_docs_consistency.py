@@ -14,7 +14,7 @@ import subprocess
 import unittest
 
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-EXPECTED_CORE_FREEZE_BASE = "4b53488899c8697c257f08fb3b22693da2b4c4ef"
+EXPECTED_CORE_FREEZE_BASE = "858432d9d1736fa9ebb52c6caf43fdb09f695580"
 # Split so grep checks for the obsolete prefix report zero matches repo-wide.
 STALE_CORE_FREEZE_BASE = "623d" + "220e" + "538a9a027a2d0eb575e7cc079972a3c3"
 
@@ -151,6 +151,9 @@ class TestAdrConsistency(unittest.TestCase):
         amendment_2026_12_18 = content.split("## Amendment (2026-12-18)", 1)[1]
         self.assertIn(EXPECTED_CORE_FREEZE_BASE, amendment_2026_12_18)
         self.assertIn("JSON stats", amendment_2026_12_18)
+        self.assertIn("## Amendment (2026-12-20)", content)
+        amendment_2026_12_20 = content.split("## Amendment (2026-12-20)", 1)[1]
+        self.assertIn(EXPECTED_CORE_FREEZE_BASE, amendment_2026_12_20)
 
     def test_adr_0002_exists_and_reflects_refactored_colab_layout(self):
         adr_path = os.path.join(ROOT_DIR, "docs", "adr", "0002-colab-pre-cluster-validation.md")
@@ -189,6 +192,9 @@ class TestAdrConsistency(unittest.TestCase):
         self.assertNotIn("dcl/", content)
         self.assertNotIn("C++20", content)
         self.assertIn("## Amendment (2026-12-18)", content)
+        self.assertIn("## Amendment (2026-12-20)", content)
+        amendment_2026_12_20 = content.split("## Amendment (2026-12-20)", 1)[1]
+        self.assertIn(EXPECTED_CORE_FREEZE_BASE, amendment_2026_12_20)
 
 
 class TestReadmeDocumentation(unittest.TestCase):
