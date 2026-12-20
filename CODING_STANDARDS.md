@@ -7,7 +7,7 @@ Automated checks and mechanical invariants are enforced by `tests/check_invarian
 
 ## 1. Architectural Invariants & Core Freeze
 
-- **Frozen Runtime Core (`include/harmony/` and `src/`)**: The `include/harmony/` public headers and `src/` runtime implementation are 100% frozen against the post-Layer-1 baseline (`4b53488899c8697c257f08fb3b22693da2b4c4ef`). Under no circumstances should Layer 2 evaluation harnesses modify `include/harmony/` or `src/`. All variance investigation and performance evaluation harnesses must remain external.
+- **Frozen Runtime Core (`include/harmony/` and `src/`)**: The `include/harmony/` public headers and `src/` runtime implementation are 100% frozen against the post-Layer-1 baseline (`858432d9d1736fa9ebb52c6caf43fdb09f695580`). Under no circumstances should Layer 2 evaluation harnesses modify `include/harmony/` or `src/`. All variance investigation and performance evaluation harnesses must remain external.
 - **Minimal Driver Adjustments**: Benchmark drivers (`benchmarks/*.cpp`, `benchmarks/benchmark_common.hpp`) and preflight tests (`tests/test_*.cpp`) may only receive minimal, surgical modifications when explicitly authorized by an issue (e.g., isolating loop duration before validation, enforcing per-rank GPU counts).
 - **Frontend Build Only**: Never trigger compilation (`mpic++`, `mpicxx`, `./build.sh`) inside compute node jobs or batch execution scripts. Compute node scripts must verify prebuilt binaries in `bin/` and `tests/bin/` (built on the frontend via `./build.sh all`) and exit with an error if missing.
 
@@ -49,3 +49,10 @@ Always use terms as defined in [`GLOSSARY.md`](GLOSSARY.md):
 - **Super Job driver**: Use "Super Job driver" or "runner" for the batch execution script. *Avoid*: "orchestrator", "orchestration", "multi-stage pipeline".
 - **Historical Evidence**: Use "historical log", "historical run", or "preliminary evidence". *Avoid*: "legacy log", "old run".
 - **Standard Stages**: Use "preflight", "untimed warm-up", "rotated matrix", and "A/B/A test".
+
+---
+
+## Amendment (2026-12-20)
+
+- Authorized Issue #26 (#27–#30, #55) Layer 1 adaptive load-balancing runtime changes (`include/harmony/`, `src/`) and minimal driver update (`benchmarks/benchmark_common.hpp`), together with Pre-Cluster Validation harness updates (#31, #32), have landed and been reviewed.
+- The frozen runtime core baseline enforced by `tests/check_invariants.sh` is re-sealed at `858432d9d1736fa9ebb52c6caf43fdb09f695580` (superseding `4b53488899c8697c257f08fb3b22693da2b4c4ef`). Layer 2 harnesses (`job_harmony_super.pbs`, `benchmarks/`, `colab/`) MUST NOT modify `include/harmony/` or `src/` relative to this baseline.

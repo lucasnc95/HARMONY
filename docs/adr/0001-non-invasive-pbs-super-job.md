@@ -32,7 +32,7 @@ While the core runtime library remains 100% frozen and untouched, minimal modifi
 ## Amendment (2026-11-18)
 
 Upon migrating the fork's variance investigation and load-balancing capabilities (R1-R5, Super Job, and Pre-Cluster Validation) onto the refactored upstream `harmony` architecture (`namespace harmony`):
-- The Layer 1 core freeze applies to `include/harmony/` and `src/` against baseline commit `4b53488899c8697c257f08fb3b22693da2b4c4ef` (updated by `## Amendment (2026-12-18)` below after the upstream JSON stats squash merge, PR #11).
+- The Layer 1 core freeze applies to `include/harmony/` and `src/` against baseline commit `858432d9d1736fa9ebb52c6caf43fdb09f695580` (updated by `## Amendment (2026-12-18)` and `## Amendment (2026-12-20)` below).
 - Frontend compilation uses `./build.sh all` (producing `lib/libharmony.a`, `bin/topo_probe`, `bin/migration_profiler`, `bin/kneighbor`, `bin/leanmd`, and `tests/bin/test_*`).
 - `job_harmony_super.pbs` integrates upstream `scripts/pbs/job_env.sh` and `scripts/pbs/rank_wrapper.sh` (per-rank GPU pinning and MIG rejection) while preserving the single-allocation 2-hour reservation, shared 60-second Preflight Verification budget, and prebuilt binary checks.
 - `benchmarks/analyze_super_matrix.py` supports both upstream structured CSV timing reports (`#run`/`#timeline`/`#device`/`#process`/`#balance` via `--report-csv`) and Historical Evidence (`[DCL][balance-metrics]` logs), writing `super_matrix_summary.csv`, `super_matrix_paired.csv`, `hardware_telemetry.json`, and `SUPER_JOB_REPORT.md`.
@@ -44,3 +44,10 @@ No files under `include/harmony/` or `src/` were modified in Layer 2 (#42, #43).
 After the upstream JSON stats squash merge (PR #11) landed on `master` as commit `4b53488899c8697c257f08fb3b22693da2b4c4ef`, the prior intermediate pull-request baseline commit became unreachable from `master` history:
 - Synchronized the frozen runtime core baseline across `tests/check_invariants.sh`, `AGENTS.md`, `CODING_STANDARDS.md`, `README.md`, ADR-0001, and ADR-0002 to the reachable `master` commit `4b53488899c8697c257f08fb3b22693da2b4c4ef` (#22, #23, #24).
 - The runtime core (`include/harmony/` and `src/`) itself remained untouched during the baseline update and stays 100% frozen across Super Job (`job_harmony_super.pbs`), Pre-Cluster Validation (`colab/`), and invariants checks (`tests/check_invariants.sh`).
+
+## Amendment (2026-12-20)
+
+Following completion of the authorized Layer 1 adaptive load-balancing runtime and driver work under Issue #26 (#27–#30, #55) and Pre-Cluster Validation harness updates (#31, #32):
+- Authorized modifications landed under `include/harmony/` (`runtime.hpp`, `types.hpp`), `src/` (`detail/load_math.cpp`, `impl/balancing.cpp`, `impl/devices.cpp`, `impl/execution.cpp`, `impl/execution_report.cpp`, `impl/logging.cpp`, `impl/redistribution.cpp`, `runtime.cpp`, `runtime_impl.hpp`), and driver helper `benchmarks/benchmark_common.hpp` (plus example CLI wiring under `examples/`).
+- Re-sealed the frozen runtime core baseline across `tests/check_invariants.sh`, `tests/test_check_invariants.py`, `tests/test_docs_consistency.py`, `AGENTS.md`, `CODING_STANDARDS.md`, `README.md`, ADR-0001, ADR-0002, and ADR-0003 to `858432d9d1736fa9ebb52c6caf43fdb09f695580` (superseding `4b53488899c8697c257f08fb3b22693da2b4c4ef`).
+- All Layer 2 Super Job (`job_harmony_super.pbs`, `benchmarks/`) and Pre-Cluster Validation (`colab/`) harnesses remain prohibited from modifying `include/harmony/` or `src/` relative to `858432d9d1736fa9ebb52c6caf43fdb09f695580`. Multi-node PBS cluster performance remains **Unverified**.
