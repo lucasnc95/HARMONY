@@ -4,13 +4,15 @@
 # Runs scaled-for-Colab configurations of scientific workloads (his, ocean, lu,
 # map, cardiac) plus kneighbor and leanmd across baseline policies vs adaptive
 # (and optional baseline git ref A/B binary comparison) using untimed warm-up
-# followed by paired Unprofiled Repetitions (Rotated Matrix or A/B/A Test).
+# followed by paired Unprofiled Repetitions (Rotated Matrix or policy A/B/A Test).
 #
-# ADR-0002 Operational Boundary:
+# ADR-0002 Operational Boundary & Build Scope:
 #   Executes on a single-node virtualized Colab GPU with oversubscribed MPI
 #   ranks. Results validate functional correctness, stability, and relative
 #   behavior only; they cannot substitute multi-node PBS cluster evaluations
-#   or support cluster scalability or speedup claims.
+#   or support cluster scalability or speedup claims. Unlike PBS compute-node
+#   scripts (where compilation is forbidden), --baseline-ref builds an isolated
+#   temporary git worktree locally in the Colab session per ADR-0002.
 # ==============================================================================
 set -Eeuo pipefail
 
@@ -59,11 +61,21 @@ require_arg() {
     fi
 }
 
-cleanup_on_exit() {
-    if [[ -n "${telemetry_pid}" ]] && kill -0 "${telemetry_pid}" 2>/dev/null; then
-        kill "${telemetry_pid}" 2>/dev/null || true
+stop_telemetry() {
+    if [[ -n "${telemetry_pid}" ]]; then
+        if command -v pkill >/dev/null 2>&1; then
+            pkill -TERM -P "${telemetry_pid}" 2>/dev/null || true
+        fi
+        if kill -0 "${telemetry_pid}" 2>/dev/null; then
+            kill "${telemetry_pid}" 2>/dev/null || true
+        fi
         wait "${telemetry_pid}" 2>/dev/null || true
+        telemetry_pid=""
     fi
+}
+
+cleanup_on_exit() {
+    stop_telemetry
     if [[ "${worktree_created}" -eq 1 && -n "${baseline_worktree}" && -d "${baseline_worktree}" ]]; then
         git -C "${root_dir}" worktree remove --force "${baseline_worktree}" >/dev/null 2>&1 || rm -rf "${baseline_worktree}"
         worktree_created=0
@@ -223,7 +235,7 @@ Options:
   --ranks <csv>                 MPI rank counts to evaluate (default: 1,2)
   --device <all|gpu|cpu>        OpenCL device selector (default: all)
   --algo <erad|hwtopolb>        Balance algorithm for kneighbor/leanmd (default: erad)
-  --order <rotated|aba>         Unprofiled Repetition order: Rotated Matrix or A/B/A Test (default: rotated)
+  --order <rotated|aba>         Unprofiled Repetition order: Rotated Matrix or policy A/B/A Test (default: rotated)
   --repetitions <N>             Number of timed Unprofiled Repetitions (default: 3)
   --scale <small|medium|large>  Scaled-for-Colab preset size (default: small)
   --iterations <N>              Override workload iteration count
@@ -369,7 +381,8 @@ if [[ "${enable_telemetry}" -eq 1 && -x "${TELEMETRY_PROBE_SCRIPT}" ]] && comman
     telemetry_pid="$!"
 fi
 
-python3 - "${MANIFEST_PATH}" << 'PY'
+sample_rc=0
+python3 - "${MANIFEST_PATH}" << 'PY' || sample_rc=$?
 import json
 import subprocess
 import sys
@@ -410,16 +423,13 @@ for s in samples:
 
 if failures:
     print(f"WARNING: {failures} sample(s) exited with non-zero status; recorded in summary artifacts.", file=sys.stderr)
+    sys.exit(min(failures, 125))
 PY
 
-if [[ -n "${telemetry_pid}" ]] && kill -0 "${telemetry_pid}" 2>/dev/null; then
-    kill "${telemetry_pid}" 2>/dev/null || true
-    wait "${telemetry_pid}" 2>/dev/null || true
-    telemetry_pid=""
-fi
+stop_telemetry
 
 python3 "${SUMMARY_HELPER}" aggregate --runs-dir "${RUNS_DIR}"
 echo "=== [Pre-Cluster Validation] Comparative run complete ==="
 echo "CSV Summary:  ${RUNS_DIR}/comparative_summary.csv"
 echo "JSON Summary: ${RUNS_DIR}/comparative_summary.json"
-exit 0
+exit "${sample_rc}"

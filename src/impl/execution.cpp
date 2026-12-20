@@ -579,7 +579,7 @@ void Runtime::Impl::maybe_balance_after_step(const ExecutionStep& step) {
             adaptive_schedule_initialized_ = true;
         }
         adaptive_elapsed_window = it - adaptive_last_check_iteration_;
-        scheduled = (it == adaptive_next_check_iteration_);
+        scheduled = (it >= adaptive_next_check_iteration_);
         if (!scheduled && policy.enable_skew_watchdog &&
             adaptive_window_ >= kAdaptiveSkewMinWindow &&
             adaptive_elapsed_window > 0 &&

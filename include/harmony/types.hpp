@@ -299,7 +299,7 @@ struct AutoBalancePolicy {
     double numa_cost_gain_ratio_threshold{0.50};
 
     // Adaptive mode only: optional non-blocking OpenCL event skew watchdog
-    // evaluated at deterministic power-of-two sub-checkpoints when W >= 64.
+    // evaluated at deterministic power-of-two stride checkpoints (every 16 steps) when W >= 64.
     bool enable_skew_watchdog{false};
 };
 

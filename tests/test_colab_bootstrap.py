@@ -453,6 +453,51 @@ class TestColabBootstrap(unittest.TestCase):
                 self.assertIn("heterogeneous", res.stdout.lower())
                 self.assertIn("gpu + cpu", res.stdout.lower())
 
+    def test_cpu_opencl_detects_colonless_clinfo_output(self):
+        """Real clinfo output omits colons in 'Device Type   CPU' and 'Device Type   GPU'."""
+        self._create_mock("nvidia-smi", "echo 'Tesla T4, 535.104.05, 15360 MiB'")
+        # Use non-pocl/non-pthread names so detection must succeed via the Device Type regex.
+        mock_colonless_clinfo = (
+            "if [[ \"${1:-}\" == \"-l\" ]]; then\n"
+            "  echo 'Platform #0: NVIDIA CUDA'\n"
+            "  echo ' `-- Device #0: Tesla T4'\n"
+            "  echo 'Platform #1: OpenCL Host Runtime'\n"
+            "  echo ' `-- Device #0: Host Processor'\n"
+            "else\n"
+            "  echo '  Platform Name                                   NVIDIA CUDA'\n"
+            "  echo '  Device Name                                     Tesla T4'\n"
+            "  echo '  Device Type                                     GPU'\n"
+            "  echo '  Platform Name                                   OpenCL Host Runtime'\n"
+            "  echo '  Device Name                                     Host Processor'\n"
+            "  echo '  Device Type                                     CPU'\n"
+            "fi\n"
+        )
+        self._create_mock("clinfo", mock_colonless_clinfo)
+
+        res = self._run_bootstrap(args=["--with-cpu-opencl"])
+        self.assertEqual(res.returncode, 0, f"Colon-less clinfo failed: {res.stderr}\n{res.stdout}")
+        self.assertIn("gpu + cpu", res.stdout.lower())
+
+    def test_cpu_opencl_pocl_list_fallback(self):
+        """Falls back to clinfo -l platform/device listing when Device Type line is omitted."""
+        self._create_mock("nvidia-smi", "echo 'Tesla T4, 535.104.05, 15360 MiB'")
+        mock_list_fallback_clinfo = (
+            "if [[ \"${1:-}\" == \"-l\" ]]; then\n"
+            "  echo 'Platform #0: NVIDIA CUDA'\n"
+            "  echo ' `-- Device #0: Tesla T4'\n"
+            "  echo 'Platform #1: Portable Computing Language'\n"
+            "  echo ' `-- Device #0: pthread-AMD EPYC 7B12'\n"
+            "else\n"
+            "  echo 'Platform Name NVIDIA CUDA'\n"
+            "  echo 'Device Name Tesla T4'\n"
+            "fi\n"
+        )
+        self._create_mock("clinfo", mock_list_fallback_clinfo)
+
+        res = self._run_bootstrap(args=["--with-cpu-opencl"])
+        self.assertEqual(res.returncode, 0, f"clinfo -l fallback failed: {res.stderr}\n{res.stdout}")
+        self.assertIn("gpu + cpu", res.stdout.lower())
+
     def test_help_and_unknown_flag(self):
         """--help prints usage including --with-cpu-opencl; unknown options fail."""
         help_res = self._run_bootstrap(args=["--help"])

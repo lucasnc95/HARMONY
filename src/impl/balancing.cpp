@@ -1071,8 +1071,8 @@ constexpr double kAdaptiveElasticityMinSizeChange = 0.05;      // |dN|/N_prev th
 constexpr double kAdaptiveElasticityFloor = 0.20;              // E_i < 0.20 damps/freezes further shrinking
 constexpr double kAdaptiveRollbackDegradationTolerance = 0.15; // T_j > 1.15 * T_max_before triggers rollback
 constexpr std::size_t kAdaptiveBoundaryCooldownSteps = 64;     // minimum cooldown horizon after a rollback
-constexpr double kAdaptiveDampingBeta = 0.65;                  // post-warmup under-relaxation damping factor (S9)
-constexpr double kAdaptivePruneShareFloor = 0.02;              // profitability share floor for pruning (S10)
+constexpr double kAdaptiveDampingBeta = 0.65;                  // post-warmup under-relaxation damping factor
+constexpr double kAdaptivePruneShareFloor = 0.02;              // profitability share floor for reversible device pruning
 constexpr double kAdaptiveKernelSplitOverheadSeconds = 1.0e-4; // baseline split/sync overhead for halo-free steps
 
 std::vector<float> cumulative_from_shares_adaptive(const std::vector<double>& shares) {
@@ -1195,7 +1195,7 @@ bool apply_boundary_cooldown(const std::vector<DevicePartition>& old_parts,
     return true;
 }
 
-// Applies the marginal load elasticity guard (S1) before accepting a shrink proposal.
+// Applies the marginal load elasticity guard before accepting a shrink proposal.
 // Returns true if any partition reduction was damped or frozen.
 bool apply_marginal_elasticity_guard(const std::vector<DevicePartition>& old_parts,
                                      std::vector<DevicePartition>& new_parts,
@@ -1415,7 +1415,7 @@ bool Runtime::Impl::evaluate_adaptive_skew_watchdog() {
     }
 
     const unsigned char local_trigger =
-        (__builtin_popcount(adaptive_skew_bits_ & 0x7u) >= 3) ? 1u : 0u;
+        ((adaptive_skew_bits_ & 0x7u) == 0x7u) ? 1u : 0u;
     unsigned char global_trigger = 0u;
     {
         PhaseTimer mpi_timer(*this, Phase::mpi_balance);
@@ -1529,7 +1529,7 @@ bool Runtime::Impl::propose_adaptive_division(std::vector<DevicePartition>& new_
             for (double& s : raw_shares) s /= raw_sum;
         }
 
-        // S9: Post-warmup under-relaxation damping. Initial escape from equal split
+        // Post-warmup under-relaxation damping: initial escape from equal split
         // uses beta = 1.0; subsequent dynamic updates use beta = kAdaptiveDampingBeta (0.65).
         std::vector<double> shares = raw_shares;
         if (beta < 1.0) {
@@ -1549,7 +1549,7 @@ bool Runtime::Impl::propose_adaptive_division(std::vector<DevicePartition>& new_
             }
         }
 
-        // S10: Reversible sub-threshold device pruning when share < s_min (~0.02) and
+        // Reversible sub-threshold device pruning when share < s_min (~0.02) and
         // per-iteration halo transfer / kernel-splitting overhead outweighs compute contribution.
         bool pruned_any = false;
         std::size_t active_count = 0;
@@ -1685,7 +1685,7 @@ bool Runtime::Impl::maybe_rebalance_adaptive(const std::vector<FieldHandle>& req
     const std::vector<double> times =
         collect_global_balance_times_from_window("MPI_Allreduce(adaptive balance times)");
 
-    // Post-migration circuit-breaker rollback (S1): during the verification window
+    // Post-migration circuit-breaker rollback: during the verification window
     // immediately following an applied migration, revert to prev_partitions_ if any
     // recipient device degrades beyond (1 + 0.15) * T_max_before.
     if (adaptive_verify_pending_ && prev_partitions_.size() == partitions_.size() &&
@@ -1814,8 +1814,8 @@ bool Runtime::Impl::maybe_rebalance_adaptive(const std::vector<FieldHandle>& req
                                  &effective_capacities);
     }
 
-    // Remove unused flag vectors note: report actual pruned / re-admitted devices below
-    // after elasticity guard and boundary cooldown have finalized new_parts.
+    // Report actual pruned / re-admitted devices below after the elasticity guard
+    // and boundary cooldown have finalized new_parts.
     auto append_partition_state_note = [&](std::string& dst) {
         bool first_pruned = true;
         for (std::size_t i = 0; i < old_parts.size() && i < new_parts.size(); ++i) {

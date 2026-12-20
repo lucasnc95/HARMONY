@@ -359,6 +359,83 @@ class TestComparativeAggregation(unittest.TestCase):
             self.assertEqual(by_policy["off"]["verification_status"], "PASS")
             self.assertEqual(by_policy["adaptive"]["verification_status"], "FAIL")
             self.assertEqual(by_policy["adaptive"]["exit_code"], 1)
+            self.assertIsNone(by_policy["adaptive"]["migration_count"])
+            self.assertIsNone(by_policy["adaptive"]["bytes_moved"])
+            self.assertIsNone(by_policy["adaptive"]["migration_time_s"])
+            self.assertEqual(len(summary["pairwise_comparisons"]), 1)
+            pair = summary["pairwise_comparisons"][0]
+            self.assertIsNone(pair["speedup_vs_baseline"])
+            self.assertEqual(pair["baseline_pass_count"], 1)
+            self.assertEqual(pair["candidate_pass_count"], 0)
+            self.assertEqual(pair["candidate_fail_count"], 1)
+            self.assertEqual(pair["candidate_wall_n"], 0)
+
+    def test_fail_samples_excluded_from_medians_and_pairwise_stats(self):
+        import comparative_summary as cs
+
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_dir = Path(tmp) / "fail_excl"
+            manifest = cs.build_comparative_manifest(
+                runs_dir=str(runs_dir),
+                workloads=["his"],
+                policies=["off", "adaptive"],
+                ranks=[1],
+                device="gpu",
+                algos=["erad"],
+                order="rotated",
+                repetitions=3,
+                scale="small",
+                base_seed=1,
+            )
+            off_times = [2.0, 2.8, 100.0]
+            off_exits = [0, 0, 1]
+            ad_times = [1.0, 1.4, 0.1]
+            ad_exits = [0, 0, 1]
+            off_i = 0
+            ad_i = 0
+            for s in manifest["samples"]:
+                if not s["timed"]:
+                    continue
+                s_dir = Path(s["sample_dir"])
+                s_dir.mkdir(parents=True, exist_ok=True)
+                arts = s["artifacts"]
+                if s["policy"] == "off":
+                    wall, rc = off_times[off_i], off_exits[off_i]
+                    off_i += 1
+                else:
+                    wall, rc = ad_times[ad_i], ad_exits[ad_i]
+                    ad_i += 1
+                self._write_json(Path(arts["meta_json"]), {"exit_code": rc, "elapsed_s": wall})
+                self._write_text(Path(arts["log"]), "ok\n" if rc == 0 else "boom\n")
+                if rc == 0:
+                    self._write_json(Path(arts["execution_report"]), {
+                        "run": {"wall_seconds": wall, "balancing_applied": 1, "bytes_migrated": 100, "migration_s": 0.01},
+                        "application_results": {"Verification": "PASS"},
+                    })
+
+            self._write_json(runs_dir / cs.MANIFEST_JSON_NAME, manifest)
+            summary = cs.aggregate_comparative_results(runs_dir)
+            pair = summary["pairwise_comparisons"][0]
+            self.assertAlmostEqual(pair["baseline_median_wall_s"], 2.4, places=5)
+            self.assertAlmostEqual(pair["candidate_median_wall_s"], 1.2, places=5)
+            self.assertAlmostEqual(pair["speedup_vs_baseline"], 2.0, places=5)
+            self.assertEqual(pair["baseline_pass_count"], 2)
+            self.assertEqual(pair["baseline_fail_count"], 1)
+            self.assertEqual(pair["baseline_wall_n"], 2)
+            self.assertAlmostEqual(pair["baseline_wall_min_s"], 2.0, places=5)
+            self.assertAlmostEqual(pair["baseline_wall_max_s"], 2.8, places=5)
+            self.assertEqual(pair["candidate_pass_count"], 2)
+            self.assertEqual(pair["candidate_fail_count"], 1)
+            self.assertEqual(pair["candidate_wall_n"], 2)
+            self.assertAlmostEqual(pair["candidate_wall_min_s"], 1.0, places=5)
+            self.assertAlmostEqual(pair["candidate_wall_max_s"], 1.4, places=5)
+            # Also confirm failed sample kept None for missing migration metrics.
+            failed_rows = [r for r in summary["samples"] if r["verification_status"] == "FAIL"]
+            self.assertEqual(len(failed_rows), 2)
+            for r in failed_rows:
+                self.assertIsNone(r["migration_count"])
+                self.assertIsNone(r["bytes_moved"])
+                self.assertIsNone(r["migration_time_s"])
 
     def test_summarize_comparative_results_handles_absent_dir(self):
         import comparative_summary as cs
@@ -558,6 +635,59 @@ print("mock run ok")
             # Warm-ups excluded: 2 workloads * 2 policies * 2 reps = 8 rows.
             self.assertEqual(len(rows), 8)
             self.assertTrue(all(r["verification_status"] == "PASS" for r in rows))
+
+    def test_runner_exits_nonzero_on_failed_samples(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = root / "bin"
+            ex_dir = root / "examples"
+            runs_dir = root / "runs"
+            bin_dir.mkdir()
+            (ex_dir / "his" / "bin").mkdir(parents=True)
+            his_bin = ex_dir / "his" / "bin" / "his"
+            his_bin.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            his_bin.chmod(0o755)
+
+            fake_launcher = root / "fake_mpirun.py"
+            fake_launcher.write_text(
+                "#!/usr/bin/env python3\n"
+                "import sys\n"
+                "if 'adaptive' in sys.argv:\n"
+                "    print('forced failure', file=sys.stderr)\n"
+                "    sys.exit(2)\n"
+                "print('mock ok')\n",
+                encoding="utf-8",
+            )
+            fake_launcher.chmod(0o755)
+
+            res = subprocess.run(
+                [
+                    "bash",
+                    str(RUNNER_SCRIPT),
+                    "--runs-dir", str(runs_dir),
+                    "--bin-dir", str(bin_dir),
+                    "--examples-dir", str(ex_dir),
+                    "--workloads", "his",
+                    "--policies", "off,adaptive",
+                    "--ranks", "1",
+                    "--device", "gpu",
+                    "--order", "rotated",
+                    "--repetitions", "1",
+                    "--scale", "small",
+                    "--no-telemetry",
+                    "--launcher", str(fake_launcher),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(res.returncode, 0, "Runner must exit non-zero when samples fail")
+            self.assertTrue((runs_dir / "comparative_summary.csv").is_file())
+            self.assertTrue((runs_dir / "comparative_summary.json").is_file())
+            summary = json.loads((runs_dir / "comparative_summary.json").read_text(encoding="utf-8"))
+            statuses = {r["policy"]: r["verification_status"] for r in summary["samples"]}
+            self.assertEqual(statuses["off"], "PASS")
+            self.assertEqual(statuses["adaptive"], "FAIL")
 
 
 class TestComparativeNotebookWorkflow(unittest.TestCase):
