@@ -523,11 +523,24 @@ std::vector<FieldHandle> Runtime::Impl::fields_used_by(const ExecutionStep& step
     return unique_existing_proportional_fields(out);
 }
 
+namespace {
+
+constexpr std::size_t kAdaptiveDefaultWarmup = 10;
+constexpr std::size_t kAdaptiveVerifyWindow = 8;
+constexpr std::size_t kAdaptiveMaxWindow = 1024;
+constexpr std::size_t kAdaptiveSkewMinWindow = 64;
+constexpr std::size_t kAdaptiveSkewCheckMask = 15u;
+
+} // namespace
+
 // Schedule (iterations counted from the creation of the runtime):
 //   warm-up probe at iteration `warmup` (if > 0): measures and adjusts the
 //   division, but is not a balancing attempt;
 //   attempts at multiples of `interval`: every one in dynamic modes, only the
 //   first one in static modes; none at or after the last iteration.
+//   adaptive mode replaces fixed intervals with lockstep AIMD scheduling:
+//   early warm-up probe -> post-warmup polish (2 * warmup) -> geometric
+//   backoff on no-op decisions (W <<= 1) -> reset to W_verify on migration.
 // Each probe or attempt measures the iterations since the previous one.
 void Runtime::Impl::maybe_balance_after_step(const ExecutionStep& step) {
     const AutoBalancePolicy& policy = step.balance;
@@ -537,20 +550,51 @@ void Runtime::Impl::maybe_balance_after_step(const ExecutionStep& step) {
 
     if (!balance_policy_) balance_policy_ = policy;
 
+    const bool is_adaptive = policy.mode == BalanceMode::adaptive;
     const bool is_hierarchical = policy.mode == BalanceMode::hierarchical;
     const bool is_threshold = policy.mode == BalanceMode::dynamic_threshold ||
                               policy.mode == BalanceMode::static_threshold;
-    const bool is_dynamic = is_hierarchical ||
+    const bool is_dynamic = is_adaptive || is_hierarchical ||
                             policy.mode == BalanceMode::dynamic_threshold ||
                             policy.mode == BalanceMode::dynamic_profiled;
 
     // Moving data for iterations that will not run is pointless.
     if (policy.total_iterations > 0 && it >= static_cast<std::size_t>(policy.total_iterations)) return;
 
-    const bool scheduled = (it % interval == 0) && (is_dynamic || !static_balance_attempted_);
-    const bool probe = !scheduled && warmup > 0 && it == warmup;
-    if (!scheduled && !probe) return;
-    if (scheduled && !is_dynamic) static_balance_attempted_ = true;
+    bool scheduled = false;
+    bool probe = false;
+    std::size_t adaptive_elapsed_window = 0;
+
+    if (is_adaptive) {
+        if (!adaptive_schedule_initialized_) {
+            const std::size_t initial_warmup = (warmup > 0) ? warmup : kAdaptiveDefaultWarmup;
+            adaptive_warmup_steps_ = initial_warmup;
+            adaptive_window_ = initial_warmup;
+            adaptive_last_check_iteration_ = 0;
+            adaptive_next_check_iteration_ = initial_warmup;
+            adaptive_polish_pending_ = true;
+            adaptive_coherence_horizon_ = 2 * initial_warmup;
+            adaptive_skew_bits_ = 0;
+            adaptive_last_skew_window_.clear();
+            adaptive_schedule_initialized_ = true;
+        }
+        adaptive_elapsed_window = it - adaptive_last_check_iteration_;
+        scheduled = (it == adaptive_next_check_iteration_);
+        if (!scheduled && policy.enable_skew_watchdog &&
+            adaptive_window_ >= kAdaptiveSkewMinWindow &&
+            adaptive_elapsed_window > 0 &&
+            (adaptive_elapsed_window & kAdaptiveSkewCheckMask) == 0 &&
+            it < adaptive_next_check_iteration_) {
+            scheduled = evaluate_adaptive_skew_watchdog();
+        }
+        probe = scheduled && (adaptive_last_check_iteration_ == 0);
+        if (!scheduled) return;
+    } else {
+        scheduled = (it % interval == 0) && (is_dynamic || !static_balance_attempted_);
+        probe = !scheduled && warmup > 0 && it == warmup;
+        if (!scheduled && !probe) return;
+        if (scheduled && !is_dynamic) static_balance_attempted_ = true;
+    }
 
     std::vector<FieldHandle> requested = fields_with_role(step, StepFieldRole::rebalance_source);
     if (requested.empty()) requested = fields_used_by(step);
@@ -562,9 +606,11 @@ void Runtime::Impl::maybe_balance_after_step(const ExecutionStep& step) {
     BalanceRecord record;
     record.iteration = it;
     record.warmup_probe = probe;
-    record.policy = is_hierarchical
-        ? std::string("hierarchical")
-        : std::string(is_dynamic ? "dynamic " : "static ") + (is_threshold ? "threshold" : "profiled");
+    record.policy = is_adaptive
+        ? std::string("adaptive")
+        : (is_hierarchical
+               ? std::string("hierarchical")
+               : std::string(is_dynamic ? "dynamic " : "static ") + (is_threshold ? "threshold" : "profiled"));
     record.algorithm = (policy.algorithm == BalanceAlgorithm::hwtopolb) ? "hwtopolb" : "erad";
     record.perturbation_factor =
         (policy.algorithm == BalanceAlgorithm::hwtopolb) ? policy.perturbation_factor : 0.0f;
@@ -578,9 +624,27 @@ void Runtime::Impl::maybe_balance_after_step(const ExecutionStep& step) {
     } else if (fields.empty()) {
         reset_balance_window_events();
         record.reason = "no proportional field to move";
+    } else if (is_adaptive) {
+        record.applied = maybe_rebalance_adaptive(fields, policy, record, adaptive_elapsed_window);
     } else {
         record.applied = is_threshold ? maybe_rebalance_from_timings(fields, policy, record)
                                       : maybe_rebalance_profiled(fields, policy, record);
+    }
+
+    if (is_adaptive) {
+        adaptive_last_check_iteration_ = it;
+        adaptive_skew_bits_ = 0;
+        adaptive_last_skew_window_.clear();
+        if (adaptive_polish_pending_) {
+            adaptive_polish_pending_ = false;
+            adaptive_window_ =
+                std::min(std::max<std::size_t>(1, 2 * adaptive_warmup_steps_), kAdaptiveMaxWindow);
+        } else if (record.applied) {
+            adaptive_window_ = kAdaptiveVerifyWindow;
+        } else {
+            adaptive_window_ = std::min(adaptive_window_ << 1, kAdaptiveMaxWindow);
+        }
+        adaptive_next_check_iteration_ = it + adaptive_window_;
     }
 
     for (const DevicePartition& p : partitions_) record.elements_after.push_back(p.element_count);

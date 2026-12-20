@@ -60,12 +60,13 @@ struct Options {
 
 harmony::BalanceMode parse_balance_mode(const std::string& schedule, const std::string& strategy) {
     if (schedule == "off") return harmony::BalanceMode::off;
+    if (schedule == "adaptive") return harmony::BalanceMode::adaptive;
     if (schedule == "static" && strategy == "threshold") return harmony::BalanceMode::static_threshold;
     if (schedule == "dynamic" && strategy == "threshold") return harmony::BalanceMode::dynamic_threshold;
     if (schedule == "static" && strategy == "profiled") return harmony::BalanceMode::static_profiled;
     if (schedule == "dynamic" && strategy == "profiled") return harmony::BalanceMode::dynamic_profiled;
     throw std::invalid_argument(
-        "Invalid balance configuration. Use --balance-mode off|static|dynamic "
+        "Invalid balance configuration. Use --balance-mode off|static|dynamic|adaptive "
         "and --balance-strategy threshold|profiled");
 }
 
