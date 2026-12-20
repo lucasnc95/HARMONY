@@ -97,7 +97,25 @@ void Runtime::Impl::apply_partitions(const std::vector<FieldHandle>& fields,
     for (auto& kv : fields_) kv.second.valid_halo = 0;
 
     record.bytes_moved = bytes_moved(fields, old_parts, new_parts);
-    record.migration_seconds = MPI_Wtime() - t0;
+    record.migration_seconds = simulated_migration_seconds_.has_value()
+                                   ? *simulated_migration_seconds_
+                                   : (MPI_Wtime() - t0);
+
+    if (synchronize_ranks) {
+        const std::vector<FieldHandle> prop_fields = unique_existing_proportional_fields(fields);
+        const std::size_t critical_bytes = max_bytes_received_by_a_rank(prop_fields, old_parts, new_parts);
+        if (critical_bytes > 0) {
+            double global_migration_seconds = record.migration_seconds;
+            if (mpi_size_ > 1) {
+                PhaseTimer mpi_timer(*this, Phase::mpi_balance);
+                detail::check_mpi(
+                    MPI_Allreduce(&record.migration_seconds, &global_migration_seconds, 1,
+                                  MPI_DOUBLE, MPI_MAX, comm_),
+                    "MPI_Allreduce(migration calibration seconds)");
+            }
+            update_migration_cost_model(critical_bytes, prop_fields.size(), global_migration_seconds);
+        }
+    }
 }
 
 // Bytes of the proportional fields whose owner device changes. Every rank
@@ -182,10 +200,14 @@ void Runtime::Impl::redistribute_field_intersection(FieldHandle fh,
             }
             if (!src_here && !dst_here) continue;
 
-            std::vector<unsigned char> chunk(std::min(byte_len, kRedistributeStagingBytes));
+            if (byte_len == 0) continue;
+            const std::size_t chunk_cap = std::min(byte_len, kRedistributeStagingBytes);
+            if (migration_staging_buffer_.size() < chunk_cap) {
+                migration_staging_buffer_.resize(chunk_cap);
+            }
 
-            for (std::size_t done = 0; done < byte_len; done += chunk.size()) {
-                const std::size_t chunk_len = std::min(chunk.size(), byte_len - done);
+            for (std::size_t done = 0; done < byte_len; done += chunk_cap) {
+                const std::size_t chunk_len = std::min(chunk_cap, byte_len - done);
                 const std::size_t chunk_off = byte_off + done;
 
                 if (src_here && src.local_index >= 0) {
@@ -193,7 +215,7 @@ void Runtime::Impl::redistribute_field_intersection(FieldHandle fh,
                     detail::ScopedEvent read_ev;
                     detail::check_cl(
                         clEnqueueReadBuffer(local_devices_[d].transfer_queue, rf.replicas[d], CL_FALSE,
-                                            chunk_off, chunk_len, chunk.data(), 0, nullptr, read_ev.out_ptr()),
+                                            chunk_off, chunk_len, migration_staging_buffer_.data(), 0, nullptr, read_ev.out_ptr()),
                         "clEnqueueReadBuffer(redistribute read)");
                     detail::check_cl(clFlush(local_devices_[d].transfer_queue),
                                      "clFlush(redistribute read)");
@@ -206,11 +228,11 @@ void Runtime::Impl::redistribute_field_intersection(FieldHandle fh,
                     if (src_here) mpi_traffic_.migration_bytes_sent += chunk_len;
                     else mpi_traffic_.migration_bytes_received += chunk_len;
                     const int tag_base = kRedistributeTagBase + fh.value * kRedistributeFieldTagStride;
-                    mpi_transfer_bytes_chunked(src_here ? chunk.data() : nullptr,
-                                               dst_here ? chunk.data() : nullptr,
+                    mpi_transfer_bytes_chunked(src_here ? migration_staging_buffer_.data() : nullptr,
+                                               dst_here ? migration_staging_buffer_.data() : nullptr,
                                                chunk_len,
                                                src_here ? dst.owning_rank : src.owning_rank,
-                                               tag_base + static_cast<int>(done / chunk.size()),
+                                               tag_base + static_cast<int>(done / chunk_cap),
                                                src_here, dst_here);
                 }
 
@@ -219,7 +241,7 @@ void Runtime::Impl::redistribute_field_intersection(FieldHandle fh,
                     detail::ScopedEvent write_ev;
                     detail::check_cl(
                         clEnqueueWriteBuffer(local_devices_[d].transfer_queue, rf.replicas[d], CL_FALSE,
-                                             chunk_off, chunk_len, chunk.data(), 0, nullptr, write_ev.out_ptr()),
+                                             chunk_off, chunk_len, migration_staging_buffer_.data(), 0, nullptr, write_ev.out_ptr()),
                         src_here ? "clEnqueueWriteBuffer(redistribute local)"
                                  : "clEnqueueWriteBuffer(redistribute remote)");
                     detail::check_cl(clFlush(local_devices_[d].transfer_queue),

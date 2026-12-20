@@ -182,6 +182,8 @@ public:
     void set_simulated_ranks_for_testing(int ranks) noexcept;
     void set_simulated_times(const std::vector<double>& times) noexcept;
     void clear_simulated_times() noexcept;
+    void set_simulated_migration_seconds(double seconds) noexcept;
+    void clear_simulated_migration_seconds() noexcept;
     void set_topo_metrics(const TopoMetrics& metrics);
     const std::optional<TopoMetrics>& topo_metrics() const noexcept { return topo_metrics_; }
     void set_numa_cost_gain_ratio_threshold(double threshold) noexcept {
@@ -397,7 +399,10 @@ private:
                                              const std::vector<DevicePartition>& old_parts,
                                              const std::vector<DevicePartition>& new_parts) const;
     void load_profiling_data(const std::string& profiling_file);
-    double get_migration_overhead(std::size_t volume) const;
+    void update_migration_cost_model(std::size_t critical_bytes,
+                                     std::size_t field_count,
+                                     double migration_seconds);
+    double get_migration_overhead(std::size_t volume, std::size_t field_count = 1) const;
 
     // --- logging.cpp --------------------------------------------------------
     void print_run_header(const ExecutionStep& step);
@@ -437,6 +442,8 @@ private:
 
     // Host staging buffers reused by every halo exchange.
     std::vector<std::vector<unsigned char>> halo_buffers_;
+    // Host staging buffer reused across redistribution field-partition intersections.
+    std::vector<unsigned char> migration_staging_buffer_;
 
     // Device statistics, per local device. "Busy" times are unions of the
     // profiled intervals (overlapping commands count once).
@@ -453,7 +460,12 @@ private:
     double balance_window_start_time_{0.0};            // MPI_Wtime() when the balance window started
     std::vector<detail::ProfileSegment> profiling_data_;
     bool profiling_loaded_{false};
+    bool profiling_data_has_file_{false};
     std::string profiling_file_loaded_;
+    bool migration_cost_calibrated_{false};
+    double migration_slope_{0.0};
+    double migration_sync_latency_{0.0};
+    std::size_t migration_calibration_samples_{0};
 
     // Timing.
     std::array<double, static_cast<int>(Phase::count)> phase_seconds_{};
@@ -516,6 +528,7 @@ private:
     bool devices_discovered_{false};
     bool simulated_devices_{false};
     std::vector<double> simulated_times_;
+    std::optional<double> simulated_migration_seconds_;
     std::optional<TopoMetrics> topo_metrics_{};
     double numa_cost_gain_ratio_threshold_{0.50};
 };
