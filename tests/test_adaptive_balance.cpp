@@ -10,6 +10,7 @@
 #include <cassert>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -598,6 +599,270 @@ void test_uniform_workload_elasticity_unaffected(int argc, char** argv) {
               << " | " << report.balance[1].reason << ")\n";
 }
 
+void test_post_warmup_under_relaxation_damping(int argc, char** argv) {
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    rt.set_simulated_devices_count(2);
+
+    constexpr std::size_t kElems = 65536;
+    constexpr std::size_t kUnit = 256;
+    rt.set_partition({kElems, 1, sizeof(float), 1});
+    auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::adaptive;
+    policy.warmup = 5;
+    policy.total_iterations = 200;
+
+    auto step = rt.step("adaptive_damping")
+                    .with_balance(policy)
+                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                    .build();
+
+    rt.start_timing();
+    // Check 1 (it=5, W=5): initial escape from equal split (32768/32768).
+    // Dev 0 is 3x faster than dev 1 -> raw share {0.75, 0.25}.
+    // Full proportional step (beta = 1.0) moves to exact {49152, 16384}.
+    rt.set_simulated_times({0.050, 0.150});
+    for (int it = 1; it <= 5; ++it) rt.execute(step);
+
+    // Check 2 (it=15, W=10): cache-cliff transition where dev 1 throughput jumps to match dev 0
+    // (cap = 3.2768e6 elems/s each, keeping step times <= 0.030 s/it so circuit breaker does not trip).
+    // Raw share jumps to {0.50, 0.50}. Post-warmup under-relaxation (beta = 0.65) must yield
+    // s_1 = 0.35 * 0.25 + 0.65 * 0.50 = 0.4125 (~27034 elems), NOT overshoot to 32768.
+    constexpr double kPostCliffCap = 3276800.0;
+    const auto after_1 = rt.partitions();
+    std::vector<double> w2_times = {
+        10.0 * static_cast<double>(after_1[0].element_count) / kPostCliffCap,
+        10.0 * static_cast<double>(after_1[1].element_count) / kPostCliffCap,
+    };
+    rt.set_simulated_times(w2_times);
+    for (int it = 6; it <= 15; ++it) rt.execute(step);
+
+    // Check 3 (it=23, W=8): same equal-capacity regime continues damped approach toward 0.50.
+    const auto after_2 = rt.partitions();
+    std::vector<double> w3_times = {
+        8.0 * static_cast<double>(after_2[0].element_count) / kPostCliffCap,
+        8.0 * static_cast<double>(after_2[1].element_count) / kPostCliffCap,
+    };
+    rt.set_simulated_times(w3_times);
+    for (int it = 16; it <= 23; ++it) rt.execute(step);
+    rt.stop_timing();
+
+    const auto report = rt.timing_report();
+    assert(report.balance.size() == 3);
+    assert(report.balance[0].iteration == 5);
+    assert(report.balance[0].applied);
+    assert(report.balance[0].elements_after[0] == 49152);
+    assert(report.balance[0].elements_after[1] == 16384);
+    assert(report.balance[0].reason.find("beta=1.00") != std::string::npos);
+
+    assert(report.balance[1].iteration == 15);
+    assert(report.balance[1].applied);
+    const std::size_t expected_2 = static_cast<std::size_t>(std::llround(0.4125 * static_cast<double>(kElems)));
+    const std::size_t got_2 = report.balance[1].elements_after[1];
+    assert(got_2 > 16384 && got_2 < 32768);
+    assert((got_2 > expected_2 ? got_2 - expected_2 : expected_2 - got_2) <= kUnit);
+    assert(report.balance[1].elements_after[0] + got_2 == kElems);
+    assert(report.balance[1].reason.find("beta=0.65") != std::string::npos);
+
+    assert(report.balance[2].iteration == 23);
+    assert(report.balance[2].applied);
+    const std::size_t got_3 = report.balance[2].elements_after[1];
+    assert(got_3 > got_2 && got_3 < 32768);
+    assert(report.balance[2].elements_after[0] + got_3 == kElems);
+    assert(report.balance[2].reason.find("beta=0.65") != std::string::npos);
+    assert_vector_equal_across_ranks(report.balance[2].elements_after, rt.communicator());
+
+    std::cout << "  [under_relaxation_damping] OK (dev1: 32768 -> "
+              << report.balance[0].elements_after[1] << " -> " << got_2 << " -> " << got_3 << ")\n";
+}
+
+void test_sub_threshold_pruning_halo_validity_and_readmission(int argc, char** argv) {
+    int comm_size = 1;
+    MPI_Comm_size(MPI_COMM_WORLD, &comm_size);
+
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    rt.set_simulated_devices_count(4);
+
+    constexpr std::size_t kElems = 65536;
+    constexpr std::size_t kHaloWidth = 256;
+    rt.set_partition({kElems, 1, sizeof(float), 1});
+    auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::adaptive;
+    policy.warmup = 5;
+    policy.total_iterations = 200;
+
+    auto step = rt.step("adaptive_prune_readmit")
+                    .with_balance(policy)
+                    .with_halo_exchange({kHaloWidth, {field}})
+                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                    .build();
+
+    rt.start_timing();
+    // Check 1 (it=5, W=5): interior device 1 is 100x slower than peers 0, 2, 3
+    // (raw share ~0.0033 < 0.02). Halo exchange overhead (~102 us/it) outweighs compute
+    // contribution, so device 1 must be pruned to 0 elements while active peers conserve kElems.
+    rt.set_simulated_times({0.005, 0.500, 0.005, 0.005});
+    for (int it = 1; it <= 5; ++it) rt.execute(step);
+
+    // Check 2 (it=15, W=10): pass NaN for pruned device 1; zero-element safety must
+    // preserve its cached capacity without NaN/div-by-zero and keep it pruned.
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    rt.set_simulated_times({0.0133, nan, 0.0133, 0.0133});
+    for (int it = 6; it <= 15; ++it) rt.execute(step);
+
+    // Check 3 (it=35, W=20): peers 0, 2, 3 degrade heavily (200,000 elems/s each), while
+    // device 1's cached per-iteration capacity (16,384 / 0.100 = 163,840 elems/s from W=5)
+    // stays normalized across window lengths -> raw share ~0.2145, damped ~0.1394 (~9,216 elems).
+    // Device 1 must be cleanly re-admitted with valid halo width and conserved total elements.
+    const auto parts_pruned = rt.partitions();
+    std::vector<double> w3_times(4, 0.0);
+    for (std::size_t d = 0; d < 4; ++d) {
+        w3_times[d] = (parts_pruned[d].element_count == 0)
+            ? 0.0
+            : (20.0 * static_cast<double>(parts_pruned[d].element_count) / 200000.0);
+    }
+    rt.set_simulated_times(w3_times);
+    for (int it = 16; it <= 35; ++it) rt.execute(step);
+    rt.stop_timing();
+
+    const auto report = rt.timing_report();
+    assert(report.balance.size() == 3);
+
+    // Check 1: dev 1 pruned to 0, domain conserved and contiguous.
+    assert(report.balance[0].iteration == 5);
+    assert(report.balance[0].applied);
+    assert(report.balance[0].elements_after[1] == 0);
+    assert(report.balance[0].elements_after[0] >= kHaloWidth);
+    assert(report.balance[0].elements_after[2] >= kHaloWidth);
+    assert(report.balance[0].elements_after[3] >= kHaloWidth);
+    assert(report.balance[0].reason.find("pruned dev 1") != std::string::npos);
+    std::size_t sum_1 = 0;
+    for (std::size_t c : report.balance[0].elements_after) sum_1 += c;
+    assert(sum_1 == kElems);
+    assert(parts_pruned[1].element_count == 0);
+    assert(parts_pruned[0].global_offset + parts_pruned[0].element_count == parts_pruned[2].global_offset);
+
+    // Check 2: remains safely pruned despite NaN timing on 0-element partition.
+    assert(report.balance[1].iteration == 15);
+    assert(!report.balance[1].applied);
+    assert(report.balance[1].elements_after[1] == 0);
+    assert(report.balance[1].reason.find("nan") == std::string::npos);
+    assert(report.balance[1].reason.find("NaN") == std::string::npos);
+
+    // Check 3: dev 1 re-admitted from window-normalized cached capacity after peer degradation.
+    assert(report.balance[2].iteration == 35);
+    assert(report.balance[2].applied);
+    const std::size_t readmitted = report.balance[2].elements_after[1];
+    assert(readmitted >= kHaloWidth);
+    const double expected_share = 0.65 * (163840.0 / (3.0 * 200000.0 + 163840.0));
+    const std::size_t expected_elems =
+        static_cast<std::size_t>(std::llround(expected_share * static_cast<double>(kElems)));
+    assert((readmitted > expected_elems ? readmitted - expected_elems : expected_elems - readmitted) <= 256);
+    assert(report.balance[2].reason.find("re-admitted dev 1") != std::string::npos);
+    std::size_t sum_3 = 0;
+    for (std::size_t c : report.balance[2].elements_after) sum_3 += c;
+    assert(sum_3 == kElems);
+    assert_vector_equal_across_ranks(report.balance[2].elements_after, rt.communicator());
+
+    std::cout << "  [prune_and_readmit] OK (ranks=" << comm_size
+              << " dev1: 16384 -> 0 -> 0 -> " << report.balance[2].elements_after[1] << ")\n";
+}
+
+void test_sub_threshold_device_kept_when_compute_outweighs_overhead(int argc, char** argv) {
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    rt.set_simulated_devices_count(2);
+
+    constexpr std::size_t kElems = 65536;
+    constexpr std::size_t kHaloWidth = 256;
+    rt.set_partition({kElems, 1, sizeof(float), 1});
+    auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::adaptive;
+    policy.warmup = 5;
+    policy.total_iterations = 200;
+
+    auto step = rt.step("adaptive_keep_sub_threshold")
+                    .with_balance(policy)
+                    .with_halo_exchange({kHaloWidth, {field}})
+                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                    .build();
+
+    rt.start_timing();
+    // Exact 63:1 capacity ratio (s_raw[1] = 1/64 = 0.015625 < 0.02) on a slow kernel:
+    // cap_0 = 322,560 elems/s, cap_1 = 5,120 elems/s.
+    // compute_gain = (65536 - 64512) / 322560 = 3.17 ms/it >> 102 us halo overhead.
+    // Device 1 must NOT be pruned.
+    constexpr double kCap0 = 322560.0;
+    constexpr double kCap1 = 5120.0;
+    rt.set_simulated_times({
+        5.0 * 32768.0 / kCap0,
+        5.0 * 32768.0 / kCap1,
+    });
+    for (int it = 1; it <= 5; ++it) rt.execute(step);
+    rt.stop_timing();
+
+    const auto report = rt.timing_report();
+    assert(report.balance.size() == 1);
+    assert(report.balance[0].applied);
+    assert(report.balance[0].elements_after[0] == 64512);
+    assert(report.balance[0].elements_after[1] == 1024);
+    assert(report.balance[0].reason.find("pruned") == std::string::npos);
+    assert_vector_equal_across_ranks(report.balance[0].elements_after, rt.communicator());
+
+    std::cout << "  [keep_profitable_sub_threshold] OK (parts: "
+              << report.balance[0].elements_after[0] << ", "
+              << report.balance[0].elements_after[1] << ")\n";
+}
+
+void test_pruning_keeps_at_least_one_active_device(int argc, char** argv) {
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    rt.set_simulated_devices_count(2);
+
+    constexpr std::size_t kElems = 65536;
+    rt.set_partition({kElems, 1, sizeof(float), 1});
+    auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::adaptive;
+    policy.warmup = 5;
+    policy.total_iterations = 200;
+
+    auto step = rt.step("adaptive_keep_one_active")
+                    .with_balance(policy)
+                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                    .build();
+
+    rt.start_timing();
+    // Device 1 is 1000x slower than device 0 -> dev 1 pruned, dev 0 keeps entire domain.
+    rt.set_simulated_times({0.005, 5.000});
+    for (int it = 1; it <= 5; ++it) rt.execute(step);
+    rt.stop_timing();
+
+    const auto report = rt.timing_report();
+    assert(report.balance.size() == 1);
+    assert(report.balance[0].applied);
+    assert(report.balance[0].elements_after[0] == kElems);
+    assert(report.balance[0].elements_after[1] == 0);
+    assert(report.balance[0].reason.find("pruned dev 1") != std::string::npos);
+    assert_vector_equal_across_ranks(report.balance[0].elements_after, rt.communicator());
+
+    std::cout << "  [keep_one_active] OK (parts: "
+              << report.balance[0].elements_after[0] << ", "
+              << report.balance[0].elements_after[1] << ")\n";
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -615,6 +880,10 @@ int main(int argc, char** argv) {
     test_circuit_breaker_rollback_and_directional_cooldown(argc, argv);
     test_marginal_elasticity_guard_damps_weak_elasticity(argc, argv);
     test_uniform_workload_elasticity_unaffected(argc, argv);
+    test_post_warmup_under_relaxation_damping(argc, argv);
+    test_sub_threshold_pruning_halo_validity_and_readmission(argc, argv);
+    test_sub_threshold_device_kept_when_compute_outweighs_overhead(argc, argv);
+    test_pruning_keeps_at_least_one_active_device(argc, argv);
 
     if (rank == 0) {
         std::cout << "[PASS] test_adaptive_balance\n";

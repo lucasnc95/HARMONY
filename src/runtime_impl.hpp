@@ -389,7 +389,14 @@ private:
                                   const AutoBalancePolicy& policy, BalanceRecord& record);
     bool maybe_rebalance_adaptive(const std::vector<FieldHandle>& requested_fields,
                                   const AutoBalancePolicy& policy, BalanceRecord& record,
-                                  std::size_t current_window);
+                                  std::size_t current_window,
+                                  const std::vector<HaloSpec>& halos = {});
+    bool propose_adaptive_division(std::vector<DevicePartition>& new_parts,
+                                   const AutoBalancePolicy& policy, BalanceRecord& record,
+                                   const std::vector<double>& times,
+                                   const std::vector<HaloSpec>& halos,
+                                   std::vector<double>& effective_capacities,
+                                   std::string& proposal_note);
     std::size_t update_adaptive_coherence_horizon(const std::vector<double>& times,
                                                   const std::vector<DevicePartition>& parts,
                                                   std::size_t current_window,
@@ -497,6 +504,9 @@ private:
     double adaptive_t_max_before_{0.0};
     std::vector<int> adaptive_boundary_cooldown_dir_;
     std::vector<std::size_t> adaptive_boundary_cooldown_until_;
+    // S9/S10: post-warmup under-relaxation damping & reversible device pruning state.
+    bool adaptive_damping_active_{false};
+    std::vector<double> adaptive_cached_capacities_;
 
     // Timing.
     std::array<double, static_cast<int>(Phase::count)> phase_seconds_{};
