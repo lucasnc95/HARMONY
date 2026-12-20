@@ -403,7 +403,8 @@ private:
     void apply_collective_power_cap(std::vector<float>& proposed, const AutoBalancePolicy& policy,
                                     BalanceRecord& record);
     bool propose_division(std::vector<DevicePartition>& new_parts, const AutoBalancePolicy& policy,
-                          BalanceRecord& record, const char* context);
+                          BalanceRecord& record, const char* context,
+                          const std::vector<double>* precollected_times = nullptr);
     std::size_t max_bytes_received_by_a_rank(const std::vector<FieldHandle>& fields,
                                              const std::vector<DevicePartition>& old_parts,
                                              const std::vector<DevicePartition>& new_parts) const;
@@ -487,6 +488,15 @@ private:
     std::vector<double> adaptive_prev_shares_;
     std::uint32_t adaptive_skew_bits_{0};
     std::vector<double> adaptive_last_skew_window_;
+    // S1: marginal elasticity guard & post-migration circuit-breaker rollback state.
+    bool adaptive_verify_pending_{false};
+    bool adaptive_last_was_rollback_{false};
+    std::vector<DevicePartition> prev_partitions_;
+    std::vector<std::size_t> adaptive_prev_elements_;
+    std::vector<double> adaptive_prev_iter_times_;
+    double adaptive_t_max_before_{0.0};
+    std::vector<int> adaptive_boundary_cooldown_dir_;
+    std::vector<std::size_t> adaptive_boundary_cooldown_until_;
 
     // Timing.
     std::array<double, static_cast<int>(Phase::count)> phase_seconds_{};
