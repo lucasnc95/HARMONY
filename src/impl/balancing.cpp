@@ -1008,7 +1008,8 @@ bool Runtime::Impl::maybe_rebalance_profiled(const std::vector<FieldHandle>& req
     const std::vector<DevicePartition> old_parts = partitions_;
 
     // 2. Cost model: migration cost vs. time saved until the end of the run.
-    const double migration_cost = get_migration_overhead(max_bytes_received_by_a_rank(fields, old_parts, new_parts));
+    const std::size_t critical_bytes = max_bytes_received_by_a_rank(fields, old_parts, new_parts);
+    const double migration_cost = get_migration_overhead(critical_bytes, fields.size());
 
     const std::size_t total_iterations = static_cast<std::size_t>(policy.total_iterations);
     const std::size_t remaining_iterations =
@@ -1050,13 +1051,16 @@ bool Runtime::Impl::maybe_rebalance_profiled(const std::vector<FieldHandle>& req
     return true;
 }
 
-// Largest number of bytes a single rank would receive from other ranks.
+// Largest number of bytes touching any single rank along the critical migration
+// path, covering both inter-rank MPI traffic (sender and receiver) and
+// intra-rank device-to-device PCIe host-staged transfers.
 // Old and new partitions are both sorted by offset, so a linear sweep finds
 // every overlap.
 std::size_t Runtime::Impl::max_bytes_received_by_a_rank(const std::vector<FieldHandle>& fields,
                                                         const std::vector<DevicePartition>& old_parts,
                                                         const std::vector<DevicePartition>& new_parts) const {
-    std::vector<std::size_t> rank_recv_bytes(static_cast<std::size_t>(std::max(1, size())), 0);
+    const std::size_t num_ranks = static_cast<std::size_t>(std::max(1, size()));
+    std::vector<std::size_t> rank_bytes(num_ranks, 0);
 
     for (FieldHandle fh : fields) {
         auto fit = fields_.find(fh.value);
@@ -1073,8 +1077,21 @@ std::size_t Runtime::Impl::max_bytes_received_by_a_rank(const std::vector<FieldH
 
             const std::size_t start = std::max(src.global_offset, dst.global_offset);
             const std::size_t end = std::min(src_end, dst_end);
-            if (start < end && src.owning_rank != dst.owning_rank) {
-                rank_recv_bytes[static_cast<std::size_t>(dst.owning_rank)] += (end - start) * elem_bytes;
+            if (start < end) {
+                const int src_dev = (src.device_global_index >= 0)
+                    ? src.device_global_index : static_cast<int>(src_idx);
+                const int dst_dev = (dst.device_global_index >= 0)
+                    ? dst.device_global_index : static_cast<int>(dst_idx);
+                if (src_dev != dst_dev) {
+                    const std::size_t bytes = (end - start) * elem_bytes;
+                    if (src.owning_rank >= 0 && static_cast<std::size_t>(src.owning_rank) < num_ranks) {
+                        rank_bytes[static_cast<std::size_t>(src.owning_rank)] += bytes;
+                    }
+                    if (dst.owning_rank != src.owning_rank &&
+                        dst.owning_rank >= 0 && static_cast<std::size_t>(dst.owning_rank) < num_ranks) {
+                        rank_bytes[static_cast<std::size_t>(dst.owning_rank)] += bytes;
+                    }
+                }
             }
 
             if (src_end <= dst_end) ++src_idx;
@@ -1082,36 +1099,52 @@ std::size_t Runtime::Impl::max_bytes_received_by_a_rank(const std::vector<FieldH
         }
     }
 
-    return rank_recv_bytes.empty() ? 0 : *std::max_element(rank_recv_bytes.begin(), rank_recv_bytes.end());
+    return rank_bytes.empty() ? 0 : *std::max_element(rank_bytes.begin(), rank_bytes.end());
 }
 
 // ---------------------------------------------------------------------------
 // Migration-cost profile
 // ---------------------------------------------------------------------------
 
+namespace {
+
+constexpr double kDefaultMigrationBytesSlopeSeconds = 1.0e-9;   // 1.0 GB/s conservative default
+constexpr double kDefaultFieldSyncLatencySeconds = 1.0e-4;      // 100 us per-field barrier/sync latency
+constexpr double kMigrationEwmaAlpha = 0.5;                     // EWMA smoothing factor for online calibration
+
+} // namespace
+
 // File format (tools/migration_profiler output), one header line then:
 //   <max_volume_bytes> <seconds_per_byte> <latency_seconds>
 void Runtime::Impl::load_profiling_data(const std::string& profiling_file) {
     int n_points = 0;
+    int has_file = 0;
 
     if (rank_ == 0) {
         profiling_data_.clear();
 
-        std::ifstream file(profiling_file);
-        if (file.is_open()) {
-            std::string header;
-            std::getline(file, header);
+        if (!profiling_file.empty()) {
+            std::ifstream file(profiling_file);
+            if (file.is_open()) {
+                std::string header;
+                std::getline(file, header);
 
-            std::size_t v = 0;
-            double m = 0.0;
-            double b = 0.0;
-            while (file >> v >> m >> b) {
-                profiling_data_.push_back(detail::ProfileSegment{v, m, b});
+                std::size_t v = 0;
+                double m = 0.0;
+                double b = 0.0;
+                while (file >> v >> m >> b) {
+                    profiling_data_.push_back(detail::ProfileSegment{v, m, b});
+                }
+                has_file = profiling_data_.empty() ? 0 : 1;
+            } else {
+                std::cerr << "[HARMONY] warning: cannot open the migration profile '" << profiling_file
+                          << "'; using the default cost model" << std::endl;
             }
-        } else {
-            std::cerr << "[HARMONY] warning: cannot open the migration profile '" << profiling_file
-                      << "'; using the default cost model" << std::endl;
-            profiling_data_.push_back(detail::ProfileSegment{16777216ull, 1.0e-9, 1.0e-6});
+        }
+
+        if (profiling_data_.empty()) {
+            profiling_data_.push_back(detail::ProfileSegment{
+                16777216ull, kDefaultMigrationBytesSlopeSeconds, kDefaultFieldSyncLatencySeconds});
         }
 
         std::sort(profiling_data_.begin(), profiling_data_.end(),
@@ -1123,6 +1156,7 @@ void Runtime::Impl::load_profiling_data(const std::string& profiling_file) {
 
     PhaseTimer timer(*this, Phase::mpi_balance);
     detail::check_mpi(MPI_Bcast(&n_points, 1, MPI_INT, 0, comm_), "MPI_Bcast(n_points)");
+    detail::check_mpi(MPI_Bcast(&has_file, 1, MPI_INT, 0, comm_), "MPI_Bcast(has_file)");
     if (rank_ != 0) {
         profiling_data_.resize(static_cast<std::size_t>(n_points));
     }
@@ -1134,17 +1168,64 @@ void Runtime::Impl::load_profiling_data(const std::string& profiling_file) {
     }
 
     profiling_loaded_ = true;
+    profiling_data_has_file_ = (has_file != 0);
     profiling_file_loaded_ = profiling_file;
 }
 
-double Runtime::Impl::get_migration_overhead(std::size_t volume) const {
-    if (volume == 0 || profiling_data_.empty()) return 0.0;
+void Runtime::Impl::update_migration_cost_model(std::size_t critical_bytes,
+                                                std::size_t field_count,
+                                                double migration_seconds) {
+    if (critical_bytes == 0 || !std::isfinite(migration_seconds) || migration_seconds <= 0.0) {
+        return;
+    }
+
+    const std::size_t effective_fields = std::max<std::size_t>(1, field_count);
+    const double fields_d = static_cast<double>(effective_fields);
+    const double bytes_d = static_cast<double>(critical_bytes);
+
+    // Cap per-field intercept to at most 10% of the observed per-field duration so
+    // the affine model tracks both fast/tiny and slow/large transfers accurately.
+    const double sync_cap = 0.1 * (migration_seconds / fields_d);
+    if (!migration_cost_calibrated_) {
+        migration_sync_latency_ = std::min(kDefaultFieldSyncLatencySeconds, sync_cap);
+        migration_slope_ = std::max(0.0, migration_seconds - migration_sync_latency_ * fields_d) / bytes_d;
+        migration_cost_calibrated_ = true;
+        migration_calibration_samples_ = 1;
+        return;
+    }
+
+    const double sample_b = std::min(migration_sync_latency_, sync_cap);
+    const double sample_m = std::max(0.0, migration_seconds - sample_b * fields_d) / bytes_d;
+    migration_sync_latency_ =
+        (1.0 - kMigrationEwmaAlpha) * migration_sync_latency_ + kMigrationEwmaAlpha * sample_b;
+    migration_slope_ =
+        (1.0 - kMigrationEwmaAlpha) * migration_slope_ + kMigrationEwmaAlpha * sample_m;
+    ++migration_calibration_samples_;
+}
+
+double Runtime::Impl::get_migration_overhead(std::size_t volume, std::size_t field_count) const {
+    if (volume == 0) return 0.0;
+
+    const std::size_t effective_fields = std::max<std::size_t>(1, field_count);
+    if (migration_cost_calibrated_) {
+        const double overhead = migration_slope_ * static_cast<double>(volume) +
+                                static_cast<double>(effective_fields) * migration_sync_latency_;
+        return (overhead > 0.0) ? overhead : 0.0;
+    }
+
+    if (profiling_data_.empty()) return 0.0;
 
     auto it = std::lower_bound(profiling_data_.begin(), profiling_data_.end(), volume,
                                [](const detail::ProfileSegment& p, std::size_t v) { return p.max_volume < v; });
     if (it == profiling_data_.end()) it = std::prev(profiling_data_.end());
 
-    const double overhead = it->m * static_cast<double>(volume) + it->b;
+    double overhead = it->m * static_cast<double>(volume);
+    if (profiling_data_has_file_) {
+        // Supplied profile segment intercept covers one field transfer; add per-field sync latency beyond the first.
+        overhead += it->b + static_cast<double>(effective_fields - 1) * kDefaultFieldSyncLatencySeconds;
+    } else {
+        overhead += static_cast<double>(effective_fields) * it->b;
+    }
     return (overhead > 0.0) ? overhead : 0.0;
 }
 

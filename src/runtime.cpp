@@ -95,6 +95,14 @@ void Runtime::clear_simulated_times() noexcept {
     impl_->clear_simulated_times();
 }
 
+void Runtime::set_simulated_migration_seconds(double seconds) noexcept {
+    impl_->set_simulated_migration_seconds(seconds);
+}
+
+void Runtime::clear_simulated_migration_seconds() noexcept {
+    impl_->clear_simulated_migration_seconds();
+}
+
 // ---------------------------------------------------------------------------
 // KernelBindingBuilder
 // ---------------------------------------------------------------------------
