@@ -196,6 +196,75 @@ class TestComparativeScheduleGeneration(unittest.TestCase):
         candidate_sample = next(s for s in timed if s["variant"] == "candidate")
         self.assertNotEqual(candidate_sample["binary"], baseline_sample["binary"])
 
+    def test_aba_disambiguated_sample_ids_multiple_baselines(self):
+        import comparative_summary as cs
+
+        # 1. Multi-baseline ABA schedule: dynamic_threshold and dynamic_profiled vs adaptive.
+        manifest = cs.build_comparative_manifest(
+            runs_dir="/tmp/fake_runs",
+            workloads=["cardiac"],
+            policies=["dynamic_threshold", "dynamic_profiled", "adaptive"],
+            ranks=[2],
+            device="all",
+            algos=["erad"],
+            order="aba",
+            repetitions=2,
+            scale="small",
+            base_seed=42,
+        )
+        samples = manifest["samples"]
+        timed = [s for s in samples if s["phase"] == "timed"]
+        sample_ids = [s["sample_id"] for s in samples]
+
+        # All sample IDs across manifest (including warmup and timed) must be unique.
+        self.assertEqual(len(sample_ids), len(set(sample_ids)))
+
+        # In repetition 0, there are two pairs:
+        # Pair 1: dynamic_threshold (A1) -> adaptive (B) -> dynamic_threshold (A2)
+        # Pair 2: dynamic_profiled (A1) -> adaptive (B) -> dynamic_profiled (A2)
+        r0_samples = [s for s in timed if s["repetition"] == 0]
+        self.assertEqual(len(r0_samples), 6)
+
+        # Disambiguated B slots across different baseline arms
+        b_samples = [s for s in r0_samples if s["aba_slot"] == "B"]
+        self.assertEqual(len(b_samples), 2)
+        b_sample_ids = {s["sample_id"] for s in b_samples}
+        self.assertEqual(len(b_sample_ids), 2)
+
+        dt_b = next(s for s in b_samples if "_dynamic_threshold_B" in s["sample_id"])
+        dp_b = next(s for s in b_samples if "_dynamic_profiled_B" in s["sample_id"])
+        self.assertEqual(dt_b["policy"], "adaptive")
+        self.assertEqual(dp_b["policy"], "adaptive")
+        self.assertTrue(dt_b["sample_id"].endswith("_dynamic_threshold_B"))
+        self.assertTrue(dp_b["sample_id"].endswith("_dynamic_profiled_B"))
+
+        # Corresponding sample_dir must also match the disambiguated sample_id
+        self.assertTrue(dt_b["sample_dir"].endswith(dt_b["sample_id"]))
+        self.assertTrue(dp_b["sample_dir"].endswith(dp_b["sample_id"]))
+
+        # 2. Duplicate detection assertion: verify uniqueness validation raises ValueError on collision.
+        with self.assertRaises(ValueError) as ctx:
+            from unittest.mock import patch
+            # Force duplicate sample ID in execution spec planning
+            with patch.object(cs, "_order_arms_for_repetition", return_value=[
+                ("current", "HEAD", "adaptive", "B", ""),
+                ("current", "HEAD", "adaptive", "B", ""),
+            ]):
+                cs.build_comparative_manifest(
+                    runs_dir="/tmp/fake_runs",
+                    workloads=["cardiac"],
+                    policies=["adaptive"],
+                    ranks=[2],
+                    device="all",
+                    algos=["erad"],
+                    order="aba",
+                    repetitions=1,
+                    scale="small",
+                    base_seed=42,
+                )
+        self.assertIn("Duplicate sample_id detected in planned execution specs", str(ctx.exception))
+
+
 
 class TestComparativeAggregation(unittest.TestCase):
     """Tests for artifact parsing and CSV/JSON summary aggregation seam."""
