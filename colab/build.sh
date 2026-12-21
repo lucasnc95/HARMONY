@@ -117,6 +117,25 @@ else
         targets+=(examples)
     fi
 fi
+tool_bins=(
+    "${BIN_DIR}/topo_probe"
+    "${BIN_DIR}/migration_profiler"
+    "${BIN_DIR}/kneighbor"
+    "${BIN_DIR}/leanmd"
+)
+test_bins=(
+    "${TEST_BIN_DIR}/test_topo_metrics"
+    "${TEST_BIN_DIR}/test_algorithms"
+    "${TEST_BIN_DIR}/test_numa_cost"
+    "${TEST_BIN_DIR}/test_contention_power"
+    "${TEST_BIN_DIR}/test_hierarchical"
+    "${TEST_BIN_DIR}/test_0_elements"
+    "${TEST_BIN_DIR}/test_benchmarks"
+    "${TEST_BIN_DIR}/test_hierarchical_1gpu"
+    "${TEST_BIN_DIR}/test_runtime_simulated"
+    "${TEST_BIN_DIR}/test_probe_runtime_integration"
+    "${TEST_BIN_DIR}/test_async_halo_opencl"
+)
 example_bins=(
     "${EXAMPLES_DIR}/quickstart_stencil1d/bin/quickstart_stencil1d"
     "${EXAMPLES_DIR}/multi_kernel/bin/multi_kernel"
@@ -141,8 +160,8 @@ if [[ "${dry_run}" -eq 1 ]]; then
         echo "[DRY-RUN] Command: ${BUILD_SCRIPT} ${targets[*]}"
     fi
     echo "[DRY-RUN] Expected library: ${LIB_DIR}/libharmony.a"
-    echo "[DRY-RUN] Expected binaries: ${BIN_DIR}/topo_probe ${BIN_DIR}/migration_profiler ${BIN_DIR}/kneighbor ${BIN_DIR}/leanmd"
-    echo "[DRY-RUN] Expected tests: ${TEST_BIN_DIR}/test_topo_metrics ${TEST_BIN_DIR}/test_algorithms ${TEST_BIN_DIR}/test_numa_cost ${TEST_BIN_DIR}/test_contention_power ${TEST_BIN_DIR}/test_hierarchical ${TEST_BIN_DIR}/test_0_elements ${TEST_BIN_DIR}/test_benchmarks ${TEST_BIN_DIR}/test_hierarchical_1gpu ${TEST_BIN_DIR}/test_runtime_simulated ${TEST_BIN_DIR}/test_probe_runtime_integration ${TEST_BIN_DIR}/test_async_halo_opencl"
+    echo "[DRY-RUN] Expected binaries: ${tool_bins[*]}"
+    echo "[DRY-RUN] Expected tests: ${test_bins[*]}"
     if [[ "${build_examples}" -eq 1 ]]; then
         echo "[DRY-RUN] Expected examples: ${example_bins[*]}"
         echo "[DRY-RUN] Scientific workloads: his=${EXAMPLES_DIR}/his/bin/his ocean=${EXAMPLES_DIR}/stencil2d/bin/stencil2d(--kernel ocean) lu=${EXAMPLES_DIR}/stencil2d/bin/stencil2d(--kernel lu) map=${EXAMPLES_DIR}/stencil2d/bin/stencil2d(--kernel map) cardiac_tissue=${EXAMPLES_DIR}/cardiac_tissue/bin/cardiac_tissue"
@@ -164,21 +183,8 @@ if [[ "${build_all}" -eq 1 && ! -f "${LIB_DIR}/libharmony.a" ]]; then
 fi
 
 required_bins=(
-    "${BIN_DIR}/topo_probe"
-    "${BIN_DIR}/migration_profiler"
-    "${BIN_DIR}/kneighbor"
-    "${BIN_DIR}/leanmd"
-    "${TEST_BIN_DIR}/test_topo_metrics"
-    "${TEST_BIN_DIR}/test_algorithms"
-    "${TEST_BIN_DIR}/test_numa_cost"
-    "${TEST_BIN_DIR}/test_contention_power"
-    "${TEST_BIN_DIR}/test_hierarchical"
-    "${TEST_BIN_DIR}/test_0_elements"
-    "${TEST_BIN_DIR}/test_benchmarks"
-    "${TEST_BIN_DIR}/test_hierarchical_1gpu"
-    "${TEST_BIN_DIR}/test_runtime_simulated"
-    "${TEST_BIN_DIR}/test_probe_runtime_integration"
-    "${TEST_BIN_DIR}/test_async_halo_opencl"
+    "${tool_bins[@]}"
+    "${test_bins[@]}"
 )
 if [[ "${build_examples}" -eq 1 ]]; then
     required_bins+=("${example_bins[@]}")

@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# HARMONY Pre-Cluster Validation: Functional Tests and Fast Benchmarks
-# Three-phase validation runner for single-node Google Colab GPU environments.
+# HARMONY Pre-Cluster Validation: Functional Tests, Profiling, and Fast Benchmarks
+# Validation runner for single-node Google Colab GPU environments covering
+# Phase 1 (unit tests), Phase 2 (async halo integration), Probe Integration,
+# Hardware Profiling, Phase 3 (fast benchmarks with telemetry), and optional
+# Phase 4 (scientific examples and VTK snapshots).
 # ==============================================================================
 set -Eeuo pipefail
 
@@ -351,6 +354,26 @@ TELEMETRY_WARNING=""
 write_status_json() {
     local current_status="$1"
     local status_file="${RUNS_DIR}/colab_status.json"
+    local timestamp
+    timestamp="$(date -Iseconds 2>/dev/null || date)"
+    COLAB_OVERALL_STATUS="${current_status}" \
+    COLAB_STATUS_FILE="${status_file}" \
+    COLAB_RUN_DIR="${RUNS_DIR}" \
+    COLAB_TIMESTAMP="${timestamp}" \
+    COLAB_PHASE1_STATUS="${phase1_status}" \
+    COLAB_TOPO_METRICS_STATUS="${topo_status}" \
+    COLAB_ALGORITHMS_STATUS="${algo_status}" \
+    COLAB_NUMA_COST_STATUS="${numa_status}" \
+    COLAB_CONTENTION_POWER_STATUS="${contention_status}" \
+    COLAB_HIERARCHICAL_STATUS="${hierarchical_status}" \
+    COLAB_PHASE2_STATUS="${phase2_status}" \
+    COLAB_HALO_NP1_STATUS="${halo_np1_status}" \
+    COLAB_HALO_NP2_STATUS="${halo_np2_status}" \
+    COLAB_PHASE3_STATUS="${phase3_status}" \
+    COLAB_KNEIGHBOR_ERAD_STATUS="${kneighbor_erad_status}" \
+    COLAB_KNEIGHBOR_HWTOPOLB_STATUS="${kneighbor_hwtopolb_status}" \
+    COLAB_LEANMD_ERAD_STATUS="${leanmd_erad_status}" \
+    COLAB_LEANMD_HWTOPOLB_STATUS="${leanmd_hwtopolb_status}" \
     TELEMETRY_ENABLED="${enable_telemetry}" \
     TELEMETRY_LOG_FILE="${TELEMETRY_LOG_FILE}" \
     TELEMETRY_SAMPLE_COUNT="${TELEMETRY_SAMPLE_COUNT}" \
@@ -383,23 +406,19 @@ write_status_json() {
     COLAB_EX_HIS_SNAPSHOTS_STATUS="$ex_his_snapshots_status" \
     COLAB_EX_CARDIAC_SNAPSHOTS_STATUS="$ex_cardiac_snapshots_status" \
     COLAB_VTK_SNAPSHOTS_DIR="$vtk_snapshots_dir" \
-    python3 - "$current_status" \
-        "$phase1_status" "$topo_status" "$algo_status" "$numa_status" "$contention_status" "$hierarchical_status" \
-        "$phase2_status" "$halo_np1_status" "$halo_np2_status" \
-        "$phase3_status" "$kneighbor_erad_status" "$kneighbor_hwtopolb_status" "$leanmd_erad_status" "$leanmd_hwtopolb_status" \
-        "${RUNS_DIR}" "$(date -Iseconds 2>/dev/null || date)" "${status_file}" <<'PY'
+    python3 - <<'PY'
 import glob
 import json
 import os
-import sys
 
-throttle_reasons = json.loads(os.environ.get("TELEMETRY_THROTTLE_REASONS_JSON", "[]") or "[]")
-warning_raw = os.environ.get("TELEMETRY_WARNING", "")
+env = os.environ
+throttle_reasons = json.loads(env.get("TELEMETRY_THROTTLE_REASONS_JSON", "[]") or "[]")
+warning_raw = env.get("TELEMETRY_WARNING", "")
 telemetry_data = {
-    "enabled": os.environ.get("TELEMETRY_ENABLED", "1") == "1",
-    "log_file": os.environ.get("TELEMETRY_LOG_FILE", "") or None,
-    "sample_count": int(os.environ.get("TELEMETRY_SAMPLE_COUNT", "0") or "0"),
-    "throttling_detected": os.environ.get("TELEMETRY_THROTTLING_DETECTED", "false").lower() == "true",
+    "enabled": env.get("TELEMETRY_ENABLED", "1") == "1",
+    "log_file": env.get("TELEMETRY_LOG_FILE", "") or None,
+    "sample_count": int(env.get("TELEMETRY_SAMPLE_COUNT", "0") or "0"),
+    "throttling_detected": env.get("TELEMETRY_THROTTLING_DETECTED", "false").lower() == "true",
     "throttle_reasons": throttle_reasons,
     "warning": warning_raw if warning_raw else None,
 }
@@ -409,85 +428,88 @@ def _count_nonempty_vtk(subdir):
         return 0
     return sum(1 for p in glob.glob(os.path.join(subdir, "*.vtk")) if os.path.getsize(p) > 0)
 
-vtk_dir = os.environ["COLAB_VTK_SNAPSHOTS_DIR"]
+vtk_dir = env["COLAB_VTK_SNAPSHOTS_DIR"]
 phase4_data = {
-    "status": os.environ["COLAB_PHASE4_EXAMPLES_STATUS"],
+    "status": env["COLAB_PHASE4_EXAMPLES_STATUS"],
     "vtk_snapshots_dir": vtk_dir,
     "his_vtk_count": _count_nonempty_vtk(os.path.join(vtk_dir, "his")),
     "cardiac_vtk_count": _count_nonempty_vtk(os.path.join(vtk_dir, "cardiac")),
-    "quickstart_stencil1d": os.environ["COLAB_EX_QUICKSTART_STATUS"],
-    "multi_kernel": os.environ["COLAB_EX_MULTI_KERNEL_STATUS"],
-    "his": os.environ["COLAB_EX_HIS_STATUS"],
-    "his_double": os.environ["COLAB_EX_HIS_DOUBLE_STATUS"],
-    "stencil2d_map": os.environ["COLAB_EX_STENCIL2D_MAP_STATUS"],
-    "stencil2d_lu": os.environ["COLAB_EX_STENCIL2D_LU_STATUS"],
-    "stencil2d_lu_default": os.environ["COLAB_EX_STENCIL2D_LU_DEFAULT_STATUS"],
-    "stencil2d_double_static": os.environ["COLAB_EX_STENCIL2D_DOUBLE_STATIC_STATUS"],
-    "cardiac_tissue": os.environ["COLAB_EX_CARDIAC_TISSUE_STATUS"],
-    "his_snapshots": os.environ["COLAB_EX_HIS_SNAPSHOTS_STATUS"],
-    "cardiac_snapshots": os.environ["COLAB_EX_CARDIAC_SNAPSHOTS_STATUS"],
+    "quickstart_stencil1d": env["COLAB_EX_QUICKSTART_STATUS"],
+    "multi_kernel": env["COLAB_EX_MULTI_KERNEL_STATUS"],
+    "his": env["COLAB_EX_HIS_STATUS"],
+    "his_double": env["COLAB_EX_HIS_DOUBLE_STATUS"],
+    "stencil2d_map": env["COLAB_EX_STENCIL2D_MAP_STATUS"],
+    "stencil2d_lu": env["COLAB_EX_STENCIL2D_LU_STATUS"],
+    "stencil2d_lu_default": env["COLAB_EX_STENCIL2D_LU_DEFAULT_STATUS"],
+    "stencil2d_double_static": env["COLAB_EX_STENCIL2D_DOUBLE_STATIC_STATUS"],
+    "cardiac_tissue": env["COLAB_EX_CARDIAC_TISSUE_STATUS"],
+    "his_snapshots": env["COLAB_EX_HIS_SNAPSHOTS_STATUS"],
+    "cardiac_snapshots": env["COLAB_EX_CARDIAC_SNAPSHOTS_STATUS"],
 }
 
-status_file = sys.argv[18]
-if os.environ.get("COLAB_EXAMPLES_ONLY") == "1" and os.path.isfile(status_file):
+overall_status = env["COLAB_OVERALL_STATUS"]
+run_dir = env["COLAB_RUN_DIR"]
+timestamp = env["COLAB_TIMESTAMP"]
+status_file = env["COLAB_STATUS_FILE"]
+if env.get("COLAB_EXAMPLES_ONLY") == "1" and os.path.isfile(status_file):
     with open(status_file, "r", encoding="utf-8") as f:
         data = json.load(f)
     phases = data.setdefault("phases", {})
     phases["phase4_examples"] = phase4_data
-    any_fail = sys.argv[1] == "FAIL" or any(
+    any_fail = overall_status == "FAIL" or any(
         isinstance(p, dict) and p.get("status") == "FAIL"
         for p in phases.values()
     )
     data["status"] = "FAIL" if any_fail else "PASS"
-    data["run_dir"] = sys.argv[16]
-    data["timestamp"] = sys.argv[17]
+    data["run_dir"] = run_dir
+    data["timestamp"] = timestamp
 else:
     data = {
-        "status": sys.argv[1],
+        "status": overall_status,
         "phases": {
             "phase1_unit_tests": {
-                "status": sys.argv[2],
-                "test_topo_metrics": sys.argv[3],
-                "test_algorithms": sys.argv[4],
-                "test_numa_cost": sys.argv[5],
-                "test_contention_power": sys.argv[6],
-                "test_hierarchical": sys.argv[7],
-                "test_0_elements": os.environ["COLAB_TEST_0_ELEMENTS_STATUS"],
-                "test_benchmarks": os.environ["COLAB_TEST_BENCHMARKS_STATUS"],
-                "test_hierarchical_1gpu": os.environ["COLAB_TEST_HIERARCHICAL_1GPU_STATUS"],
-                "test_runtime_simulated": os.environ["COLAB_TEST_RUNTIME_SIMULATED_STATUS"],
+                "status": env["COLAB_PHASE1_STATUS"],
+                "test_topo_metrics": env["COLAB_TOPO_METRICS_STATUS"],
+                "test_algorithms": env["COLAB_ALGORITHMS_STATUS"],
+                "test_numa_cost": env["COLAB_NUMA_COST_STATUS"],
+                "test_contention_power": env["COLAB_CONTENTION_POWER_STATUS"],
+                "test_hierarchical": env["COLAB_HIERARCHICAL_STATUS"],
+                "test_0_elements": env["COLAB_TEST_0_ELEMENTS_STATUS"],
+                "test_benchmarks": env["COLAB_TEST_BENCHMARKS_STATUS"],
+                "test_hierarchical_1gpu": env["COLAB_TEST_HIERARCHICAL_1GPU_STATUS"],
+                "test_runtime_simulated": env["COLAB_TEST_RUNTIME_SIMULATED_STATUS"],
             },
             "phase2_halo_integration": {
-                "status": sys.argv[8],
-                "test_async_halo_opencl_np1": sys.argv[9],
-                "test_async_halo_opencl_np2": sys.argv[10],
+                "status": env["COLAB_PHASE2_STATUS"],
+                "test_async_halo_opencl_np1": env["COLAB_HALO_NP1_STATUS"],
+                "test_async_halo_opencl_np2": env["COLAB_HALO_NP2_STATUS"],
             },
             "probe_integration": {
-                "status": os.environ["COLAB_PROBE_INTEGRATION_STATUS"],
-                "topo_probe_synthetic_np1": os.environ["COLAB_TOPO_PROBE_NP1_STATUS"],
-                "test_probe_runtime_integration_np1": os.environ["COLAB_PROBE_INTEG_NP1_STATUS"],
-                "topo_probe_synthetic_np2": os.environ["COLAB_TOPO_PROBE_NP2_STATUS"],
-                "test_probe_runtime_integration_np2": os.environ["COLAB_PROBE_INTEG_NP2_STATUS"],
+                "status": env["COLAB_PROBE_INTEGRATION_STATUS"],
+                "topo_probe_synthetic_np1": env["COLAB_TOPO_PROBE_NP1_STATUS"],
+                "test_probe_runtime_integration_np1": env["COLAB_PROBE_INTEG_NP1_STATUS"],
+                "topo_probe_synthetic_np2": env["COLAB_TOPO_PROBE_NP2_STATUS"],
+                "test_probe_runtime_integration_np2": env["COLAB_PROBE_INTEG_NP2_STATUS"],
             },
             "hardware_profiling": {
-                "status": os.environ["COLAB_HARDWARE_PROFILING_STATUS"],
-                "topo_probe_measured": os.environ["COLAB_TOPO_PROBE_MEASURED_STATUS"],
-                "migration_profiler": os.environ["COLAB_MIGRATION_PROFILER_STATUS"],
-                "topo_probe_json": os.path.join(sys.argv[16], "topo_probe_measured.json"),
-                "migration_profile": os.path.join(sys.argv[16], "migration_profile.txt"),
+                "status": env["COLAB_HARDWARE_PROFILING_STATUS"],
+                "topo_probe_measured": env["COLAB_TOPO_PROBE_MEASURED_STATUS"],
+                "migration_profiler": env["COLAB_MIGRATION_PROFILER_STATUS"],
+                "topo_probe_json": os.path.join(run_dir, "topo_probe_measured.json"),
+                "migration_profile": os.path.join(run_dir, "migration_profile.txt"),
             },
             "phase3_fast_benchmarks": {
-                "status": sys.argv[11],
-                "kneighbor_erad": sys.argv[12],
-                "kneighbor_hwtopolb": sys.argv[13],
-                "leanmd_erad": sys.argv[14],
-                "leanmd_hwtopolb": sys.argv[15],
+                "status": env["COLAB_PHASE3_STATUS"],
+                "kneighbor_erad": env["COLAB_KNEIGHBOR_ERAD_STATUS"],
+                "kneighbor_hwtopolb": env["COLAB_KNEIGHBOR_HWTOPOLB_STATUS"],
+                "leanmd_erad": env["COLAB_LEANMD_ERAD_STATUS"],
+                "leanmd_hwtopolb": env["COLAB_LEANMD_HWTOPOLB_STATUS"],
             },
             "phase4_examples": phase4_data,
         },
         "telemetry": telemetry_data,
-        "run_dir": sys.argv[16],
-        "timestamp": sys.argv[17],
+        "run_dir": run_dir,
+        "timestamp": timestamp,
     }
 with open(status_file, "w", encoding="utf-8") as f:
     json.dump(data, f, indent=2)
@@ -504,6 +526,8 @@ start_telemetry_sampler() {
 
     if [[ ! -f "${probe_script}" ]]; then
         echo "# [telemetry-unavailable] reason=probe_script_missing path=${probe_script}" >> "${telemetry_log}"
+        TELEMETRY_WARNING="WARNING: Telemetry unavailable (probe script missing: ${probe_script})."
+        echo "${TELEMETRY_WARNING}" >&2
         return 0
     fi
 
@@ -924,6 +948,8 @@ fi
 
 if [[ "${run_examples}" -eq 1 ]]; then
     echo "=== [Pre-Cluster Validation] Phase 4: Scientific Examples ==="
+    # Invokes prebuilt example binaries directly rather than examples/run_checks.sh
+    # because run_checks.sh rebuilds unconditionally and lacks --device/VTK dir controls.
     run_example_check "quickstart_stencil1d" "quickstart_stencil1d/bin/quickstart_stencil1d" "ex_quickstart_stencil1d_status" "0" \
         --n 20000 --iterations 120 --interval 20
     run_example_check "multi_kernel" "multi_kernel/bin/multi_kernel" "ex_multi_kernel_status" "0" \

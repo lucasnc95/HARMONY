@@ -57,3 +57,9 @@ Following completion of the authorized Layer 1 adaptive load-balancing runtime a
 Following PR #34 code-review Layer 1 fixes (`src/impl/balancing.cpp`, `src/impl/execution.cpp`) and regression tests (`tests/test_adaptive_balance.cpp`, `tests/test_migration_cost.cpp`):
 - Re-sealed the frozen runtime core baseline in this ADR to `28046720a6f2e1608dd0777a39a34dfbd59b0b08` (superseding `858432d9d1736fa9ebb52c6caf43fdb09f695580`).
 - All single-node Pre-Cluster Validation operational boundaries remain unchanged; multi-node PBS cluster performance and speedup claims remain **Unverified**.
+
+### Pre-Cluster Validation Scope Clarification (2026-12-21)
+
+- `colab/build.sh` builds `lib/libharmony.a`, `bin/topo_probe`, `bin/migration_profiler`, `bin/kneighbor`, `bin/leanmd`, the expanded C++ test binaries in `tests/bin/`, and (with `--examples` or `--all`) the scientific examples.
+- `colab/run_validation.sh` executes Phase 1 (unit tests), Phase 2 (1- and 2-rank async halo integration), Probe Integration, Hardware Profiling (`topo_probe` measured + `migration_profiler`), Phase 3 (fast benchmarks with hardware telemetry), and optional Phase 4 (scientific examples and VTK snapshots), while `colab/run_comparative_benchmarks.sh` handles comparative baseline-vs-`adaptive` runs.
+- `tests/check_invariants.sh` is the single machine-readable source of truth for `CORE_FREEZE_BASE` (`tests/test_check_invariants.py` and `tests/test_docs_consistency.py` read it directly instead of duplicating the literal SHA); historical `## Amendment` sections remain intact.

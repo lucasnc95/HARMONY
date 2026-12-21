@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import csv
@@ -178,6 +179,23 @@ class TestVisualizeValidationTelemetry(unittest.TestCase):
         self.assertEqual(unavail["sample_count"], 0)
         self.assertEqual(unavail["unavailable_count"], 1)
         self.assertFalse(unavail["throttling_detected"])
+
+    def test_cli_inspect_telemetry_warns_when_unavailable(self):
+        empty_log = self.tmpdir / "hardware_telemetry.log"
+        empty_log.write_text("# [telemetry-unavailable] reason=probe_script_missing\n", encoding="utf-8")
+        proc = subprocess.run(
+            ["python3", str(Path(__file__).resolve().parent.parent / "colab" / "visualize_validation.py"),
+             "--inspect-telemetry", str(empty_log)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0)
+        lines = proc.stdout.splitlines()
+        self.assertEqual(lines[0], "0")
+        self.assertEqual(lines[1], "false")
+        self.assertEqual(lines[2], "[]")
+        self.assertIn("WARNING: Telemetry unavailable", lines[3])
 
 
 class TestVisualizeValidationHardwareProfile(unittest.TestCase):
