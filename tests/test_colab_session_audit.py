@@ -118,8 +118,8 @@ class TestStats(unittest.TestCase):
         self.assertEqual(stats["max"], 12.0)
         self.assertIsNone(stats["iqr"])
         self.assertIsNone(stats["p95"])
-        self.assertIn("mad", stats)
-        self.assertIn("cv", stats)
+        self.assertIsNone(stats["mad"])
+        self.assertIsNone(stats["cv"])
 
     def test_stats_full_when_n_ge_5(self):
         stats = sa.compute_dispersion([10.0, 11.0, 12.0, 13.0, 14.0])
@@ -150,8 +150,10 @@ class TestVerdictAndHeuristics(unittest.TestCase):
             "HEURISTIC_D2H_COMMON_MEDIAN_BYTES_PER_S",
             "HEURISTIC_H2D_PINNED_MEDIAN_BYTES_PER_S",
             "HEURISTIC_KERNEL_LAUNCH_MEDIAN_US",
-            "HEURISTIC_MAX_CV",
-            "HEURISTIC_DRIFT_RATIO_MAX",
+            "HEURISTIC_WARN_CV",
+            "HEURISTIC_WARN_DRIFT_RATIO",
+            "HEURISTIC_OBSERVED_MAX_CV",
+            "HEURISTIC_OBSERVED_MAX_DRIFT_RATIO",
         ):
             self.assertIn(name, heur)
         self.assertEqual(reasons, [])

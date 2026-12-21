@@ -1299,6 +1299,9 @@ def aggregate_comparative_results(runs_dir: Any) -> Dict[str, Any]:
         if peak_step_time_s is None:
             peak_step_time_s = rep_data.get("peak_step_time_s")
 
+        loop_match = re.search(r"loop_time_s\s*[=:]\s*([0-9.eE+-]+)", log_text)
+        loop_time_s = _safe_float(loop_match.group(1)) if loop_match else None
+
         ver_status, ver_detail = _extract_verification(
             exit_code,
             log_text,
@@ -1308,6 +1311,8 @@ def aggregate_comparative_results(runs_dir: Any) -> Dict[str, Any]:
         records.append({
             "sample_id": sample["sample_id"],
             "workload": sample["workload"],
+            "phase": sample.get("phase", "timed"),
+            "timed": True,
             "variant": sample["variant"],
             "git_ref": sample["git_ref"],
             "policy": sample["policy"],
@@ -1322,6 +1327,7 @@ def aggregate_comparative_results(runs_dir: Any) -> Dict[str, Any]:
             "oversubscribed": sample.get("oversubscribed"),
             "visible_slots": sample.get("visible_slots"),
             "wall_time_s": wall_time_s,
+            "loop_time_s": loop_time_s,
             "migration_count": migration_count,
             "bytes_moved": bytes_moved,
             "peak_step_time_s": peak_step_time_s,
@@ -1345,12 +1351,12 @@ def aggregate_comparative_results(runs_dir: Any) -> Dict[str, Any]:
             row = {col: ("" if rec[col] is None else rec[col]) for col in SUMMARY_CSV_COLUMNS}
             writer.writerow(row)
 
-    # comparative_samples.csv: one row per real (timed) execution, measured/identity only.
+    # comparative_samples.csv: frozen 24-column measured schema (colab/METRICS_SCHEMA.md).
     SAMPLES_CSV_COLUMNS: Tuple[str, ...] = (
-        "sample_id", "workload", "variant", "git_ref", "policy", "algo", "ranks",
-        "device", "order_mode", "repetition", "aba_slot", "seed", "run_index",
-        "oversubscribed", "visible_slots", "wall_time_s",
-        "peak_step_time_s", "migration_count", "bytes_moved", "migration_time_s",
+        "sample_id", "workload", "phase", "timed", "variant", "git_ref", "policy",
+        "algo", "ranks", "device", "order_mode", "repetition", "aba_slot", "seed",
+        "run_index", "wall_time_s", "loop_time_s", "peak_step_time_s",
+        "migration_count", "bytes_moved", "migration_time_s",
         "verification_status", "verification_detail", "exit_code",
     )
     with samples_csv_path.open("w", encoding="utf-8", newline="") as fh:
@@ -1361,7 +1367,8 @@ def aggregate_comparative_results(runs_dir: Any) -> Dict[str, Any]:
                 col: (
                     "true" if rec[col] is True else
                     "false" if rec[col] is False else
-                    ("" if rec[col] is None else rec[col])
+                    ("" if (col == "aba_slot" and rec[col] is None) else
+                     ("NA" if rec[col] is None else rec[col]))
                 )
                 for col in SAMPLES_CSV_COLUMNS
             }
@@ -1533,9 +1540,9 @@ def build_measured_groups(
                 "metric": metric,
                 "value_domain": "measured_real",
                 **stats,
-                "delta_vs_dynamic_threshold_s": d_dt,
+                "delta_vs_dynamic_threshold": d_dt,
                 "ratio_vs_dynamic_threshold": r_dt,
-                "delta_vs_current_ref_s": d_cur,
+                "delta_vs_current_ref": d_cur,
                 "ratio_vs_current_ref": r_cur,
             })
     return out
@@ -1645,8 +1652,8 @@ def build_comparative_summary(
         "group_kind", "ref_side", "workload", "policy", "ranks", "device",
         "profile_name", "metric", "value_domain",
         "n", "median", "mad", "iqr", "p95", "min", "max", "stats_limited",
-        "delta_vs_dynamic_threshold_s", "ratio_vs_dynamic_threshold",
-        "delta_vs_current_ref_s", "ratio_vs_current_ref",
+        "delta_vs_dynamic_threshold", "ratio_vs_dynamic_threshold",
+        "delta_vs_current_ref", "ratio_vs_current_ref",
         "t_delta_raw_s_median", "clamped_to_zero_count", "clamped_to_zero_any",
     ]
     with summary_csv_path.open("w", encoding="utf-8", newline="") as fh:

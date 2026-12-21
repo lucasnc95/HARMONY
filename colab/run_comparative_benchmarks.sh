@@ -60,7 +60,6 @@ SESSION_VERDICT="${SESSION_VERDICT:-}"
 SESSION_COMPATIBLE="${SESSION_COMPATIBLE:-}"
 FULL_MATRIX_BOTH_REFS=0
 NETWORK_PROFILES="${NETWORK_PROFILES:-}"
-TELEMETRY=1
 TELEMETRY_SOURCE="${TELEMETRY_SOURCE:-nvidia-smi}"
 TELEMETRY_INTERVAL="${TELEMETRY_INTERVAL:-1}"
 TELEMETRY_THROTTLE_FIELD="${TELEMETRY_THROTTLE_FIELD:-}"
@@ -355,7 +354,7 @@ Options:
   --session-compatible <bool>   compatible_for_relative_compare: true/false
   --network-profiles <PATH>     Path to cluster_profiles.json (default: colab/cluster_profiles.json)
   --telemetry / --no-telemetry  Enable or disable continuous GPU telemetry (default: on)
-  --telemetry-source <src>      Telemetry source: nvidia-smi or pynvml (default: nvidia-smi)
+  --telemetry-source <src>      Telemetry source: nvidia-smi (pynvml not yet implemented; default: nvidia-smi)
   --telemetry-interval <N>      Telemetry sampling interval in seconds (default: 1)
   --telemetry-throttle-field <field>  Probed throttle field (overrides auto-probe)
   --telemetry-artifact <PATH>   Path to the hardware telemetry artifact
@@ -486,6 +485,11 @@ fi
 # Issue #40 telemetry: probe the supported throttle-reason field first, then the
 # single long-running collector is started after planning (see below).
 # ==============================================================================
+if [[ "${enable_telemetry}" -eq 1 && -n "${TELEMETRY_SOURCE}" && "${TELEMETRY_SOURCE}" != "nvidia-smi" ]]; then
+    echo "ERROR: Unsupported --telemetry-source '${TELEMETRY_SOURCE}'. Only 'nvidia-smi' is implemented (or pass --no-telemetry)." >&2
+    exit 1
+fi
+
 PROBED_FIELD=""
 if [[ "${enable_telemetry}" -eq 1 ]]; then
     PROBED_FIELD="$(python3 - "${script_dir}" "${TELEMETRY_SOURCE}" << 'PY'
@@ -647,8 +651,15 @@ PY
 
 # Start continuous GPU telemetry (single long-running collector; no per-sample spawning).
 if [[ "${enable_telemetry}" -eq 1 && -n "${TELEMETRY_SOURCE}" ]]; then
-    if [[ "${TELEMETRY_SOURCE}" == "nvidia-smi" && -n "$(command -v nvidia-smi 2>/dev/null)" ]]; then
-        TEL_CMD_LINE="$(python3 - "${script_dir}" "${TEL_LOG}" "${TELEMETRY_INTERVAL}" "${TELEMETRY_THROTTLE_FIELD}" << 'PY'
+    if [[ "${TELEMETRY_SOURCE}" != "nvidia-smi" ]]; then
+        echo "ERROR: Unsupported --telemetry-source '${TELEMETRY_SOURCE}'. Only 'nvidia-smi' is implemented (or pass --no-telemetry)." >&2
+        exit 1
+    fi
+    if [[ -n "$(command -v nvidia-smi 2>/dev/null)" ]]; then
+        tel_cmd=()
+        while IFS= read -r -d '' arg; do
+            tel_cmd+=("${arg}")
+        done < <(python3 - "${script_dir}" "${TEL_LOG}" "${TELEMETRY_INTERVAL}" "${TELEMETRY_THROTTLE_FIELD}" << 'PY'
 import sys
 sys.path.insert(0, sys.argv[1])
 import telemetry_collector as tc
@@ -656,13 +667,15 @@ output_path, interval_s, throttle_field = sys.argv[2], int(sys.argv[3]), (sys.ar
 cmd = tc.build_nvidia_smi_telemetry_cmd(
     "nvidia-smi", output_path, interval_s=interval_s, throttle_field=throttle_field,
 )
-print(tc.shlex_join(cmd))
+sys.stdout.buffer.write(b"\0".join(str(a).encode("utf-8") for a in cmd) + b"\0")
 PY
-)"
+)
+        if [[ "${#tel_cmd[@]}" -eq 0 ]]; then
+            echo "ERROR: Failed to construct nvidia-smi telemetry command." >&2
+            exit 1
+        fi
         echo "--> Starting GPU telemetry sampler -> ${TEL_LOG} (field=${TELEMETRY_THROTTLE_FIELD:-none}, interval=${TELEMETRY_INTERVAL}s)"
-        (
-            eval "${TEL_CMD_LINE}" >/dev/null 2>&1
-        ) &
+        "${tel_cmd[@]}" >/dev/null 2>&1 &
         telemetry_pid="$!"
     fi
 fi

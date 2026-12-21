@@ -692,6 +692,23 @@ class TestShellRunnerReviewRegressions(unittest.TestCase):
             after_calls = len(order_log.read_text(encoding="utf-8").splitlines())
             self.assertGreater(after_calls, before_calls, "resume must rerun failed units")
 
+    def test_pynvml_telemetry_source_fails_fast(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_dir = Path(tmp) / "runs"
+            res = self._run_shell(tmp, [
+                "--dry-run", "--mode", "smoke",
+                "--runs-dir", str(runs_dir),
+                "--telemetry-source", "pynvml",
+            ])
+            self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("pynvml", res.stderr)
+            self.assertIn("Unsupported --telemetry-source", res.stderr)
+
+    def test_runner_does_not_use_eval_for_telemetry(self):
+        script_text = RUNNER_SCRIPT.read_text(encoding="utf-8")
+        self.assertNotIn('eval "${TEL_CMD_LINE}"', script_text)
+        self.assertNotIn("\nTELEMETRY=1\n", script_text)
+
 
 if __name__ == "__main__":
     unittest.main()

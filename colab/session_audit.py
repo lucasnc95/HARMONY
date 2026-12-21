@@ -93,7 +93,7 @@ def _percentile(sorted_values: Sequence[float], fraction: float) -> float:
 
 
 def compute_dispersion(samples: Sequence[float]) -> Dict[str, Any]:
-    """Return robust dispersion stats. IQR/p95 are null when n < 5."""
+    """Return robust dispersion stats. When n < 5, only median/min/max/n are populated."""
     values = [float(v) for v in samples if v is not None]
     n = len(values)
     result: Dict[str, Any] = {
@@ -111,24 +111,21 @@ def compute_dispersion(samples: Sequence[float]) -> Dict[str, Any]:
         return result
     ordered = sorted(values)
     median = float(statistics.median(ordered))
-    mad = float(statistics.median([abs(v - median) for v in ordered]))
     result.update({
         "median": median,
-        "mad": mad,
         "min": float(ordered[0]),
         "max": float(ordered[-1]),
     })
-    try:
-        mean = statistics.fmean(ordered)
-    except (AttributeError, TypeError):  # pragma: no cover - old Python fallback
-        mean = float(statistics.mean(ordered))
-    if mean > 0.0:
-        try:
-            stdev = statistics.stdev(ordered) if n > 1 else 0.0
-        except statistics.StatisticsError:  # pragma: no cover - n == 1
-            stdev = 0.0
-        result["cv"] = float(stdev / mean)
     if n >= HEURISTIC_MIN_SAMPLES:
+        mad = float(statistics.median([abs(v - median) for v in ordered]))
+        result["mad"] = mad
+        try:
+            mean = statistics.fmean(ordered)
+        except (AttributeError, TypeError):  # pragma: no cover - old Python fallback
+            mean = float(statistics.mean(ordered))
+        if mean > 0.0:
+            stdev = statistics.stdev(ordered)
+            result["cv"] = float(stdev / mean)
         result["iqr"] = float(_percentile(ordered, 0.75) - _percentile(ordered, 0.25))
         result["p95"] = float(_percentile(ordered, 0.95))
     return result
@@ -211,7 +208,7 @@ def _named_heuristics(
         (float(s["cv"]) for s in stats.values() if s.get("cv") is not None),
         default=0.0,
     )
-    heuristics["HEURISTIC_MAX_CV"] = float(max_cv)
+    heuristics["HEURISTIC_OBSERVED_MAX_CV"] = float(max_cv)
     drift_values: List[float] = []
     for key, entry in microbenchmarks.items():
         if key == "meta" or not isinstance(entry, dict):
@@ -221,7 +218,7 @@ def _named_heuristics(
             ratio = _drift_ratio(samples)
             if ratio is not None:
                 drift_values.append(ratio)
-    heuristics["HEURISTIC_DRIFT_RATIO_MAX"] = float(max(drift_values, default=1.0))
+    heuristics["HEURISTIC_OBSERVED_MAX_DRIFT_RATIO"] = float(max(drift_values, default=1.0))
     heuristics["HEURISTIC_WARN_CV"] = HEURISTIC_WARN_CV
     heuristics["HEURISTIC_WARN_DRIFT_RATIO"] = HEURISTIC_WARN_DRIFT_RATIO
     heuristics["HEURISTIC_WARN_P95_MEDIAN_RATIO"] = HEURISTIC_WARN_P95_MEDIAN_RATIO
@@ -247,16 +244,16 @@ def evaluate_profile(
         return heuristics, "NO-GO", reasons
 
     quality: List[str] = []
-    max_cv = float(heuristics["HEURISTIC_MAX_CV"])
+    max_cv = float(heuristics["HEURISTIC_OBSERVED_MAX_CV"])
     if max_cv > HEURISTIC_WARN_CV:
         quality.append(
-            f"WARN: observed noise exceeds HEURISTIC_MAX_CV={max_cv:.3f} "
-            f"(HEURISTIC_WARN_CV={HEURISTIC_WARN_CV}); statistics only, no cause inferred"
+            f"WARN: observed max_cv={max_cv:.3f} exceeds "
+            f"HEURISTIC_WARN_CV={HEURISTIC_WARN_CV}; statistics only, no cause inferred"
         )
-    drift = float(heuristics["HEURISTIC_DRIFT_RATIO_MAX"])
+    drift = float(heuristics["HEURISTIC_OBSERVED_MAX_DRIFT_RATIO"])
     if drift > HEURISTIC_WARN_DRIFT_RATIO:
         quality.append(
-            f"WARN: observed drift/throttling ratio={drift:.3f} exceeds "
+            f"WARN: observed drift ratio={drift:.3f} exceeds "
             f"HEURISTIC_WARN_DRIFT_RATIO={HEURISTIC_WARN_DRIFT_RATIO}; no cause inferred"
         )
     for key, stat in stats.items():

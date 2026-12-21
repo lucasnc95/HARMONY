@@ -241,10 +241,10 @@ class TestColabSummaryAggregation(unittest.TestCase):
             self.assertAlmostEqual(g["min"], 2.0, places=6)
             self.assertAlmostEqual(g["max"], 2.8, places=6)
             # vs dynamic_threshold (self): delta 0, ratio 1
-            self.assertAlmostEqual(g["delta_vs_dynamic_threshold_s"], 0.0, places=6)
+            self.assertAlmostEqual(g["delta_vs_dynamic_threshold"], 0.0, places=6)
             self.assertAlmostEqual(g["ratio_vs_dynamic_threshold"], 1.0, places=6)
             # vs current ref (baseline dt median 2.3): delta 0.1
-            self.assertAlmostEqual(g["delta_vs_current_ref_s"], 0.1, places=6)
+            self.assertAlmostEqual(g["delta_vs_current_ref"], 0.1, places=6)
             self.assertAlmostEqual(g["ratio_vs_current_ref"], 2.4 / 2.3, places=6)
             self.assertEqual(g["value_domain"], "measured_real")
 
@@ -252,7 +252,7 @@ class TestColabSummaryAggregation(unittest.TestCase):
             g = groups[("candidate", "cardiac", "adaptive", 2, "all", "wall_time_s")]
             self.assertEqual(g["n"], 5)
             self.assertAlmostEqual(g["median"], 1.2, places=6)
-            self.assertAlmostEqual(g["delta_vs_dynamic_threshold_s"], -1.2, places=6)
+            self.assertAlmostEqual(g["delta_vs_dynamic_threshold"], -1.2, places=6)
             self.assertAlmostEqual(g["ratio_vs_dynamic_threshold"], 0.5, places=6)
 
             # candidate / cardiac / off / np1 : n=1 => stats_limited
@@ -396,10 +396,10 @@ class TestColabSummaryAggregation(unittest.TestCase):
         )
         by_key = {(g["ref_side"], g["policy"], g["metric"]): g for g in groups}
         off_wall = by_key[("baseline", "off", "wall_time_s")]
-        self.assertAlmostEqual(off_wall["delta_vs_current_ref_s"], 0.5, places=6)
+        self.assertAlmostEqual(off_wall["delta_vs_current_ref"], 0.5, places=6)
         self.assertAlmostEqual(off_wall["ratio_vs_current_ref"], 1.25, places=6)
         dt_wall = by_key[("baseline", "dynamic_threshold", "wall_time_s")]
-        self.assertAlmostEqual(dt_wall["delta_vs_current_ref_s"], 0.0, places=6)
+        self.assertAlmostEqual(dt_wall["delta_vs_current_ref"], 0.0, places=6)
         self.assertAlmostEqual(dt_wall["ratio_vs_current_ref"], 1.0, places=6)
 
     def test_plan_cli_smoke_mode_uses_smoke_presets(self):
@@ -421,6 +421,39 @@ class TestColabSummaryAggregation(unittest.TestCase):
             self.assertEqual(
                 manifest["matrix"]["candidate_policies"], list(cs.SMOKE_CANDIDATE_POLICIES)
             )
+
+    def test_aggregate_emits_frozen_24_column_samples_schema(self):
+        import comparative_summary as cs
+
+        expected_cols = [
+            "sample_id", "workload", "phase", "timed", "variant", "git_ref", "policy",
+            "algo", "ranks", "device", "order_mode", "repetition", "aba_slot", "seed",
+            "run_index", "wall_time_s", "loop_time_s", "peak_step_time_s",
+            "migration_count", "bytes_moved", "migration_time_s",
+            "verification_status", "verification_detail", "exit_code",
+        ]
+        self.assertEqual(len(expected_cols), 24)
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_dir = Path(tmp) / "agg"
+            runs_dir.mkdir()
+            (runs_dir / "comparative_manifest.json").write_text(json.dumps({
+                "samples": [{
+                    "sample_id": "s1", "workload": "his", "phase": "timed", "timed": True,
+                    "variant": "candidate", "git_ref": "HEAD", "policy": "adaptive",
+                    "algo": "default", "ranks": 2, "device": "all",
+                    "order_mode": "rotated", "repetition": 1, "aba_slot": "",
+                    "seed": 1, "run_index": 0, "artifacts": {},
+                }],
+            }), encoding="utf-8")
+            cs.aggregate_comparative_results(runs_dir)
+            with (runs_dir / "comparative_samples.csv").open(encoding="utf-8", newline="") as fh:
+                reader = csv.DictReader(fh)
+                self.assertEqual(reader.fieldnames, expected_cols)
+                rows = list(reader)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["phase"], "timed")
+            self.assertEqual(rows[0]["timed"], "true")
+            self.assertEqual(rows[0]["loop_time_s"], "NA")
 
 
 if __name__ == "__main__":
