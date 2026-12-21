@@ -1044,7 +1044,7 @@ Run Pre-Cluster Validation in two ways:
 
 ### Super Job Variance Investigation Workflow
 
-To evaluate multi-GPU load-balancing variance (`erad` vs. `hwtopolb`) on the HPC cluster while keeping the core runtime (`include/harmony/` and `src/`) 100% frozen against baseline `28046720a6f2e1608dd0777a39a34dfbd59b0b08`, HARMONY provides a single-allocation PBS Super Job (`job_harmony_super.pbs`). It runs Preflight Verification, an untimed warm-up, a 5-repetition Rotated Matrix, an isolated A/B/A Test for seed 123, and multi-node GPU telemetry.
+To evaluate multi-GPU load-balancing variance (`erad` vs. `hwtopolb`) on the HPC cluster while keeping the core runtime (`include/harmony/` and `src/`) 100% frozen against baseline `ed80f6475e9309216ce236fb4b7efead0fc1b7d8`, HARMONY provides a single-allocation PBS Super Job (`job_harmony_super.pbs`). It runs Preflight Verification, an untimed warm-up, a 5-repetition Rotated Matrix, an isolated A/B/A Test for seed 123, and multi-node GPU telemetry.
 
 1. **Pre-build on frontend** (compute-node compilation is strictly forbidden):
    ```bash
@@ -1070,3 +1070,7 @@ To evaluate multi-GPU load-balancing variance (`erad` vs. `hwtopolb`) on the HPC
    ```bash
    python3 benchmarks/analyze_super_matrix.py --output-dir results/variance_run_<JOBID> --summarize-only
    ```
+
+## Amendment (2026-12-21 / Issue #44 & #45)
+
+- Following Issue #45 (granularity alignment in adaptive marginal elasticity guard), the runtime core baseline is re-sealed at `ed80f6475e9309216ce236fb4b7efead0fc1b7d8` (superseding `28046720a6f2e1608dd0777a39a34dfbd59b0b08`).

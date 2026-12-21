@@ -173,6 +173,9 @@ class TestAdrConsistency(unittest.TestCase):
         self.assertIn("## Amendment (2026-12-20)", content)
         amendment_2026_12_20 = content.split("## Amendment (2026-12-20)", 1)[1]
         self.assertIn(EXPECTED_CORE_FREEZE_BASE, amendment_2026_12_20)
+        self.assertIn("## Amendment (2026-12-21 / Issue #44 & #45)", content)
+        amendment_2026_12_21 = content.split("## Amendment (2026-12-21 / Issue #44 & #45)", 1)[1]
+        self.assertIn(EXPECTED_CORE_FREEZE_BASE, amendment_2026_12_21)
 
     def test_adr_0002_exists_and_reflects_refactored_colab_layout(self):
         adr_path = os.path.join(ROOT_DIR, "docs", "adr", "0002-colab-pre-cluster-validation.md")
@@ -214,6 +217,9 @@ class TestAdrConsistency(unittest.TestCase):
         self.assertIn("## Amendment (2026-12-20)", content)
         amendment_2026_12_20 = content.split("## Amendment (2026-12-20)", 1)[1]
         self.assertIn(EXPECTED_CORE_FREEZE_BASE, amendment_2026_12_20)
+        self.assertIn("## Amendment (2026-12-21 / Issue #44 & #45)", content)
+        amendment_2026_12_21 = content.split("## Amendment (2026-12-21 / Issue #44 & #45)", 1)[1]
+        self.assertIn(EXPECTED_CORE_FREEZE_BASE, amendment_2026_12_21)
 
 
 class TestReadmeDocumentation(unittest.TestCase):
@@ -287,6 +293,7 @@ class TestCoreFreezeBaselineConsistency(unittest.TestCase):
     def test_baseline_references_match_master_and_reject_stale_hash(self):
         """All baseline-referencing docs and scripts reference EXPECTED_CORE_FREEZE_BASE and omit the stale hash."""
         stale_prefix = STALE_CORE_FREEZE_BASE[:8]
+        amendment_heading = "## Amendment (2026-12-21 / Issue #44 & #45)"
         for parts in self.BASELINE_FILES:
             rel_path = "/".join(parts)
             with self.subTest(file=rel_path):
@@ -294,6 +301,10 @@ class TestCoreFreezeBaselineConsistency(unittest.TestCase):
                 self.assertIn(EXPECTED_CORE_FREEZE_BASE, content)
                 self.assertNotIn(STALE_CORE_FREEZE_BASE, content)
                 self.assertNotIn(stale_prefix, content)
+                if parts != ("tests", "check_invariants.sh"):
+                    self.assertIn(amendment_heading, content)
+                    amendment_part = content.split(amendment_heading, 1)[1]
+                    self.assertIn(EXPECTED_CORE_FREEZE_BASE, amendment_part)
 
     def test_no_stale_core_freeze_hash_anywhere_in_tracked_files(self):
         """Scan all tracked files so obsolete baseline SHAs cannot linger outside BASELINE_FILES."""
