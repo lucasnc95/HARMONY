@@ -1044,7 +1044,7 @@ Run Pre-Cluster Validation in two ways:
 
 ### Super Job Variance Investigation Workflow
 
-To evaluate multi-GPU load-balancing variance (`erad` vs. `hwtopolb`) on the HPC cluster while keeping the core runtime (`include/harmony/` and `src/`) 100% frozen against baseline `ed80f6475e9309216ce236fb4b7efead0fc1b7d8`, HARMONY provides a single-allocation PBS Super Job (`job_harmony_super.pbs`). It runs Preflight Verification, an untimed warm-up, a 5-repetition Rotated Matrix, an isolated A/B/A Test for seed 123, and multi-node GPU telemetry.
+To evaluate multi-GPU load-balancing variance (`erad` vs. `hwtopolb`) on the HPC cluster while keeping the core runtime (`include/harmony/` and `src/`) 100% frozen against baseline `1d7e12351624309bc85dd8e4d60833620c0cc66f`, HARMONY provides a single-allocation PBS Super Job (`job_harmony_super.pbs`). It runs Preflight Verification, an untimed warm-up, a 5-repetition Rotated Matrix, an isolated A/B/A Test for seed 123, and multi-node GPU telemetry.
 
 1. **Pre-build on frontend** (compute-node compilation is strictly forbidden):
    ```bash
@@ -1073,4 +1073,4 @@ To evaluate multi-GPU load-balancing variance (`erad` vs. `hwtopolb`) on the HPC
 
 ## Amendment (2026-12-21 / Issue #44 & #45)
 
-- Following Issue #45 (granularity alignment in adaptive marginal elasticity guard), the runtime core baseline is re-sealed at `ed80f6475e9309216ce236fb4b7efead0fc1b7d8` (superseding `28046720a6f2e1608dd0777a39a34dfbd59b0b08`).
+- Following Issue #45 (granularity alignment, trailing-remainder handling, and sub-halo safety in the adaptive marginal elasticity guard, boundary cooldown, and last-partition halo pruning), the runtime core baseline is re-sealed at `1d7e12351624309bc85dd8e4d60833620c0cc66f` (superseding `ed80f6475e9309216ce236fb4b7efead0fc1b7d8` and `28046720a6f2e1608dd0777a39a34dfbd59b0b08`).

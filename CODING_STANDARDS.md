@@ -7,7 +7,7 @@ Automated checks and mechanical invariants are enforced by `tests/check_invarian
 
 ## 1. Architectural Invariants & Core Freeze
 
-- **Frozen Runtime Core (`include/harmony/` and `src/`)**: The `include/harmony/` public headers and `src/` runtime implementation are 100% frozen against the post-Layer-1 baseline (`ed80f6475e9309216ce236fb4b7efead0fc1b7d8`). Under no circumstances should Layer 2 evaluation harnesses modify `include/harmony/` or `src/`. All variance investigation and performance evaluation harnesses must remain external.
+- **Frozen Runtime Core (`include/harmony/` and `src/`)**: The `include/harmony/` public headers and `src/` runtime implementation are 100% frozen against the post-Layer-1 baseline (`1d7e12351624309bc85dd8e4d60833620c0cc66f`). Under no circumstances should Layer 2 evaluation harnesses modify `include/harmony/` or `src/`. All variance investigation and performance evaluation harnesses must remain external.
 - **Minimal Driver Adjustments**: Benchmark drivers (`benchmarks/*.cpp`, `benchmarks/benchmark_common.hpp`) and preflight tests (`tests/test_*.cpp`) may only receive minimal, surgical modifications when explicitly authorized by an issue (e.g., isolating loop duration before validation, enforcing per-rank GPU counts).
 - **Frontend Build Only**: Never trigger compilation (`mpic++`, `mpicxx`, `./build.sh`) inside compute node jobs or batch execution scripts. Compute node scripts must verify prebuilt binaries in `bin/` and `tests/bin/` (built on the frontend via `./build.sh all`) and exit with an error if missing.
 
@@ -63,4 +63,4 @@ Always use terms as defined in [`GLOSSARY.md`](GLOSSARY.md):
 
 ## Amendment (2026-12-21 / Issue #44 & #45)
 
-- Following Issue #45 (granularity alignment in adaptive marginal elasticity guard), the runtime core baseline is re-sealed at `ed80f6475e9309216ce236fb4b7efead0fc1b7d8` (superseding `28046720a6f2e1608dd0777a39a34dfbd59b0b08`). Layer 2 harnesses (`job_harmony_super.pbs`, `benchmarks/`, `colab/`) MUST NOT modify `include/harmony/` or `src/` relative to this baseline.
+- Following Issue #45 (granularity alignment, trailing-remainder handling, and sub-halo safety in the adaptive marginal elasticity guard, boundary cooldown, and last-partition halo pruning), the runtime core baseline is re-sealed at `1d7e12351624309bc85dd8e4d60833620c0cc66f` (superseding `ed80f6475e9309216ce236fb4b7efead0fc1b7d8` and `28046720a6f2e1608dd0777a39a34dfbd59b0b08`). Layer 2 harnesses (`job_harmony_super.pbs`, `benchmarks/`, `colab/`) MUST NOT modify `include/harmony/` or `src/` relative to this baseline.

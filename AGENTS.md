@@ -15,7 +15,7 @@ This is a single-context repository (`GLOSSARY.md` + `docs/adr/` at the repo roo
 ### Runtime layout & core freeze
 
 - Public runtime API headers live under `include/harmony/` (`namespace harmony`) and implementation sources under `src/`, compiled into `lib/libharmony.a`, `bin/`, and `tests/bin/` via `./build.sh all`.
-- Layer 2 evaluation and validation harnesses (`job_harmony_super.pbs`, `benchmarks/`, `colab/`) MUST NOT modify any files under `include/harmony/` or `src/` (frozen against baseline `ed80f6475e9309216ce236fb4b7efead0fc1b7d8`).
+- Layer 2 evaluation and validation harnesses (`job_harmony_super.pbs`, `benchmarks/`, `colab/`) MUST NOT modify any files under `include/harmony/` or `src/` (frozen against baseline `1d7e12351624309bc85dd8e4d60833620c0cc66f`).
 
 ### Coding standards & review
 
@@ -35,4 +35,4 @@ Run `bash tests/check_invariants.sh` to verify frozen runtime core invariants, C
 
 ## Amendment (2026-12-21 / Issue #44 & #45)
 
-- Following Issue #45 (granularity alignment in adaptive marginal elasticity guard), the runtime core baseline enforced by `tests/check_invariants.sh` is re-sealed at `ed80f6475e9309216ce236fb4b7efead0fc1b7d8` (superseding `28046720a6f2e1608dd0777a39a34dfbd59b0b08`).
+- Following Issue #45 (granularity alignment, trailing-remainder handling, and sub-halo safety in the adaptive marginal elasticity guard, boundary cooldown, and last-partition halo pruning), the runtime core baseline enforced by `tests/check_invariants.sh` is re-sealed at `1d7e12351624309bc85dd8e4d60833620c0cc66f` (superseding `ed80f6475e9309216ce236fb4b7efead0fc1b7d8` and `28046720a6f2e1608dd0777a39a34dfbd59b0b08`).

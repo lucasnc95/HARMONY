@@ -30,7 +30,7 @@ We adopt an optional Pre-Cluster Validation testbed located in the `colab/` dire
    - `colab/harmony_colab.ipynb`: Provides a self-contained notebook interface with a 1-click execution flow for developers to clone, bootstrap, build, and validate changes directly from GitHub.
 
 3. **Core Runtime Freeze**:
-   - The core runtime in `include/harmony/` and `src/` remains 100% frozen and untouched (baseline `ed80f6475e9309216ce236fb4b7efead0fc1b7d8`, updated by `## Amendment (2026-12-20)`, `## Amendment (2026-12-21)`, and `## Amendment (2026-12-21 / Issue #44 & #45)` below). All validation scripts and notebook drivers operate purely as external callers.
+   - The core runtime in `include/harmony/` and `src/` remains 100% frozen and untouched (baseline `1d7e12351624309bc85dd8e4d60833620c0cc66f`, updated by `## Amendment (2026-12-20)`, `## Amendment (2026-12-21)`, and `## Amendment (2026-12-21 / Issue #44 & #45)` below). All validation scripts and notebook drivers operate purely as external callers.
 
 ## Consequences
 
@@ -61,7 +61,7 @@ Following PR #34 code-review Layer 1 fixes (`src/impl/balancing.cpp`, `src/impl/
 ## Amendment (2026-12-21 / Issue #44 & #45)
 
 Following Issue #45 (granularity alignment in adaptive marginal elasticity guard):
-- Re-sealed the frozen runtime core baseline in this ADR to `ed80f6475e9309216ce236fb4b7efead0fc1b7d8` (superseding `28046720a6f2e1608dd0777a39a34dfbd59b0b08`).
+- Re-sealed the frozen runtime core baseline in this ADR to `1d7e12351624309bc85dd8e4d60833620c0cc66f` (superseding `ed80f6475e9309216ce236fb4b7efead0fc1b7d8` and `28046720a6f2e1608dd0777a39a34dfbd59b0b08`).
 - All single-node Pre-Cluster Validation operational boundaries remain unchanged; multi-node PBS cluster performance and speedup claims remain **Unverified**.
 
 ### Pre-Cluster Validation Scope Clarification (2026-12-21)
