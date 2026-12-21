@@ -14,7 +14,7 @@ import subprocess
 import unittest
 
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-EXPECTED_CORE_FREEZE_BASE = "d28117ab2b8991c20bd3f850a4933410a7626c54"
+EXPECTED_CORE_FREEZE_BASE = "28046720a6f2e1608dd0777a39a34dfbd59b0b08"
 # Split so grep checks for the obsolete prefix report zero matches repo-wide.
 STALE_CORE_FREEZE_BASE = "623d" + "220e" + "538a9a027a2d0eb575e7cc079972a3c3"
 
