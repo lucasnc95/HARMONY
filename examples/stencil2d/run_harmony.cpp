@@ -27,6 +27,7 @@ harmony::DeviceKind to_harmony(Device d) {
 
 harmony::BalanceMode balance_mode(const Options& o) {
     if (o.balance_mode == "off") return harmony::BalanceMode::off;
+    if (o.balance_mode == "adaptive") return harmony::BalanceMode::adaptive;
     const bool threshold = o.balance_strategy == "threshold";
     if (!threshold && o.balance_strategy != "profiled") {
         throw std::invalid_argument("--balance-strategy must be threshold or profiled");
@@ -37,7 +38,7 @@ harmony::BalanceMode balance_mode(const Options& o) {
     if (o.balance_mode == "dynamic") {
         return threshold ? harmony::BalanceMode::dynamic_threshold : harmony::BalanceMode::dynamic_profiled;
     }
-    throw std::invalid_argument("--balance-mode must be off, static or dynamic");
+    throw std::invalid_argument("--balance-mode must be off, static, dynamic or adaptive");
 }
 
 harmony::HaloSync halo_sync(const Options& o) {

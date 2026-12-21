@@ -106,12 +106,41 @@ void Runtime::Impl::clear_runtime_state() {
     pending_transfer_events_.clear();
     activity_.clear();
     halo_buffers_.clear();
+    migration_staging_buffer_.clear();
 
     next_field_id_ = 0;
     next_kernel_id_ = 0;
     iteration_counter_ = 0;
     balance_window_start_iteration_ = 0;
     static_balance_attempted_ = false;
+    profiling_data_.clear();
+    profiling_loaded_ = false;
+    profiling_data_has_file_ = false;
+    profiling_file_loaded_.clear();
+    migration_cost_calibrated_ = false;
+    migration_slope_ = 0.0;
+    migration_sync_latency_ = 0.0;
+    migration_calibration_samples_ = 0;
+    adaptive_schedule_initialized_ = false;
+    adaptive_polish_pending_ = false;
+    adaptive_warmup_steps_ = 0;
+    adaptive_window_ = 0;
+    adaptive_last_check_iteration_ = 0;
+    adaptive_next_check_iteration_ = 0;
+    adaptive_coherence_horizon_ = 0;
+    adaptive_prev_shares_.clear();
+    adaptive_skew_bits_ = 0;
+    adaptive_last_skew_window_.clear();
+    adaptive_verify_pending_ = false;
+    adaptive_last_was_rollback_ = false;
+    prev_partitions_.clear();
+    adaptive_prev_elements_.clear();
+    adaptive_prev_iter_times_.clear();
+    adaptive_t_max_before_ = 0.0;
+    adaptive_boundary_cooldown_dir_.clear();
+    adaptive_boundary_cooldown_until_.clear();
+    adaptive_damping_active_ = false;
+    adaptive_cached_capacities_.clear();
     run_header_printed_ = false;
     balance_policy_.reset();
     topo_metrics_.reset();
@@ -184,6 +213,7 @@ void Runtime::Impl::discover_devices(const DeviceSelection& selection) {
     simulated_ranks_ = 0;
     simulated_devices_ = false;
     simulated_times_.clear();
+    simulated_migration_seconds_.reset();
     clear_runtime_state();
     devices_discovered_ = false;
 
@@ -394,6 +424,18 @@ void Runtime::Impl::set_simulated_times(const std::vector<double>& times) noexce
 
 void Runtime::Impl::clear_simulated_times() noexcept {
     simulated_times_.clear();
+}
+
+void Runtime::Impl::set_simulated_migration_seconds(double seconds) noexcept {
+    if (std::isfinite(seconds) && seconds >= 0.0) {
+        simulated_migration_seconds_ = seconds;
+    } else {
+        simulated_migration_seconds_.reset();
+    }
+}
+
+void Runtime::Impl::clear_simulated_migration_seconds() noexcept {
+    simulated_migration_seconds_.reset();
 }
 
 void Runtime::Impl::set_simulated_devices_count(int count) noexcept {

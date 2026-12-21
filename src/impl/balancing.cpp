@@ -21,6 +21,7 @@
 #include <exception>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <numeric>
 #include <random>
 #include <sstream>
@@ -70,19 +71,26 @@ namespace {
 // measured in the window: elements per second).
 void estimate_iteration_times(const std::vector<double>& times, const std::vector<DevicePartition>& old_parts,
                               const std::vector<DevicePartition>& new_parts, std::size_t window_iterations,
-                              double& now, double& after) {
+                              double& now, double& after,
+                              const std::vector<double>* override_capacities = nullptr) {
     now = 0.0;
     for (std::size_t i = 0; i < old_parts.size() && i < times.size(); ++i) {
+        if (old_parts[i].element_count == 0 || !std::isfinite(times[i])) continue;
         now = std::max(now, times[i]);
     }
-    std::vector<double> capacity;
-    (void)detail::compute_partition_capacities(times, old_parts, nullptr, false, capacity);
+    std::vector<double> computed_capacity;
+    const std::vector<double>* capacity_ptr = override_capacities;
+    if (capacity_ptr == nullptr || capacity_ptr->size() != old_parts.size()) {
+        (void)detail::compute_partition_capacities(times, old_parts, nullptr, false, computed_capacity);
+        capacity_ptr = &computed_capacity;
+    }
+    const std::vector<double>& capacity = *capacity_ptr;
 
     bool all_measured = true;
     after = 0.0;
     for (std::size_t i = 0; i < new_parts.size(); ++i) {
         if (new_parts[i].element_count == 0) continue;
-        if (i >= capacity.size() || capacity[i] <= 0.0) {
+        if (i >= capacity.size() || !std::isfinite(capacity[i]) || capacity[i] <= 0.0) {
             all_measured = false;
             break;
         }
@@ -169,9 +177,12 @@ void Runtime::Impl::apply_collective_power_cap(std::vector<float>& proposed,
 // the reason) when there is nothing to decide.
 bool Runtime::Impl::propose_division(std::vector<DevicePartition>& new_parts,
                                      const AutoBalancePolicy& policy, BalanceRecord& record,
-                                     const char* context) {
+                                     const char* context,
+                                     const std::vector<double>* precollected_times) {
     record.window_iterations = iteration_counter_ - balance_window_start_iteration_;
-    const std::vector<double> times = collect_global_balance_times_from_window(context);
+    const std::vector<double> times = precollected_times
+                                          ? *precollected_times
+                                          : collect_global_balance_times_from_window(context);
     record.window_seconds = times;
 
     const bool apply_contention = policy.use_contention_adjustment && topo_metrics_.has_value() &&
@@ -1008,7 +1019,8 @@ bool Runtime::Impl::maybe_rebalance_profiled(const std::vector<FieldHandle>& req
     const std::vector<DevicePartition> old_parts = partitions_;
 
     // 2. Cost model: migration cost vs. time saved until the end of the run.
-    const double migration_cost = get_migration_overhead(max_bytes_received_by_a_rank(fields, old_parts, new_parts));
+    const std::size_t critical_bytes = max_bytes_received_by_a_rank(fields, old_parts, new_parts);
+    const double migration_cost = get_migration_overhead(critical_bytes, fields.size());
 
     const std::size_t total_iterations = static_cast<std::size_t>(policy.total_iterations);
     const std::size_t remaining_iterations =
@@ -1050,13 +1062,850 @@ bool Runtime::Impl::maybe_rebalance_profiled(const std::vector<FieldHandle>& req
     return true;
 }
 
-// Largest number of bytes a single rank would receive from other ranks.
+namespace {
+
+constexpr std::size_t kAdaptiveMaxHorizon = (1ull << 24);      // cap when total_iterations <= 0
+constexpr double kAdaptiveCoherenceTolerance = 0.03;           // normalized capacity share shift tolerance
+constexpr double kAdaptiveSkewTrigger = 0.25;                  // normalized local inter-device skew trigger
+constexpr double kAdaptiveElasticityMinSizeChange = 0.05;      // |dN|/N_prev threshold to evaluate elasticity
+constexpr double kAdaptiveElasticityFloor = 0.20;              // E_i < 0.20 damps/freezes further shrinking
+constexpr double kAdaptiveRollbackDegradationTolerance = 0.15; // T_j > 1.15 * T_max_before triggers rollback
+constexpr std::size_t kAdaptiveBoundaryCooldownSteps = 64;     // minimum cooldown horizon after a rollback
+constexpr double kAdaptiveDampingBeta = 0.65;                  // post-warmup under-relaxation damping factor
+constexpr double kAdaptivePruneShareFloor = 0.02;              // profitability share floor for reversible device pruning
+constexpr double kAdaptiveKernelSplitOverheadSeconds = 1.0e-4; // baseline split/sync overhead for halo-free steps
+
+std::vector<float> cumulative_from_shares_adaptive(const std::vector<double>& shares) {
+    std::vector<float> loads(shares.size(), 0.0f);
+    if (shares.empty()) return loads;
+
+    double cumulative = 0.0;
+    float prev = 0.0f;
+    for (std::size_t i = 0; i < shares.size(); ++i) {
+        const double s = (std::isfinite(shares[i]) && shares[i] > 0.0) ? shares[i] : 0.0;
+        cumulative += s;
+        const float val = std::clamp(static_cast<float>(cumulative), prev, 1.0f);
+        loads[i] = val;
+        prev = val;
+    }
+    loads.back() = 1.0f;
+    return loads;
+}
+
+// Records the direction in which each boundary moved during a rolled-back migration
+// so the same offending shift cannot immediately repeat.
+void record_boundary_cooldown(const std::vector<DevicePartition>& from_parts,
+                              const std::vector<DevicePartition>& to_parts,
+                              std::size_t cooldown_until_iteration,
+                              std::vector<int>& cooldown_dir,
+                              std::vector<std::size_t>& cooldown_until) {
+    const std::size_t n = from_parts.size();
+    if (n < 2 || to_parts.size() != n) return;
+    if (cooldown_dir.size() != n - 1) {
+        cooldown_dir.assign(n - 1, 0);
+    }
+    if (cooldown_until.size() != n - 1) {
+        cooldown_until.assign(n - 1, 0);
+    }
+    std::size_t from_cut = 0;
+    std::size_t to_cut = 0;
+    for (std::size_t b = 0; b + 1 < n; ++b) {
+        from_cut += from_parts[b].element_count;
+        to_cut += to_parts[b].element_count;
+        if (to_cut < from_cut) {
+            cooldown_dir[b] = -1;
+            cooldown_until[b] = cooldown_until_iteration;
+        } else if (to_cut > from_cut) {
+            cooldown_dir[b] = 1;
+            cooldown_until[b] = cooldown_until_iteration;
+        }
+    }
+}
+
+// Clamps boundaries whose active directional cooldown opposes the proposed move.
+// If clamping breaks strict ordering of cuts, reverts the proposal to old_parts.
+bool apply_boundary_cooldown(const std::vector<DevicePartition>& old_parts,
+                             std::vector<DevicePartition>& new_parts,
+                             const std::vector<int>& cooldown_dir,
+                             const std::vector<std::size_t>& cooldown_until,
+                             std::size_t current_iteration,
+                             std::string& annotation) {
+    const std::size_t n = old_parts.size();
+    if (n < 2 || new_parts.size() != n || cooldown_dir.size() != n - 1 ||
+        cooldown_until.size() != n - 1) {
+        return false;
+    }
+
+    std::vector<std::size_t> old_cuts(n - 1, 0);
+    std::vector<std::size_t> cuts(n - 1, 0);
+    std::size_t total = 0;
+    std::size_t old_acc = 0;
+    std::size_t new_acc = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        total += old_parts[i].element_count;
+        if (i + 1 < n) {
+            old_acc += old_parts[i].element_count;
+            new_acc += new_parts[i].element_count;
+            old_cuts[i] = old_acc;
+            cuts[i] = new_acc;
+        }
+    }
+
+    bool blocked = false;
+    int first_boundary = -1;
+    std::size_t first_until = 0;
+    for (std::size_t b = 0; b + 1 < n; ++b) {
+        if (current_iteration >= cooldown_until[b] || cooldown_dir[b] == 0) continue;
+        if (cooldown_dir[b] < 0 && cuts[b] < old_cuts[b]) {
+            cuts[b] = old_cuts[b];
+            blocked = true;
+        } else if (cooldown_dir[b] > 0 && cuts[b] > old_cuts[b]) {
+            cuts[b] = old_cuts[b];
+            blocked = true;
+        }
+        if (blocked && first_boundary < 0) {
+            first_boundary = static_cast<int>(b);
+            first_until = cooldown_until[b];
+        }
+    }
+
+    if (!blocked) return false;
+
+    bool valid = true;
+    std::size_t prev_cut = 0;
+    for (std::size_t b = 0; b + 1 < n; ++b) {
+        if (cuts[b] < prev_cut || cuts[b] > total) {
+            valid = false;
+            break;
+        }
+        prev_cut = cuts[b];
+    }
+    if (valid && prev_cut > total) valid = false;
+
+    if (!valid) {
+        new_parts = old_parts;
+    } else {
+        std::size_t offset = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            const std::size_t end = (i + 1 < n) ? cuts[i] : total;
+            new_parts[i].global_offset = offset;
+            new_parts[i].element_count = end - offset;
+            offset = end;
+        }
+    }
+
+    annotation = "boundary cooldown active on cut " + std::to_string(first_boundary) +
+                 " (until it " + detail::format_count(first_until) + ")";
+    return true;
+}
+
+// Applies the marginal load elasticity guard before accepting a shrink proposal.
+// Returns true if any partition reduction was damped or frozen.
+bool apply_marginal_elasticity_guard(const std::vector<DevicePartition>& old_parts,
+                                     std::vector<DevicePartition>& new_parts,
+                                     const std::vector<std::size_t>& prev_elements,
+                                     const std::vector<double>& prev_iter_times,
+                                     const std::vector<double>& window_times,
+                                     std::size_t window_iterations,
+                                     std::string& annotation) {
+    const std::size_t n = old_parts.size();
+    if (n == 0 || new_parts.size() != n || prev_elements.size() != n ||
+        prev_iter_times.size() != n || window_times.size() != n) {
+        return false;
+    }
+
+    const double win_n = static_cast<double>(std::max<std::size_t>(window_iterations, 1));
+    std::vector<std::size_t> target_counts(n, 0);
+    std::vector<bool> clamped(n, false);
+    std::size_t deficit = 0;
+    int first_dev = -1;
+    double first_e = 0.0;
+    double first_lambda = 0.0;
+    bool all_frozen = true;
+
+    for (std::size_t i = 0; i < n; ++i) {
+        target_counts[i] = new_parts[i].element_count;
+        const std::size_t n_prev = prev_elements[i];
+        const std::size_t n_cur = old_parts[i].element_count;
+        const double t_prev = prev_iter_times[i];
+        const double t_cur = window_times[i] / win_n;
+        if (n_prev == 0 || n_cur == 0 || !std::isfinite(t_prev) || t_prev <= 0.0 ||
+            !std::isfinite(t_cur) || n_cur >= n_prev) continue;
+
+        const double rel_dn =
+            (static_cast<double>(n_cur) - static_cast<double>(n_prev)) / static_cast<double>(n_prev);
+        if (std::abs(rel_dn) < kAdaptiveElasticityMinSizeChange) continue;
+
+        const double rel_dt = (t_cur - t_prev) / t_prev;
+        const double elasticity = rel_dt / rel_dn;
+        if (!std::isfinite(elasticity) || elasticity >= kAdaptiveElasticityFloor) continue;
+
+        if (new_parts[i].element_count >= n_cur) continue;
+
+        const double lambda = std::clamp(elasticity, 0.0, 1.0);
+        const std::size_t proposed_drop = n_cur - new_parts[i].element_count;
+        const std::size_t allowed_drop =
+            static_cast<std::size_t>(std::floor(lambda * static_cast<double>(proposed_drop)));
+        const std::size_t min_target = n_cur - std::min(allowed_drop, proposed_drop);
+        if (min_target <= new_parts[i].element_count) continue;
+
+        clamped[i] = true;
+        target_counts[i] = min_target;
+        deficit += (min_target - new_parts[i].element_count);
+        if (allowed_drop > 0) all_frozen = false;
+        if (first_dev < 0) {
+            first_dev = static_cast<int>(i);
+            first_e = (elasticity == 0.0) ? 0.0 : elasticity;
+            first_lambda = (lambda == 0.0) ? 0.0 : lambda;
+        }
+    }
+
+    if (deficit == 0) return false;
+
+    // Take the returned elements strictly from non-clamped partitions that grew
+    // above their current count. By conservation, their total surplus is >= deficit.
+    std::vector<std::size_t> surplus(n, 0);
+    std::size_t total_surplus = 0;
+    for (std::size_t j = 0; j < n; ++j) {
+        if (clamped[j]) continue;
+        if (new_parts[j].element_count > old_parts[j].element_count) {
+            surplus[j] = new_parts[j].element_count - old_parts[j].element_count;
+            total_surplus += surplus[j];
+        }
+    }
+    if (total_surplus < deficit) return false;
+
+    std::size_t remaining = deficit;
+    std::vector<std::size_t> taken(n, 0);
+    for (std::size_t j = 0; j < n; ++j) {
+        if (surplus[j] == 0) continue;
+        const double share = static_cast<double>(surplus[j]) / static_cast<double>(total_surplus);
+        const std::size_t take = std::min(
+            surplus[j], static_cast<std::size_t>(std::floor(share * static_cast<double>(deficit))));
+        taken[j] = take;
+        remaining -= take;
+    }
+    for (std::size_t j = 0; j < n && remaining > 0; ++j) {
+        if (taken[j] < surplus[j]) {
+            const std::size_t extra = std::min(remaining, surplus[j] - taken[j]);
+            taken[j] += extra;
+            remaining -= extra;
+        }
+    }
+
+    std::size_t offset = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (clamped[i]) {
+            new_parts[i].element_count = target_counts[i];
+        } else {
+            new_parts[i].element_count -= taken[i];
+        }
+        new_parts[i].global_offset = offset;
+        offset += new_parts[i].element_count;
+    }
+
+    std::ostringstream oss;
+    oss.setf(std::ios::fixed);
+    oss.precision(2);
+    oss << "elasticity guard " << (all_frozen ? "froze" : "damped")
+        << " dev " << first_dev << " (E=" << first_e << " < " << kAdaptiveElasticityFloor
+        << ", lambda=" << first_lambda << ")";
+    annotation = oss.str();
+    return true;
+}
+
+} // namespace
+
+std::size_t Runtime::Impl::update_adaptive_coherence_horizon(
+    const std::vector<double>& times,
+    const std::vector<DevicePartition>& parts,
+    std::size_t current_window,
+    std::size_t remaining_iterations,
+    bool unbounded_total) {
+    const std::size_t window_steps = std::max<std::size_t>(1, current_window);
+    const std::size_t horizon_cap =
+        unbounded_total ? kAdaptiveMaxHorizon : std::max<std::size_t>(1, remaining_iterations);
+
+    std::vector<double> capacity;
+    const double total_capacity =
+        detail::compute_partition_capacities(times, parts, nullptr, false, capacity);
+    if (total_capacity <= 0.0 || capacity.size() != parts.size()) {
+        if (adaptive_coherence_horizon_ == 0) {
+            adaptive_coherence_horizon_ = std::min(2 * window_steps, horizon_cap);
+        } else {
+            adaptive_coherence_horizon_ = std::min(adaptive_coherence_horizon_, horizon_cap);
+        }
+        return unbounded_total ? adaptive_coherence_horizon_
+                               : std::min(remaining_iterations, adaptive_coherence_horizon_);
+    }
+
+    std::vector<double> shares(capacity.size(), 0.0);
+    for (std::size_t i = 0; i < capacity.size(); ++i) {
+        shares[i] = capacity[i] / total_capacity;
+    }
+
+    if (adaptive_prev_shares_.size() != shares.size()) {
+        adaptive_coherence_horizon_ = std::min(2 * window_steps, horizon_cap);
+    } else {
+        double max_delta = 0.0;
+        for (std::size_t i = 0; i < shares.size(); ++i) {
+            max_delta = std::max(max_delta, std::abs(shares[i] - adaptive_prev_shares_[i]));
+        }
+        if (max_delta < kAdaptiveCoherenceTolerance) {
+            const std::size_t base = std::max<std::size_t>(1, adaptive_coherence_horizon_);
+            const std::size_t doubled = (base <= horizon_cap / 2) ? (base * 2) : horizon_cap;
+            adaptive_coherence_horizon_ = std::min(doubled, horizon_cap);
+        } else {
+            adaptive_coherence_horizon_ = std::min(window_steps, horizon_cap);
+        }
+    }
+
+    adaptive_prev_shares_ = std::move(shares);
+    return unbounded_total ? adaptive_coherence_horizon_
+                           : std::min(remaining_iterations, adaptive_coherence_horizon_);
+}
+
+bool Runtime::Impl::evaluate_adaptive_skew_watchdog() {
+    bool has_sample = false;
+    double local_skew = 0.0;
+
+    if (!simulated_times_.empty()) {
+        std::size_t local_count = 0;
+        double min_t = std::numeric_limits<double>::infinity();
+        double max_t = 0.0;
+        for (std::size_t i = 0; i < partitions_.size() && i < simulated_times_.size(); ++i) {
+            const DevicePartition& dp = partitions_[i];
+            if (dp.owning_rank != rank_ || dp.element_count == 0) continue;
+            const double t = simulated_times_[i];
+            if (!std::isfinite(t) || t <= 0.0) continue;
+            min_t = std::min(min_t, t);
+            max_t = std::max(max_t, t);
+            ++local_count;
+        }
+        if (local_count >= 2 && max_t > 0.0) {
+            has_sample = true;
+            local_skew = (max_t - min_t) / max_t;
+        }
+    } else if (activity_.size() >= 2) {
+        // Strictly non-blocking CL_COMPLETE event harvest; never clFinish/clWaitForEvents.
+        update_balance_window_events(false);
+        if (adaptive_last_skew_window_.size() != activity_.size()) {
+            adaptive_last_skew_window_.assign(activity_.size(), 0.0);
+        }
+        std::size_t local_count = 0;
+        double min_delta = std::numeric_limits<double>::infinity();
+        double max_delta = 0.0;
+        for (const DevicePartition& dp : partitions_) {
+            if (dp.owning_rank != rank_ || dp.element_count == 0) continue;
+            if (dp.local_index < 0 || static_cast<std::size_t>(dp.local_index) >= activity_.size()) continue;
+            const std::size_t d = static_cast<std::size_t>(dp.local_index);
+            const double delta = std::max(0.0, activity_[d].window[0] - adaptive_last_skew_window_[d]);
+            min_delta = std::min(min_delta, delta);
+            max_delta = std::max(max_delta, delta);
+            ++local_count;
+        }
+        if (local_count >= 2 && min_delta > 0.0 && max_delta > 0.0) {
+            has_sample = true;
+            local_skew = (max_delta - min_delta) / max_delta;
+            for (std::size_t d = 0; d < activity_.size(); ++d) {
+                adaptive_last_skew_window_[d] = activity_[d].window[0];
+            }
+        }
+    }
+
+    if (has_sample) {
+        adaptive_skew_bits_ =
+            (adaptive_skew_bits_ << 1) | static_cast<std::uint32_t>(local_skew > kAdaptiveSkewTrigger);
+    }
+
+    const unsigned char local_trigger =
+        ((adaptive_skew_bits_ & 0x7u) == 0x7u) ? 1u : 0u;
+    unsigned char global_trigger = 0u;
+    {
+        PhaseTimer mpi_timer(*this, Phase::mpi_balance);
+        detail::check_mpi(
+            MPI_Allreduce(&local_trigger, &global_trigger, 1, MPI_UNSIGNED_CHAR, MPI_BOR, comm_),
+            "MPI_Allreduce(adaptive skew watchdog)");
+    }
+    return global_trigger != 0u;
+}
+
+bool Runtime::Impl::propose_adaptive_division(std::vector<DevicePartition>& new_parts,
+                                              const AutoBalancePolicy& policy,
+                                              BalanceRecord& record,
+                                              const std::vector<double>& times,
+                                              const std::vector<HaloSpec>& halos,
+                                              std::vector<double>& effective_capacities,
+                                              std::string& proposal_note) {
+    const std::size_t n = partitions_.size();
+    record.window_seconds = times;
+
+    const bool apply_contention = policy.use_contention_adjustment && topo_metrics_.has_value() &&
+                                  !topo_metrics_->memory_contention_factor.empty();
+    record.contention_adjusted = apply_contention;
+    record.algorithm = (policy.algorithm == BalanceAlgorithm::hwtopolb) ? "hwtopolb" : "erad";
+    record.perturbation_factor =
+        (policy.algorithm == BalanceAlgorithm::hwtopolb) ? policy.perturbation_factor : 0.0f;
+    record.seed = policy.seed;
+    record.power_capped = false;
+    record.power_budget_watts = policy.use_power_cap ? policy.power_budget_watts : 0.0;
+    record.throttle_factor = 1.0;
+
+    // Update cached last measured non-zero capacities (normalized per iteration so
+    // values stay comparable across varying AIMD window sizes) for active partitions,
+    // and retain cached values for pruned zero-element partitions so pruning stays reversible.
+    const double win_n = static_cast<double>(std::max<std::size_t>(record.window_iterations, 1));
+    std::vector<double> measured_cap;
+    (void)detail::compute_partition_capacities(
+        times, partitions_, apply_contention ? &*topo_metrics_ : nullptr, apply_contention, measured_cap);
+    if (adaptive_cached_capacities_.size() != n) {
+        adaptive_cached_capacities_.assign(n, 0.0);
+    }
+    effective_capacities.assign(n, 0.0);
+    double total_effective_cap = 0.0;
+    for (std::size_t i = 0; i < n; ++i) {
+        const double cap = (i < measured_cap.size()) ? measured_cap[i] : 0.0;
+        if (partitions_[i].element_count > 0 && std::isfinite(cap) && cap > 0.0) {
+            adaptive_cached_capacities_[i] = cap * win_n;
+            effective_capacities[i] = cap;
+        } else if (partitions_[i].element_count == 0 &&
+                   std::isfinite(adaptive_cached_capacities_[i]) &&
+                   adaptive_cached_capacities_[i] > 0.0) {
+            effective_capacities[i] = adaptive_cached_capacities_[i] / win_n;
+        }
+        total_effective_cap += effective_capacities[i];
+    }
+
+    std::size_t halo_bytes_per_boundary = 0;
+    std::size_t halo_field_count = 0;
+    for (const HaloSpec& hs : halos) {
+        if (hs.width_elements == 0) continue;
+        for (FieldHandle fh : hs.fields) {
+            auto fit = fields_.find(fh.value);
+            if (fit == fields_.end()) continue;
+            if (fit->second.spec.redistribution != RedistributionDependency::proportional) continue;
+            halo_bytes_per_boundary += hs.width_elements * fit->second.element_bytes();
+            ++halo_field_count;
+        }
+    }
+
+    const double beta = adaptive_damping_active_ ? kAdaptiveDampingBeta : 1.0;
+
+    std::vector<float> proposed;
+    int allow_empty_flag = 0;
+
+    if (policy.algorithm == BalanceAlgorithm::hwtopolb && policy.perturbation_factor > 0.0f) {
+        record.seed = synchronize_hwtopolb_seed(policy.seed);
+    }
+
+    // Build proposed cumulative loads on rank 0, then broadcast for strict determinism.
+    if (rank_ == 0 && n > 0) {
+        std::vector<double> shares(n, 0.0);
+        if (total_effective_cap > 0.0) {
+            for (std::size_t i = 0; i < n; ++i) {
+                shares[i] = effective_capacities[i] / total_effective_cap;
+            }
+        } else {
+            const double equal_share = 1.0 / static_cast<double>(n);
+            std::fill(shares.begin(), shares.end(), equal_share);
+        }
+
+        if (policy.algorithm == BalanceAlgorithm::hwtopolb && policy.perturbation_factor > 0.0f) {
+            detail::perturb_shares(shares, policy.perturbation_factor, record.seed);
+        }
+
+        proposed = cumulative_from_shares_adaptive(shares);
+    }
+
+    if (policy.use_power_cap) {
+        apply_collective_power_cap(proposed, policy, record);
+    }
+
+    if (rank_ == 0 && n > 0 && proposed.size() == n) {
+        std::vector<double> raw_shares(n, 0.0);
+        const std::vector<float> ind = detail::cumulative_to_individual(proposed);
+        double raw_sum = 0.0;
+        for (std::size_t i = 0; i < n; ++i) {
+            raw_shares[i] = (std::isfinite(ind[i]) && ind[i] > 0.0f) ? static_cast<double>(ind[i]) : 0.0;
+            raw_sum += raw_shares[i];
+        }
+        if (raw_sum > 0.0) {
+            for (double& s : raw_shares) s /= raw_sum;
+        }
+
+        // Post-warmup under-relaxation damping: initial escape from equal split
+        // uses beta = 1.0; subsequent dynamic updates use beta = kAdaptiveDampingBeta (0.65).
+        std::vector<double> shares = raw_shares;
+        if (beta < 1.0) {
+            std::size_t total_elems = 0;
+            for (const DevicePartition& dp : partitions_) total_elems += dp.element_count;
+            if (total_elems > 0) {
+                double sum = 0.0;
+                for (std::size_t i = 0; i < n; ++i) {
+                    const double s_old =
+                        static_cast<double>(partitions_[i].element_count) / static_cast<double>(total_elems);
+                    shares[i] = std::max(0.0, (1.0 - beta) * s_old + beta * raw_shares[i]);
+                    sum += shares[i];
+                }
+                if (sum > 0.0) {
+                    for (double& s : shares) s /= sum;
+                }
+            }
+        }
+
+        // Reversible sub-threshold device pruning when share < s_min (~0.02) and
+        // per-iteration halo transfer / kernel-splitting overhead outweighs compute contribution.
+        bool pruned_any = false;
+        std::size_t active_count = 0;
+        for (double s : shares) {
+            if (s > 0.0) ++active_count;
+        }
+        if (active_count < n) pruned_any = true;
+
+        if (n >= 2 && active_count > 1) {
+            std::vector<std::size_t> candidates;
+            for (std::size_t i = 0; i < n; ++i) {
+                if (shares[i] > 0.0 && shares[i] < kAdaptivePruneShareFloor) {
+                    candidates.push_back(i);
+                }
+            }
+            std::sort(candidates.begin(), candidates.end(),
+                      [&](std::size_t a, std::size_t b) { return shares[a] < shares[b]; });
+
+            const double split_overhead = (halo_bytes_per_boundary > 0)
+                ? get_migration_overhead(2 * halo_bytes_per_boundary, halo_field_count)
+                : kAdaptiveKernelSplitOverheadSeconds;
+
+            for (std::size_t idx : candidates) {
+                if (active_count <= 1) break;
+                const std::vector<float> kept_cum = cumulative_from_shares_adaptive(shares);
+                const std::vector<DevicePartition> kept_parts =
+                    partitions_from_loads(kept_cum, /*allow_empty=*/pruned_any);
+
+                std::vector<double> pruned_shares = shares;
+                pruned_shares[idx] = 0.0;
+                double rem_sum = 0.0;
+                for (double s : pruned_shares) rem_sum += s;
+                if (rem_sum <= 0.0) continue;
+                for (double& s : pruned_shares) s /= rem_sum;
+
+                const std::vector<float> pruned_cum = cumulative_from_shares_adaptive(pruned_shares);
+                const std::vector<DevicePartition> pruned_parts =
+                    partitions_from_loads(pruned_cum, /*allow_empty=*/true);
+
+                double t_now = 0.0;
+                double t_kept = 0.0;
+                double t_pruned = 0.0;
+                estimate_iteration_times(times, partitions_, kept_parts, record.window_iterations,
+                                         t_now, t_kept, &effective_capacities);
+                estimate_iteration_times(times, partitions_, pruned_parts, record.window_iterations,
+                                         t_now, t_pruned, &effective_capacities);
+                const double compute_gain = std::max(0.0, t_pruned - t_kept);
+                if (split_overhead > compute_gain) {
+                    shares = std::move(pruned_shares);
+                    pruned_any = true;
+                    --active_count;
+                }
+            }
+        }
+
+        allow_empty_flag = pruned_any ? 1 : 0;
+        proposed = cumulative_from_shares_adaptive(shares);
+    }
+
+    int proposed_count = (rank_ == 0) ? static_cast<int>(proposed.size()) : 0;
+    {
+        PhaseTimer mpi_timer(*this, Phase::mpi_balance);
+        detail::check_mpi(MPI_Bcast(&proposed_count, 1, MPI_INT, 0, comm_),
+                          "MPI_Bcast(adaptive proposal size)");
+        detail::check_mpi(MPI_Bcast(&allow_empty_flag, 1, MPI_INT, 0, comm_),
+                          "MPI_Bcast(adaptive allow_empty)");
+        if (rank_ != 0) {
+            proposed.resize(static_cast<std::size_t>(proposed_count));
+        }
+        if (proposed_count > 0) {
+            detail::check_mpi(MPI_Bcast(proposed.data(), proposed_count, MPI_FLOAT, 0, comm_),
+                              "MPI_Bcast(adaptive proposal)");
+        }
+    }
+
+    new_parts = partitions_from_loads(proposed, /*allow_empty=*/(allow_empty_flag != 0));
+    if (proposed.empty() || new_parts.size() != n) {
+        reset_balance_window_events();
+        record.reason = "no valid division proposed";
+        return false;
+    }
+
+    estimate_iteration_times(times, partitions_, new_parts, record.window_iterations,
+                             record.iteration_seconds_before, record.iteration_seconds_after,
+                             &effective_capacities);
+
+    std::ostringstream note;
+    note.setf(std::ios::fixed);
+    note.precision(2);
+    note << "beta=" << beta;
+    proposal_note = note.str();
+
+    if (detail::same_partition_layout(partitions_, new_parts)) {
+        current_loads_ = loads_from_partitions(partitions_);
+        reset_balance_window_events();
+        record.iteration_seconds_after = record.iteration_seconds_before;
+        record.reason = "proposed division equals the current one (" + proposal_note + ")";
+        return false;
+    }
+    return true;
+}
+
+bool Runtime::Impl::maybe_rebalance_adaptive(const std::vector<FieldHandle>& requested_fields,
+                                             const AutoBalancePolicy& policy,
+                                             BalanceRecord& record,
+                                             std::size_t current_window,
+                                             const std::vector<HaloSpec>& halos) {
+    if (!partition_.has_value() || partitions_.empty()) {
+        record.reason = "no partition defined";
+        return false;
+    }
+
+    const bool unbounded_total = (policy.total_iterations <= 0);
+    const std::size_t remaining_iterations = unbounded_total
+        ? std::numeric_limits<std::size_t>::max()
+        : ((iteration_counter_ < static_cast<std::size_t>(policy.total_iterations))
+               ? (static_cast<std::size_t>(policy.total_iterations) - iteration_counter_)
+               : 0);
+    if (!unbounded_total && remaining_iterations == 0) {
+        reset_balance_window_events();
+        record.reason = "no iterations left";
+        return false;
+    }
+
+    const std::vector<FieldHandle> fields = unique_existing_proportional_fields(requested_fields);
+    if (!profiling_loaded_ || profiling_file_loaded_ != policy.profiling_file) {
+        load_profiling_data(policy.profiling_file);
+    }
+
+    adaptive_last_was_rollback_ = false;
+    const std::size_t window_iterations = iteration_counter_ - balance_window_start_iteration_;
+    record.window_iterations = window_iterations;
+    const std::vector<double> times =
+        collect_global_balance_times_from_window("MPI_Allreduce(adaptive balance times)");
+
+    // Post-migration circuit-breaker rollback: during the verification window
+    // immediately following an applied migration, revert to prev_partitions_ if any
+    // recipient device degrades beyond (1 + 0.15) * T_max_before.
+    if (adaptive_verify_pending_ && prev_partitions_.size() == partitions_.size() &&
+        adaptive_t_max_before_ > 0.0) {
+        const double win_n = static_cast<double>(std::max<std::size_t>(window_iterations, 1));
+        const double degrade_limit =
+            (1.0 + kAdaptiveRollbackDegradationTolerance) * adaptive_t_max_before_;
+        double t_max_now = 0.0;
+        int worst_recipient = -1;
+        double worst_ratio = 1.0;
+        double worst_time = 0.0;
+
+        for (std::size_t j = 0; j < partitions_.size() && j < times.size(); ++j) {
+            const double t_j = times[j] / win_n;
+            if (partitions_[j].element_count > 0 && std::isfinite(t_j)) {
+                t_max_now = std::max(t_max_now, t_j);
+            }
+            const std::size_t cur_start = partitions_[j].global_offset;
+            const std::size_t cur_end = cur_start + partitions_[j].element_count;
+            const std::size_t prev_start = prev_partitions_[j].global_offset;
+            const std::size_t prev_end = prev_start + prev_partitions_[j].element_count;
+            const bool is_recipient = (partitions_[j].element_count > 0) &&
+                                      (cur_start < prev_start || cur_end > prev_end);
+            if (!is_recipient || !std::isfinite(t_j) || t_j <= degrade_limit) continue;
+            const double ratio = t_j / adaptive_t_max_before_;
+            if (ratio > worst_ratio) {
+                worst_ratio = ratio;
+                worst_recipient = static_cast<int>(j);
+                worst_time = t_j;
+            }
+        }
+
+        adaptive_verify_pending_ = false;
+        if (worst_recipient >= 0) {
+            const std::vector<DevicePartition> bad_parts = partitions_;
+            const std::vector<DevicePartition> restore_parts = prev_partitions_;
+            const double t_max_before = adaptive_t_max_before_;
+            const std::size_t cooldown_steps =
+                std::max<std::size_t>(kAdaptiveBoundaryCooldownSteps, 2 * current_window);
+            const std::size_t cooldown_until = iteration_counter_ + cooldown_steps;
+
+            record_boundary_cooldown(restore_parts, bad_parts, cooldown_until,
+                                     adaptive_boundary_cooldown_dir_,
+                                     adaptive_boundary_cooldown_until_);
+            record.window_iterations = window_iterations;
+            record.window_seconds = times;
+            record.iteration_seconds_before = t_max_now;
+            record.iteration_seconds_after = t_max_before;
+            record.reason = "rollback to previous layout: recipient dev " +
+                            std::to_string(worst_recipient) + " degraded to " +
+                            detail::format_seconds(worst_time) + "/it (limit " +
+                            detail::format_seconds(degrade_limit) + "/it, " +
+                            detail::format_seconds(t_max_before) + "/it before; cooldown until it " +
+                            detail::format_count(cooldown_until) + ")";
+
+            adaptive_coherence_horizon_ =
+                std::min(std::max<std::size_t>(1, current_window),
+                         std::max<std::size_t>(1, adaptive_coherence_horizon_));
+            prev_partitions_.clear();
+            adaptive_prev_elements_.clear();
+            adaptive_prev_iter_times_.clear();
+            adaptive_t_max_before_ = 0.0;
+            adaptive_last_was_rollback_ = true;
+
+            apply_partitions(fields, bad_parts, restore_parts, record);
+            return true;
+        }
+    }
+
+    std::vector<DevicePartition> new_parts;
+    std::vector<double> effective_capacities;
+    std::string proposal_note;
+    if (!propose_adaptive_division(new_parts, policy, record, times, halos,
+                                   effective_capacities, proposal_note)) {
+        if (!record.window_seconds.empty()) {
+            const std::size_t h_eff = update_adaptive_coherence_horizon(
+                record.window_seconds, partitions_, current_window, remaining_iterations, unbounded_total);
+            record.reason += " (H_eff=" + detail::format_count(h_eff) +
+                             ", H_coh=" + detail::format_count(adaptive_coherence_horizon_) +
+                             (unbounded_total ? ", R=unbounded)"
+                                              : ", R=" + detail::format_count(remaining_iterations) + ")");
+        }
+        return false;
+    }
+
+    const std::vector<DevicePartition> old_parts = partitions_;
+    std::string guard_note;
+    if (apply_marginal_elasticity_guard(old_parts, new_parts, adaptive_prev_elements_,
+                                        adaptive_prev_iter_times_, times, window_iterations, guard_note)) {
+        if (detail::same_partition_layout(old_parts, new_parts)) {
+            const std::size_t h_eff = update_adaptive_coherence_horizon(
+                record.window_seconds, old_parts, current_window, remaining_iterations, unbounded_total);
+            reset_balance_window_events();
+            record.iteration_seconds_after = record.iteration_seconds_before;
+            record.reason = guard_note + "; " + proposal_note +
+                            " (H_eff=" + detail::format_count(h_eff) +
+                            ", H_coh=" + detail::format_count(adaptive_coherence_horizon_) +
+                            (unbounded_total ? ", R=unbounded)"
+                                             : ", R=" + detail::format_count(remaining_iterations) + ")");
+            return false;
+        }
+        estimate_iteration_times(times, old_parts, new_parts, record.window_iterations,
+                                 record.iteration_seconds_before, record.iteration_seconds_after,
+                                 &effective_capacities);
+    }
+
+    std::string cooldown_note;
+    if (apply_boundary_cooldown(old_parts, new_parts, adaptive_boundary_cooldown_dir_,
+                                adaptive_boundary_cooldown_until_, iteration_counter_, cooldown_note)) {
+        if (!guard_note.empty()) guard_note += "; ";
+        guard_note += cooldown_note;
+        if (detail::same_partition_layout(old_parts, new_parts)) {
+            const std::size_t h_eff = update_adaptive_coherence_horizon(
+                record.window_seconds, old_parts, current_window, remaining_iterations, unbounded_total);
+            reset_balance_window_events();
+            record.iteration_seconds_after = record.iteration_seconds_before;
+            record.reason = guard_note + "; " + proposal_note +
+                            " (H_eff=" + detail::format_count(h_eff) +
+                            ", H_coh=" + detail::format_count(adaptive_coherence_horizon_) +
+                            (unbounded_total ? ", R=unbounded)"
+                                             : ", R=" + detail::format_count(remaining_iterations) + ")");
+            return false;
+        }
+        estimate_iteration_times(times, old_parts, new_parts, record.window_iterations,
+                                 record.iteration_seconds_before, record.iteration_seconds_after,
+                                 &effective_capacities);
+    }
+
+    // Report actual pruned / re-admitted devices below after the elasticity guard
+    // and boundary cooldown have finalized new_parts.
+    auto append_partition_state_note = [&](std::string& dst) {
+        bool first_pruned = true;
+        for (std::size_t i = 0; i < old_parts.size() && i < new_parts.size(); ++i) {
+            if (new_parts[i].element_count != 0) continue;
+            dst += first_pruned ? "; pruned dev " : ",";
+            dst += std::to_string(i);
+            first_pruned = false;
+        }
+        bool first_readmitted = true;
+        for (std::size_t i = 0; i < old_parts.size() && i < new_parts.size(); ++i) {
+            if (!(old_parts[i].element_count == 0 && new_parts[i].element_count > 0)) continue;
+            dst += first_readmitted ? "; re-admitted dev " : ",";
+            dst += std::to_string(i);
+            first_readmitted = false;
+        }
+    };
+
+    const std::size_t effective_horizon = update_adaptive_coherence_horizon(
+        record.window_seconds, old_parts, current_window, remaining_iterations, unbounded_total);
+
+    const std::size_t critical_bytes = max_bytes_received_by_a_rank(fields, old_parts, new_parts);
+    const double migration_cost = get_migration_overhead(critical_bytes, fields.size());
+    const double gain_per_iteration =
+        std::max(0.0, record.iteration_seconds_before - record.iteration_seconds_after);
+    const double estimated_gain = gain_per_iteration * static_cast<double>(effective_horizon);
+
+    const int local_decision = (effective_horizon != 0 && migration_cost < estimated_gain) ? 1 : 0;
+    int min_decision = 0;
+    int max_decision = 0;
+    {
+        PhaseTimer mpi_timer(*this, Phase::mpi_balance);
+        detail::check_mpi(MPI_Allreduce(&local_decision, &min_decision, 1, MPI_INT, MPI_MIN, comm_),
+                          "MPI_Allreduce(adaptive rebalance decision min)");
+        detail::check_mpi(MPI_Allreduce(&local_decision, &max_decision, 1, MPI_INT, MPI_MAX, comm_),
+                          "MPI_Allreduce(adaptive rebalance decision max)");
+    }
+    if (min_decision != max_decision) {
+        throw Error("maybe_rebalance_adaptive(): inconsistent rebalance decision across ranks");
+    }
+
+    std::string final_note = proposal_note;
+    append_partition_state_note(final_note);
+    record.reason = (guard_note.empty() ? std::string() : guard_note + "; ") +
+                    final_note + "; gain " + detail::format_seconds(estimated_gain) +
+                    (local_decision ? " > " : " <= ") +
+                    "cost " + detail::format_seconds(migration_cost) +
+                    " (H_eff=" + detail::format_count(effective_horizon) +
+                    ", H_coh=" + detail::format_count(adaptive_coherence_horizon_) +
+                    (unbounded_total ? ", R=unbounded)" : ", R=" + detail::format_count(remaining_iterations) + ")");
+
+    if (local_decision == 0) {
+        reset_balance_window_events();
+        return false;
+    }
+
+    prev_partitions_ = old_parts;
+    adaptive_prev_elements_.resize(old_parts.size());
+    adaptive_prev_iter_times_.resize(old_parts.size());
+    const double win_n = static_cast<double>(std::max<std::size_t>(record.window_iterations, 1));
+    double t_max_before = 0.0;
+    for (std::size_t i = 0; i < old_parts.size(); ++i) {
+        adaptive_prev_elements_[i] = old_parts[i].element_count;
+        const double t_i = (i < times.size()) ? (times[i] / win_n) : 0.0;
+        adaptive_prev_iter_times_[i] = t_i;
+        if (old_parts[i].element_count > 0 && std::isfinite(t_i)) {
+            t_max_before = std::max(t_max_before, t_i);
+        }
+    }
+    adaptive_t_max_before_ = t_max_before;
+    adaptive_verify_pending_ = true;
+    adaptive_damping_active_ = true;
+
+    apply_partitions(fields, old_parts, new_parts, record);
+    return true;
+}
+
+// Largest number of bytes touching any single rank along the critical migration
+// path, covering both inter-rank MPI traffic (sender and receiver) and
+// intra-rank device-to-device PCIe host-staged transfers.
 // Old and new partitions are both sorted by offset, so a linear sweep finds
 // every overlap.
 std::size_t Runtime::Impl::max_bytes_received_by_a_rank(const std::vector<FieldHandle>& fields,
                                                         const std::vector<DevicePartition>& old_parts,
                                                         const std::vector<DevicePartition>& new_parts) const {
-    std::vector<std::size_t> rank_recv_bytes(static_cast<std::size_t>(std::max(1, size())), 0);
+    const std::size_t num_ranks = static_cast<std::size_t>(std::max(1, size()));
+    std::vector<std::size_t> rank_bytes(num_ranks, 0);
 
     for (FieldHandle fh : fields) {
         auto fit = fields_.find(fh.value);
@@ -1073,8 +1922,21 @@ std::size_t Runtime::Impl::max_bytes_received_by_a_rank(const std::vector<FieldH
 
             const std::size_t start = std::max(src.global_offset, dst.global_offset);
             const std::size_t end = std::min(src_end, dst_end);
-            if (start < end && src.owning_rank != dst.owning_rank) {
-                rank_recv_bytes[static_cast<std::size_t>(dst.owning_rank)] += (end - start) * elem_bytes;
+            if (start < end) {
+                const int src_dev = (src.device_global_index >= 0)
+                    ? src.device_global_index : static_cast<int>(src_idx);
+                const int dst_dev = (dst.device_global_index >= 0)
+                    ? dst.device_global_index : static_cast<int>(dst_idx);
+                if (src_dev != dst_dev) {
+                    const std::size_t bytes = (end - start) * elem_bytes;
+                    if (src.owning_rank >= 0 && static_cast<std::size_t>(src.owning_rank) < num_ranks) {
+                        rank_bytes[static_cast<std::size_t>(src.owning_rank)] += bytes;
+                    }
+                    if (dst.owning_rank != src.owning_rank &&
+                        dst.owning_rank >= 0 && static_cast<std::size_t>(dst.owning_rank) < num_ranks) {
+                        rank_bytes[static_cast<std::size_t>(dst.owning_rank)] += bytes;
+                    }
+                }
             }
 
             if (src_end <= dst_end) ++src_idx;
@@ -1082,36 +1944,52 @@ std::size_t Runtime::Impl::max_bytes_received_by_a_rank(const std::vector<FieldH
         }
     }
 
-    return rank_recv_bytes.empty() ? 0 : *std::max_element(rank_recv_bytes.begin(), rank_recv_bytes.end());
+    return rank_bytes.empty() ? 0 : *std::max_element(rank_bytes.begin(), rank_bytes.end());
 }
 
 // ---------------------------------------------------------------------------
 // Migration-cost profile
 // ---------------------------------------------------------------------------
 
+namespace {
+
+constexpr double kDefaultMigrationBytesSlopeSeconds = 1.0e-9;   // 1.0 GB/s conservative default
+constexpr double kDefaultFieldSyncLatencySeconds = 1.0e-4;      // 100 us per-field barrier/sync latency
+constexpr double kMigrationEwmaAlpha = 0.5;                     // EWMA smoothing factor for online calibration
+
+} // namespace
+
 // File format (tools/migration_profiler output), one header line then:
 //   <max_volume_bytes> <seconds_per_byte> <latency_seconds>
 void Runtime::Impl::load_profiling_data(const std::string& profiling_file) {
     int n_points = 0;
+    int has_file = 0;
 
     if (rank_ == 0) {
         profiling_data_.clear();
 
-        std::ifstream file(profiling_file);
-        if (file.is_open()) {
-            std::string header;
-            std::getline(file, header);
+        if (!profiling_file.empty()) {
+            std::ifstream file(profiling_file);
+            if (file.is_open()) {
+                std::string header;
+                std::getline(file, header);
 
-            std::size_t v = 0;
-            double m = 0.0;
-            double b = 0.0;
-            while (file >> v >> m >> b) {
-                profiling_data_.push_back(detail::ProfileSegment{v, m, b});
+                std::size_t v = 0;
+                double m = 0.0;
+                double b = 0.0;
+                while (file >> v >> m >> b) {
+                    profiling_data_.push_back(detail::ProfileSegment{v, m, b});
+                }
+                has_file = profiling_data_.empty() ? 0 : 1;
+            } else {
+                std::cerr << "[HARMONY] warning: cannot open the migration profile '" << profiling_file
+                          << "'; using the default cost model" << std::endl;
             }
-        } else {
-            std::cerr << "[HARMONY] warning: cannot open the migration profile '" << profiling_file
-                      << "'; using the default cost model" << std::endl;
-            profiling_data_.push_back(detail::ProfileSegment{16777216ull, 1.0e-9, 1.0e-6});
+        }
+
+        if (profiling_data_.empty()) {
+            profiling_data_.push_back(detail::ProfileSegment{
+                16777216ull, kDefaultMigrationBytesSlopeSeconds, kDefaultFieldSyncLatencySeconds});
         }
 
         std::sort(profiling_data_.begin(), profiling_data_.end(),
@@ -1123,6 +2001,7 @@ void Runtime::Impl::load_profiling_data(const std::string& profiling_file) {
 
     PhaseTimer timer(*this, Phase::mpi_balance);
     detail::check_mpi(MPI_Bcast(&n_points, 1, MPI_INT, 0, comm_), "MPI_Bcast(n_points)");
+    detail::check_mpi(MPI_Bcast(&has_file, 1, MPI_INT, 0, comm_), "MPI_Bcast(has_file)");
     if (rank_ != 0) {
         profiling_data_.resize(static_cast<std::size_t>(n_points));
     }
@@ -1134,17 +2013,66 @@ void Runtime::Impl::load_profiling_data(const std::string& profiling_file) {
     }
 
     profiling_loaded_ = true;
+    profiling_data_has_file_ = (has_file != 0);
     profiling_file_loaded_ = profiling_file;
 }
 
-double Runtime::Impl::get_migration_overhead(std::size_t volume) const {
-    if (volume == 0 || profiling_data_.empty()) return 0.0;
+void Runtime::Impl::update_migration_cost_model(std::size_t critical_bytes,
+                                                std::size_t field_count,
+                                                double migration_seconds) {
+    if (critical_bytes == 0 || !std::isfinite(migration_seconds) || migration_seconds <= 0.0) {
+        return;
+    }
+
+    const std::size_t effective_fields = std::max<std::size_t>(1, field_count);
+    const double fields_d = static_cast<double>(effective_fields);
+    const double bytes_d = static_cast<double>(critical_bytes);
+
+    // Cap per-field intercept to at most 10% of the observed per-field duration so
+    // the affine model tracks both fast/tiny and slow/large transfers accurately.
+    const double sync_cap = 0.1 * (migration_seconds / fields_d);
+    if (!migration_cost_calibrated_) {
+        migration_sync_latency_ = std::min(kDefaultFieldSyncLatencySeconds, sync_cap);
+        migration_slope_ = std::max(0.0, migration_seconds - migration_sync_latency_ * fields_d) / bytes_d;
+        migration_cost_calibrated_ = true;
+        migration_calibration_samples_ = 1;
+        return;
+    }
+
+    // Cap sample intercept at default per-field sync latency and sync_cap so the
+    // EWMA intercept can recover upward after a tiny/fast transfer.
+    const double sample_b = std::min(kDefaultFieldSyncLatencySeconds, sync_cap);
+    const double sample_m = std::max(0.0, migration_seconds - sample_b * fields_d) / bytes_d;
+    migration_sync_latency_ =
+        (1.0 - kMigrationEwmaAlpha) * migration_sync_latency_ + kMigrationEwmaAlpha * sample_b;
+    migration_slope_ =
+        (1.0 - kMigrationEwmaAlpha) * migration_slope_ + kMigrationEwmaAlpha * sample_m;
+    ++migration_calibration_samples_;
+}
+
+double Runtime::Impl::get_migration_overhead(std::size_t volume, std::size_t field_count) const {
+    if (volume == 0) return 0.0;
+
+    const std::size_t effective_fields = std::max<std::size_t>(1, field_count);
+    if (migration_cost_calibrated_) {
+        const double overhead = migration_slope_ * static_cast<double>(volume) +
+                                static_cast<double>(effective_fields) * migration_sync_latency_;
+        return (overhead > 0.0) ? overhead : 0.0;
+    }
+
+    if (profiling_data_.empty()) return 0.0;
 
     auto it = std::lower_bound(profiling_data_.begin(), profiling_data_.end(), volume,
                                [](const detail::ProfileSegment& p, std::size_t v) { return p.max_volume < v; });
     if (it == profiling_data_.end()) it = std::prev(profiling_data_.end());
 
-    const double overhead = it->m * static_cast<double>(volume) + it->b;
+    double overhead = it->m * static_cast<double>(volume);
+    if (profiling_data_has_file_) {
+        // Supplied profile segment intercept covers one field transfer; add per-field sync latency beyond the first.
+        overhead += it->b + static_cast<double>(effective_fields - 1) * kDefaultFieldSyncLatencySeconds;
+    } else {
+        overhead += static_cast<double>(effective_fields) * it->b;
+    }
     return (overhead > 0.0) ? overhead : 0.0;
 }
 

@@ -30,7 +30,7 @@ We adopt an optional Pre-Cluster Validation testbed located in the `colab/` dire
    - `colab/harmony_colab.ipynb`: Provides a self-contained notebook interface with a 1-click execution flow for developers to clone, bootstrap, build, and validate changes directly from GitHub.
 
 3. **Core Runtime Freeze**:
-   - The core runtime in `include/harmony/` and `src/` remains 100% frozen and untouched (baseline `4b53488899c8697c257f08fb3b22693da2b4c4ef`). All validation scripts and notebook drivers operate purely as external callers.
+   - The core runtime in `include/harmony/` and `src/` remains 100% frozen and untouched (baseline `28046720a6f2e1608dd0777a39a34dfbd59b0b08`, updated by `## Amendment (2026-12-20)` and `## Amendment (2026-12-21)` below). All validation scripts and notebook drivers operate purely as external callers.
 
 ## Consequences
 
@@ -44,3 +44,16 @@ We adopt an optional Pre-Cluster Validation testbed located in the `colab/` dire
 After the upstream JSON stats squash merge (PR #11) landed on `master` as commit `4b53488899c8697c257f08fb3b22693da2b4c4ef`:
 - Synchronized the documented frozen runtime core baseline in this ADR to `4b53488899c8697c257f08fb3b22693da2b4c4ef` (#22, #23, #24).
 - The runtime core (`include/harmony/` and `src/`) remained untouched during the baseline update, and all single-node Pre-Cluster Validation operational boundaries remain unchanged.
+
+## Amendment (2026-12-20)
+
+Following completion of the authorized Layer 1 adaptive load-balancing runtime and driver updates under Issue #26 (#27–#30, #55, including `benchmarks/benchmark_common.hpp`), heterogeneous GPU+CPU OpenCL Colab provisioning (#31), and the comparative baseline-vs-adaptive Colab runner and notebook workflow (#32):
+- Re-sealed the frozen runtime core baseline in this ADR to `858432d9d1736fa9ebb52c6caf43fdb09f695580` (superseding `4b53488899c8697c257f08fb3b22693da2b4c4ef`).
+- `colab/run_comparative_benchmarks.sh` may continue accepting `--baseline-ref 4b53488899c8697c257f08fb3b22693da2b4c4ef` solely for historical A/B binary comparison in an isolated temporary worktree without modifying the active checkout.
+- All single-node Pre-Cluster Validation operational boundaries remain unchanged; multi-node PBS cluster performance and speedup claims remain **Unverified**.
+
+## Amendment (2026-12-21)
+
+Following PR #34 code-review Layer 1 fixes (`src/impl/balancing.cpp`, `src/impl/execution.cpp`) and regression tests (`tests/test_adaptive_balance.cpp`, `tests/test_migration_cost.cpp`):
+- Re-sealed the frozen runtime core baseline in this ADR to `28046720a6f2e1608dd0777a39a34dfbd59b0b08` (superseding `858432d9d1736fa9ebb52c6caf43fdb09f695580`).
+- All single-node Pre-Cluster Validation operational boundaries remain unchanged; multi-node PBS cluster performance and speedup claims remain **Unverified**.

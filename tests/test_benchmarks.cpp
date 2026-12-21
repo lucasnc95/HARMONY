@@ -81,6 +81,16 @@ void test_parse_benchmark_options_and_policy() {
         assert(policy.algorithm == harmony::BalanceAlgorithm::erad);
     }
 
+    {
+        const char* argv[] = {"kneighbor", "--balance-mode", "adaptive", "--balance-interval", "10", "--iterations", "50"};
+        int argc = static_cast<int>(sizeof(argv) / sizeof(argv[0]));
+        const auto opt = harmony_bench::parse_options(argc, const_cast<char**>(argv), "kneighbor", 5);
+        const harmony::AutoBalancePolicy policy = harmony_bench::build_balance_policy(opt);
+        assert(policy.mode == harmony::BalanceMode::adaptive);
+        bool static_attempted = false;
+        assert(!harmony_bench::should_reset_sim_window(policy, 10, 50, static_attempted));
+    }
+
     auto expect_invalid = [](std::initializer_list<const char*> args) {
         std::vector<char*> argv;
         for (const char* a : args) argv.push_back(const_cast<char*>(a));

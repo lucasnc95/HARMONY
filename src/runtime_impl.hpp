@@ -182,6 +182,8 @@ public:
     void set_simulated_ranks_for_testing(int ranks) noexcept;
     void set_simulated_times(const std::vector<double>& times) noexcept;
     void clear_simulated_times() noexcept;
+    void set_simulated_migration_seconds(double seconds) noexcept;
+    void clear_simulated_migration_seconds() noexcept;
     void set_topo_metrics(const TopoMetrics& metrics);
     const std::optional<TopoMetrics>& topo_metrics() const noexcept { return topo_metrics_; }
     void set_numa_cost_gain_ratio_threshold(double threshold) noexcept {
@@ -385,6 +387,22 @@ private:
                                       const AutoBalancePolicy& policy, BalanceRecord& record);
     bool maybe_rebalance_profiled(const std::vector<FieldHandle>& requested_fields,
                                   const AutoBalancePolicy& policy, BalanceRecord& record);
+    bool maybe_rebalance_adaptive(const std::vector<FieldHandle>& requested_fields,
+                                  const AutoBalancePolicy& policy, BalanceRecord& record,
+                                  std::size_t current_window,
+                                  const std::vector<HaloSpec>& halos = {});
+    bool propose_adaptive_division(std::vector<DevicePartition>& new_parts,
+                                   const AutoBalancePolicy& policy, BalanceRecord& record,
+                                   const std::vector<double>& times,
+                                   const std::vector<HaloSpec>& halos,
+                                   std::vector<double>& effective_capacities,
+                                   std::string& proposal_note);
+    std::size_t update_adaptive_coherence_horizon(const std::vector<double>& times,
+                                                  const std::vector<DevicePartition>& parts,
+                                                  std::size_t current_window,
+                                                  std::size_t remaining_iterations,
+                                                  bool unbounded_total);
+    bool evaluate_adaptive_skew_watchdog();
     bool maybe_rebalance_hierarchical(const std::vector<FieldHandle>& requested_fields,
                                       const AutoBalancePolicy& policy, BalanceRecord& record);
     std::vector<double> collect_global_balance_times_from_window(const char* context);
@@ -392,12 +410,16 @@ private:
     void apply_collective_power_cap(std::vector<float>& proposed, const AutoBalancePolicy& policy,
                                     BalanceRecord& record);
     bool propose_division(std::vector<DevicePartition>& new_parts, const AutoBalancePolicy& policy,
-                          BalanceRecord& record, const char* context);
+                          BalanceRecord& record, const char* context,
+                          const std::vector<double>* precollected_times = nullptr);
     std::size_t max_bytes_received_by_a_rank(const std::vector<FieldHandle>& fields,
                                              const std::vector<DevicePartition>& old_parts,
                                              const std::vector<DevicePartition>& new_parts) const;
     void load_profiling_data(const std::string& profiling_file);
-    double get_migration_overhead(std::size_t volume) const;
+    void update_migration_cost_model(std::size_t critical_bytes,
+                                     std::size_t field_count,
+                                     double migration_seconds);
+    double get_migration_overhead(std::size_t volume, std::size_t field_count = 1) const;
 
     // --- logging.cpp --------------------------------------------------------
     void print_run_header(const ExecutionStep& step);
@@ -437,6 +459,8 @@ private:
 
     // Host staging buffers reused by every halo exchange.
     std::vector<std::vector<unsigned char>> halo_buffers_;
+    // Host staging buffer reused across redistribution field-partition intersections.
+    std::vector<unsigned char> migration_staging_buffer_;
 
     // Device statistics, per local device. "Busy" times are unions of the
     // profiled intervals (overlapping commands count once).
@@ -453,7 +477,36 @@ private:
     double balance_window_start_time_{0.0};            // MPI_Wtime() when the balance window started
     std::vector<detail::ProfileSegment> profiling_data_;
     bool profiling_loaded_{false};
+    bool profiling_data_has_file_{false};
     std::string profiling_file_loaded_;
+    bool migration_cost_calibrated_{false};
+    double migration_slope_{0.0};
+    double migration_sync_latency_{0.0};
+    std::size_t migration_calibration_samples_{0};
+
+    // Adaptive load-balancing state (replicated deterministically across ranks).
+    bool adaptive_schedule_initialized_{false};
+    bool adaptive_polish_pending_{false};
+    std::size_t adaptive_warmup_steps_{0};
+    std::size_t adaptive_window_{0};
+    std::size_t adaptive_last_check_iteration_{0};
+    std::size_t adaptive_next_check_iteration_{0};
+    std::size_t adaptive_coherence_horizon_{0};
+    std::vector<double> adaptive_prev_shares_;
+    std::uint32_t adaptive_skew_bits_{0};
+    std::vector<double> adaptive_last_skew_window_;
+    // S1: marginal elasticity guard & post-migration circuit-breaker rollback state.
+    bool adaptive_verify_pending_{false};
+    bool adaptive_last_was_rollback_{false};
+    std::vector<DevicePartition> prev_partitions_;
+    std::vector<std::size_t> adaptive_prev_elements_;
+    std::vector<double> adaptive_prev_iter_times_;
+    double adaptive_t_max_before_{0.0};
+    std::vector<int> adaptive_boundary_cooldown_dir_;
+    std::vector<std::size_t> adaptive_boundary_cooldown_until_;
+    // S9/S10: post-warmup under-relaxation damping & reversible device pruning state.
+    bool adaptive_damping_active_{false};
+    std::vector<double> adaptive_cached_capacities_;
 
     // Timing.
     std::array<double, static_cast<int>(Phase::count)> phase_seconds_{};
@@ -516,6 +569,7 @@ private:
     bool devices_discovered_{false};
     bool simulated_devices_{false};
     std::vector<double> simulated_times_;
+    std::optional<double> simulated_migration_seconds_;
     std::optional<TopoMetrics> topo_metrics_{};
     double numa_cost_gain_ratio_threshold_{0.50};
 };

@@ -17,7 +17,7 @@ import statistics
 import struct
 import sys
 import tempfile
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -31,6 +31,22 @@ ADR_0002_BOUNDARY_NOTE = (
     "functional correctness, hardware probing, and snapshot integrity only; they "
     "cannot substitute multi-node PBS cluster evaluations or support cluster "
     "scalability or speedup claims."
+)
+
+BOUNDARY_NOTE = (
+    "Pre-Cluster Validation runs on a single-node virtualized Colab GPU with "
+    "oversubscribed MPI ranks (shared L4, no MIG isolation). Results validate "
+    "functional correctness, stability, and relative behavior only; they cannot "
+    "substitute multi-node PBS cluster evaluations or support cluster "
+    "scalability/speedup claims. Mode A modeled projections are conditional "
+    "sensitivity, not absolute cluster prediction."
+)
+
+FEEDBACK_BIAS_NOTE = (
+    "In Mode A, adaptive/dynamic_threshold made migration decisions reacting to "
+    "real loopback/L4 contention, not to the simulated network profile. Network "
+    "projections are conditional sensitivity given observed decisions, not "
+    "counterfactual balancer behavior. No unmeasured causal attribution."
 )
 
 PHASE3_BENCHMARKS = ("kneighbor", "leanmd")
@@ -691,6 +707,202 @@ def _load_colab_status(runs_dir: Any) -> Optional[Dict[str, Any]]:
         return data if isinstance(data, dict) else None
     except (OSError, json.JSONDecodeError):
         return None
+
+
+def _cmp_opt_float(value: Any) -> Optional[float]:
+    if value is None or value == "" or value == "NA":
+        return None
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def _cmp_opt_int(value: Any) -> Any:
+    f = _cmp_opt_float(value)
+    if f is None or not f.is_integer():
+        return value
+    return int(f)
+
+
+def _cmp_median(values: Sequence[Optional[float]]) -> Optional[float]:
+    vals = [v for v in values if v is not None]
+    if not vals:
+        return None
+    return float(statistics.median(vals))
+
+
+def _read_comparative_csv(runs_path: Path, name: str) -> List[Dict[str, str]]:
+    path = runs_path / name
+    if not path.is_file():
+        return []
+    try:
+        with path.open(encoding="utf-8", newline="") as fh:
+            return list(csv.DictReader(fh))
+    except (OSError, ValueError):
+        return []
+
+
+def load_comparative_artifacts(runs_dir: Any) -> Dict[str, Any]:
+    """Load normalized comparative artifacts (samples, projections, summary,
+    manifest) from a runs directory. Measured vs. modeled artifacts stay
+    separated; every row carries a value_domain label."""
+    if not runs_dir:
+        return _empty_comparative_artifacts(None)
+    runs_path = Path(runs_dir)
+    if not runs_path.is_dir():
+        return _empty_comparative_artifacts(str(runs_path))
+
+    manifest: Dict[str, Any] = {}
+    manifest_path = runs_path / "comparative_manifest.json"
+    if manifest_path.is_file():
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            manifest = {}
+
+    samples = _read_comparative_csv(runs_path, "comparative_samples.csv")
+    projections = _read_comparative_csv(runs_path, "network_projections.csv")
+
+    # Join projections to samples so modeled rows carry workload/policy/ranks/
+    # device/variant for pairing with measured groups (without mutating samples).
+    sample_by_id = {s.get("sample_id"): s for s in samples}
+    for p in projections:
+        sample = sample_by_id.get(p.get("sample_id"), {})
+        p["workload"] = sample.get("workload", "NA")
+        p["policy"] = sample.get("policy", "NA")
+        p["device"] = sample.get("device", "NA")
+        p["ranks"] = _cmp_opt_int(sample.get("ranks"))
+        p["variant"] = sample.get("variant", p.get("variant", "NA"))
+
+    summary: Dict[str, Any] = {}
+    summary_path = runs_path / "comparative_summary.json"
+    if summary_path.is_file():
+        try:
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            summary = {}
+
+    feedback_bias_note = manifest.get("feedback_bias_note", FEEDBACK_BIAS_NOTE)
+    boundary_note = manifest.get("boundary_note", BOUNDARY_NOTE)
+    available = bool(samples or projections or summary or manifest)
+
+    return {
+        "available": available,
+        "runs_dir": str(runs_path),
+        "manifest": manifest,
+        "samples": samples,
+        "projections": projections,
+        "summary": summary,
+        "sample_count": len(samples),
+        "projection_count": len(projections),
+        "feedback_bias_note": feedback_bias_note,
+        "boundary_note": boundary_note,
+    }
+
+
+def _empty_comparative_artifacts(runs_dir: Optional[str]) -> Dict[str, Any]:
+    return {
+        "available": False,
+        "runs_dir": runs_dir,
+        "manifest": {},
+        "samples": [],
+        "projections": [],
+        "summary": {},
+        "sample_count": 0,
+        "projection_count": 0,
+        "feedback_bias_note": FEEDBACK_BIAS_NOTE,
+        "boundary_note": BOUNDARY_NOTE,
+    }
+
+
+def summarize_comparative_measured_vs_modeled(
+    samples: Sequence[Dict[str, Any]],
+    projections: Sequence[Dict[str, Any]],
+    manifest: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Pair measured (measured_real) wall-time medians with modeled
+    (modeled) t_projected_s medians per (workload, policy, ranks, device,
+    profile_name). Returns labeled rows; never emits a winner/better/worse
+    verdict."""
+    manifest = manifest or {}
+    feedback_bias_note = manifest.get("feedback_bias_note", FEEDBACK_BIAS_NOTE)
+    boundary_note = manifest.get("boundary_note", BOUNDARY_NOTE)
+
+    measured: Dict[Tuple[Any, ...], List[Optional[float]]] = {}
+    for s in samples:
+        if str(s.get("phase", "")).lower() == "warmup":
+            continue
+        if str(s.get("timed", "")).lower() not in ("1", "true", "yes", ""):
+            continue
+        key = (
+            s.get("workload", "NA"),
+            s.get("policy", "NA"),
+            _cmp_opt_int(s.get("ranks")),
+            s.get("device", "NA"),
+        )
+        measured.setdefault(key, []).append(_cmp_opt_float(s.get("wall_time_s")))
+
+    modeled: Dict[Tuple[Any, ...], List[Optional[float]]] = {}
+    for p in projections:
+        key = (
+            p.get("workload", "NA"),
+            p.get("policy", "NA"),
+            _cmp_opt_int(p.get("ranks")),
+            p.get("device", "NA"),
+            p.get("profile_name", "NA"),
+        )
+        modeled.setdefault(key, []).append(_cmp_opt_float(p.get("t_projected_s")))
+
+    measured_medians = {k: _cmp_median(v) for k, v in measured.items()}
+    modeled_medians = {k: _cmp_median(v) for k, v in modeled.items()}
+
+    profile_names = sorted({k[4] for k in modeled})
+    rows: List[Dict[str, Any]] = []
+    for (workload, policy, ranks, device), mwall in measured_medians.items():
+        for profile in profile_names:
+            mkey = (workload, policy, ranks, device, profile)
+            rows.append({
+                "workload": workload,
+                "policy": policy,
+                "ranks": ranks,
+                "device": device,
+                "profile_name": profile,
+                "measured_wall_time_s": mwall,
+                "modeled_t_projected_s": modeled_medians.get(mkey),
+                "measured_value_domain": "measured_real",
+                "modeled_value_domain": "modeled",
+            })
+
+    return {
+        "measured_vs_modeled": rows,
+        "feedback_bias_note": feedback_bias_note,
+        "boundary_note": boundary_note,
+        "measured_group_count": len(measured_medians),
+        "modeled_group_count": len(modeled_medians),
+    }
+
+
+def build_comparative_visualization_report(runs_dir: Any) -> Dict[str, Any]:
+    """End-to-end report consuming normalized comparative artifacts with
+    measured-vs-modeled labels, feedback-bias and boundary notes, and no
+    automatic verdict."""
+    art = load_comparative_artifacts(runs_dir)
+    manifest = art.get("manifest", {})
+    sm = summarize_comparative_measured_vs_modeled(
+        art.get("samples", []), art.get("projections", []), manifest=manifest
+    )
+    return {
+        "available": art["available"],
+        "runs_dir": art.get("runs_dir"),
+        "feedback_bias_note": art.get("feedback_bias_note"),
+        "boundary_note": art.get("boundary_note"),
+        "comparative_artifacts": art,
+        "measured_vs_modeled": sm.get("measured_vs_modeled", []),
+        "measured_group_count": sm.get("measured_group_count", 0),
+        "modeled_group_count": sm.get("modeled_group_count", 0),
+    }
 
 
 def build_validation_visualization_report(

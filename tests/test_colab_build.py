@@ -349,6 +349,124 @@ exit {exit_code}
                 self.assertNotEqual(res.returncode, 0, f"Expected failure when {missing_rel} is missing")
                 self.assertIn(os.path.basename(missing_rel), res.stderr + res.stdout)
 
+    def _create_mock_build_all(
+        self,
+        examples_dir: str,
+        lib_dir: str,
+        omit_lib: bool = False,
+        omit_example=None,
+    ):
+        example_rel_bins = (
+            "quickstart_stencil1d/bin/quickstart_stencil1d",
+            "multi_kernel/bin/multi_kernel",
+            "his/bin/his",
+            "his/bin/his_snapshots",
+            "stencil2d/bin/stencil2d",
+            "cardiac_tissue/bin/cardiac_tissue",
+            "cardiac_tissue/bin/cardiac_snapshots",
+        )
+        self._create_mock_build()
+        with open(self.mock_build, "r", encoding="utf-8") as f:
+            mock_src = f.read()
+        extras = []
+        if not omit_lib:
+            extras.append(f'mkdir -p "{lib_dir}" && printf "archive" > "{os.path.join(lib_dir, "libharmony.a")}"')
+        for rel in example_rel_bins:
+            if rel == omit_example:
+                continue
+            full = os.path.join(examples_dir, rel)
+            extras.append(f'mkdir -p "{os.path.dirname(full)}"')
+            extras.append(f'printf "#!/bin/sh\\nexit 0\\n" > "{full}" && chmod +x "{full}"')
+        mock_src = mock_src.replace("exit 0\n", "\n".join(extras) + "\nexit 0\n")
+        with open(self.mock_build, "w", encoding="utf-8") as f:
+            f.write(mock_src)
+        os.chmod(self.mock_build, 0o755)
+
+    def test_all_flag_and_env_invoke_unified_all_target(self):
+        """--all and COLAB_BUILD_ALL=1 invoke ./build.sh all and verify libharmony.a and all example binaries."""
+        for mode, args, extra_flag in (
+            ("cli", ["--all"], {}),
+            ("env", [], {"COLAB_BUILD_ALL": "1"}),
+        ):
+            with self.subTest(mode=mode):
+                examples_dir = os.path.join(self.temp_dir.name, f"all_examples_{mode}")
+                lib_dir = os.path.join(self.temp_dir.name, f"all_lib_{mode}")
+                os.makedirs(examples_dir, exist_ok=True)
+                os.makedirs(lib_dir, exist_ok=True)
+                self._create_mock_build_all(examples_dir, lib_dir)
+                if os.path.exists(self.log_file):
+                    os.remove(self.log_file)
+                res = self._run_build(
+                    args=args,
+                    extra_env={
+                        "BUILD_SCRIPT": self.mock_build,
+                        "EXAMPLES_DIR": examples_dir,
+                        "LIB_DIR": lib_dir,
+                        **extra_flag,
+                    },
+                )
+                self.assertEqual(res.returncode, 0, f"All build ({mode}) failed: {res.stderr}\n{res.stdout}")
+                with open(self.log_file, "r", encoding="utf-8") as f:
+                    record = json.load(f)
+                self.assertEqual(record["args"][1:], ["all"])
+
+    def test_all_dry_run_displays_all_target_and_five_scientific_workloads(self):
+        """--all --dry-run displays the unified all target, libharmony.a, and all 5 scientific workloads."""
+        examples_dir = os.path.join(self.temp_dir.name, "dry_examples")
+        lib_dir = os.path.join(self.temp_dir.name, "dry_lib")
+        self._create_mock_build()
+        res = self._run_build(
+            args=["--all", "--dry-run"],
+            extra_env={
+                "BUILD_SCRIPT": self.mock_build,
+                "EXAMPLES_DIR": examples_dir,
+                "LIB_DIR": lib_dir,
+            },
+        )
+        self.assertEqual(res.returncode, 0, f"Dry-run failed: {res.stderr}\n{res.stdout}")
+        combined = res.stdout + res.stderr
+        self.assertIn(f"Command: {self.mock_build} all", combined)
+        self.assertIn(os.path.join(lib_dir, "libharmony.a"), combined)
+        for workload in ("his=", "ocean=", "lu=", "map=", "cardiac_tissue="):
+            self.assertIn(workload, combined)
+        for rel_bin in (
+            "his/bin/his",
+            "stencil2d/bin/stencil2d",
+            "cardiac_tissue/bin/cardiac_tissue",
+        ):
+            self.assertIn(rel_bin, combined)
+        self.assertFalse(os.path.exists(self.log_file), "Build script must not run during --dry-run")
+
+    def test_all_build_fails_when_lib_or_scientific_workload_missing(self):
+        """--all must fail if libharmony.a or any scientific workload binary is missing."""
+        for label, omit_lib, omit_example, expected_name in (
+            ("missing_lib", True, None, "libharmony.a"),
+            ("missing_his", False, "his/bin/his", "his"),
+            ("missing_stencil2d", False, "stencil2d/bin/stencil2d", "stencil2d"),
+            ("missing_cardiac", False, "cardiac_tissue/bin/cardiac_tissue", "cardiac_tissue"),
+        ):
+            with self.subTest(case=label):
+                examples_dir = os.path.join(self.temp_dir.name, f"fail_ex_{label}")
+                lib_dir = os.path.join(self.temp_dir.name, f"fail_lib_{label}")
+                os.makedirs(examples_dir, exist_ok=True)
+                os.makedirs(lib_dir, exist_ok=True)
+                self._create_mock_build_all(
+                    examples_dir,
+                    lib_dir,
+                    omit_lib=omit_lib,
+                    omit_example=omit_example,
+                )
+                res = self._run_build(
+                    args=["--all"],
+                    extra_env={
+                        "BUILD_SCRIPT": self.mock_build,
+                        "EXAMPLES_DIR": examples_dir,
+                        "LIB_DIR": lib_dir,
+                    },
+                )
+                self.assertNotEqual(res.returncode, 0, f"Expected failure for {label}")
+                self.assertIn(expected_name, res.stderr + res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

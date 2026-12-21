@@ -35,7 +35,7 @@ class TestColabBootstrap(unittest.TestCase):
         os.chmod(path, st.st_mode | stat.S_IEXEC)
         return path
 
-    def _run_bootstrap(self, extra_env=None):
+    def _run_bootstrap(self, args=None, extra_env=None):
         env = os.environ.copy()
         env["BOOTSTRAP_SKIP_APT"] = "1"
         env["PATH"] = f"{self.mock_bin}:{env['PATH']}"
@@ -62,8 +62,12 @@ class TestColabBootstrap(unittest.TestCase):
         if extra_env:
             env.update(extra_env)
 
+        cmd = ["bash", BOOTSTRAP_PATH]
+        if args:
+            cmd.extend(args)
+
         return subprocess.run(
-            ["bash", BOOTSTRAP_PATH],
+            cmd,
             cwd=REPO_ROOT,
             capture_output=True,
             text=True,
@@ -342,6 +346,168 @@ class TestColabBootstrap(unittest.TestCase):
         self.assertEqual(os.stat(icd_file).st_uid, os.geteuid())
         os.remove(icd_file)
         self.assertFalse(os.path.exists(icd_file))
+
+    def _mock_heterogeneous_clinfo(self):
+        return (
+            "if [[ \"${1:-}\" == \"-l\" ]]; then\n"
+            "  echo 'Platform #0: NVIDIA CUDA'\n"
+            "  echo ' `-- Device #0: Tesla T4'\n"
+            "  echo 'Platform #1: Portable Computing Language'\n"
+            "  echo ' `-- Device #0: pthread-AMD EPYC 7B12'\n"
+            "else\n"
+            "  echo 'Platform Name: NVIDIA CUDA'\n"
+            "  echo 'Device Name: Tesla T4'\n"
+            "  echo 'Device Type: CL_DEVICE_TYPE_GPU'\n"
+            "  echo 'Platform Name: Portable Computing Language'\n"
+            "  echo 'Device Name: pthread-AMD EPYC 7B12'\n"
+            "  echo 'Device Type: CL_DEVICE_TYPE_CPU'\n"
+            "fi\n"
+        )
+
+    def test_cpu_opencl_install_opt_in_via_flag_and_env(self):
+        """pocl-opencl-icd is installed only when --with-cpu-opencl or COLAB_ENABLE_CPU_OPENCL=1 is set."""
+        self._create_mock("nvidia-smi", "echo 'Tesla T4, 535.104.05, 15360 MiB'")
+        self._create_mock("clinfo", self._mock_heterogeneous_clinfo())
+
+        for mode, args, extra_flag, expect_pocl in (
+            ("default", [], {}, False),
+            ("cli", ["--with-cpu-opencl"], {}, True),
+            ("env", [], {"COLAB_ENABLE_CPU_OPENCL": "1"}, True),
+        ):
+            with self.subTest(mode=mode):
+                apt_log = os.path.join(self.temp_dir.name, f"apt_{mode}.log")
+                self._create_mock("apt-get", f"echo \"$*\" >> '{apt_log}'\nexit 0")
+                env = {"BOOTSTRAP_SKIP_APT": "0", **extra_flag}
+                res = self._run_bootstrap(args=args, extra_env=env)
+                self.assertEqual(res.returncode, 0, f"{mode} failed: {res.stderr}\n{res.stdout}")
+                with open(apt_log, "r", encoding="utf-8") as f:
+                    apt_invocations = f.read()
+                if expect_pocl:
+                    self.assertIn("pocl-opencl-icd", apt_invocations)
+                else:
+                    self.assertNotIn("pocl-opencl-icd", apt_invocations)
+
+    def test_cpu_opencl_fails_when_cpu_device_missing(self):
+        """With --with-cpu-opencl or COLAB_ENABLE_CPU_OPENCL=1, fail if no OpenCL CPU device is detected."""
+        self._create_mock("nvidia-smi", "echo 'Tesla T4, 535.104.05, 15360 MiB'")
+        mock_gpu_only_clinfo = (
+            "if [[ \"${1:-}\" == \"-l\" ]]; then\n"
+            "  echo 'Platform #0: NVIDIA CUDA'\n"
+            "  echo ' `-- Device #0: Tesla T4'\n"
+            "else\n"
+            "  echo 'Platform Name: NVIDIA CUDA'\n"
+            "  echo 'Device Name: Tesla T4'\n"
+            "  echo 'Device Type: CL_DEVICE_TYPE_GPU'\n"
+            "fi\n"
+        )
+        self._create_mock("clinfo", mock_gpu_only_clinfo)
+
+        for mode, args, extra_flag in (
+            ("cli", ["--with-cpu-opencl"], {}),
+            ("env", [], {"COLAB_ENABLE_CPU_OPENCL": "1"}),
+        ):
+            with self.subTest(mode=mode):
+                res = self._run_bootstrap(args=args, extra_env=extra_flag)
+                self.assertNotEqual(res.returncode, 0, f"{mode} should fail when CPU OpenCL device is absent")
+                output = (res.stderr + res.stdout).lower()
+                self.assertIn("cpu", output)
+                self.assertIn("pocl-opencl-icd", output)
+
+    def test_cpu_opencl_still_rejects_cpu_only_runtime(self):
+        """Even with --with-cpu-opencl or COLAB_ENABLE_CPU_OPENCL=1, reject CPU-only OpenCL."""
+        self._create_mock("nvidia-smi", "echo 'Tesla T4, 535.104.05, 15360 MiB'")
+        mock_cpu_only_clinfo = (
+            "if [[ \"${1:-}\" == \"-l\" ]]; then\n"
+            "  echo 'Platform #0: Portable Computing Language'\n"
+            "  echo ' `-- Device #0: pthread-AMD EPYC 7B12'\n"
+            "else\n"
+            "  echo 'Platform Name: Portable Computing Language'\n"
+            "  echo 'Device Name: pthread-AMD EPYC 7B12'\n"
+            "  echo 'Device Type: CL_DEVICE_TYPE_CPU'\n"
+            "fi\n"
+        )
+        self._create_mock("clinfo", mock_cpu_only_clinfo)
+
+        for mode, args, extra_flag in (
+            ("cli", ["--with-cpu-opencl"], {}),
+            ("env", [], {"COLAB_ENABLE_CPU_OPENCL": "1"}),
+        ):
+            with self.subTest(mode=mode):
+                res = self._run_bootstrap(args=args, extra_env=extra_flag)
+                self.assertNotEqual(res.returncode, 0, f"{mode} must still fail closed without physical GPU")
+                output = (res.stderr + res.stdout).lower()
+                self.assertIn("gpu", output)
+
+    def test_cpu_opencl_succeeds_with_gpu_and_cpu_devices(self):
+        """With --with-cpu-opencl or COLAB_ENABLE_CPU_OPENCL=1, GPU+CPU OpenCL succeeds."""
+        self._create_mock("nvidia-smi", "echo 'Tesla T4, 535.104.05, 15360 MiB'")
+        self._create_mock("clinfo", self._mock_heterogeneous_clinfo())
+
+        for mode, args, extra_flag in (
+            ("cli", ["--with-cpu-opencl"], {}),
+            ("env", [], {"COLAB_ENABLE_CPU_OPENCL": "1"}),
+        ):
+            with self.subTest(mode=mode):
+                res = self._run_bootstrap(args=args, extra_env=extra_flag)
+                self.assertEqual(res.returncode, 0, f"{mode} failed: {res.stderr}\n{res.stdout}")
+                self.assertIn("heterogeneous", res.stdout.lower())
+                self.assertIn("gpu + cpu", res.stdout.lower())
+
+    def test_cpu_opencl_detects_colonless_clinfo_output(self):
+        """Real clinfo output omits colons in 'Device Type   CPU' and 'Device Type   GPU'."""
+        self._create_mock("nvidia-smi", "echo 'Tesla T4, 535.104.05, 15360 MiB'")
+        # Use non-pocl/non-pthread names so detection must succeed via the Device Type regex.
+        mock_colonless_clinfo = (
+            "if [[ \"${1:-}\" == \"-l\" ]]; then\n"
+            "  echo 'Platform #0: NVIDIA CUDA'\n"
+            "  echo ' `-- Device #0: Tesla T4'\n"
+            "  echo 'Platform #1: OpenCL Host Runtime'\n"
+            "  echo ' `-- Device #0: Host Processor'\n"
+            "else\n"
+            "  echo '  Platform Name                                   NVIDIA CUDA'\n"
+            "  echo '  Device Name                                     Tesla T4'\n"
+            "  echo '  Device Type                                     GPU'\n"
+            "  echo '  Platform Name                                   OpenCL Host Runtime'\n"
+            "  echo '  Device Name                                     Host Processor'\n"
+            "  echo '  Device Type                                     CPU'\n"
+            "fi\n"
+        )
+        self._create_mock("clinfo", mock_colonless_clinfo)
+
+        res = self._run_bootstrap(args=["--with-cpu-opencl"])
+        self.assertEqual(res.returncode, 0, f"Colon-less clinfo failed: {res.stderr}\n{res.stdout}")
+        self.assertIn("gpu + cpu", res.stdout.lower())
+
+    def test_cpu_opencl_pocl_list_fallback(self):
+        """Falls back to clinfo -l platform/device listing when Device Type line is omitted."""
+        self._create_mock("nvidia-smi", "echo 'Tesla T4, 535.104.05, 15360 MiB'")
+        mock_list_fallback_clinfo = (
+            "if [[ \"${1:-}\" == \"-l\" ]]; then\n"
+            "  echo 'Platform #0: NVIDIA CUDA'\n"
+            "  echo ' `-- Device #0: Tesla T4'\n"
+            "  echo 'Platform #1: Portable Computing Language'\n"
+            "  echo ' `-- Device #0: pthread-AMD EPYC 7B12'\n"
+            "else\n"
+            "  echo 'Platform Name NVIDIA CUDA'\n"
+            "  echo 'Device Name Tesla T4'\n"
+            "fi\n"
+        )
+        self._create_mock("clinfo", mock_list_fallback_clinfo)
+
+        res = self._run_bootstrap(args=["--with-cpu-opencl"])
+        self.assertEqual(res.returncode, 0, f"clinfo -l fallback failed: {res.stderr}\n{res.stdout}")
+        self.assertIn("gpu + cpu", res.stdout.lower())
+
+    def test_help_and_unknown_flag(self):
+        """--help prints usage including --with-cpu-opencl; unknown options fail."""
+        help_res = self._run_bootstrap(args=["--help"])
+        self.assertEqual(help_res.returncode, 0, f"--help failed: {help_res.stderr}")
+        self.assertIn("--with-cpu-opencl", help_res.stdout)
+        self.assertIn("COLAB_ENABLE_CPU_OPENCL", help_res.stdout)
+
+        bad_res = self._run_bootstrap(args=["--unknown-flag"])
+        self.assertNotEqual(bad_res.returncode, 0)
+        self.assertIn("unknown option", (bad_res.stderr + bad_res.stdout).lower())
 
 
 if __name__ == "__main__":
