@@ -466,12 +466,12 @@ def _order_arms_for_repetition(
     arms: Sequence[Tuple[str, str, str]],
     order: str,
     repetition: int,
-) -> List[Tuple[str, str, str, str]]:
-    """Return list of (variant, git_ref, policy, aba_slot) for one repetition."""
+) -> List[Tuple[str, str, str, str, str]]:
+    """Return list of (variant, git_ref, policy, aba_slot, pair_name) for one repetition."""
     if order == "rotated":
         shift = repetition % len(arms)
         rotated = list(arms[shift:]) + list(arms[:shift])
-        return [(v, g, p, "") for v, g, p in rotated]
+        return [(v, g, p, "", "") for v, g, p in rotated]
 
     # Policy A/B/A Test ordering (distinct from GLOSSARY ERAD -> HWTOPOLB -> ERAD A/B/A):
     # pair each baseline arm (A) with the target adaptive arm (B) as A1 -> B -> A2.
@@ -480,21 +480,25 @@ def _order_arms_for_repetition(
     baseline_arms = [a for a in arms if a[2] != "adaptive"]
     if adaptive_arms and baseline_arms:
         b_arm = adaptive_arms[-1]
-        ordered: List[Tuple[str, str, str, str]] = []
+        ordered: List[Tuple[str, str, str, str, str]] = []
         for a_arm in baseline_arms:
-            ordered.append((a_arm[0], a_arm[1], a_arm[2], "A1"))
-            ordered.append((b_arm[0], b_arm[1], b_arm[2], "B"))
-            ordered.append((a_arm[0], a_arm[1], a_arm[2], "A2"))
+            same_policy_count = sum(1 for x in baseline_arms if x[2] == a_arm[2])
+            pair_name = f"{a_arm[0]}_{a_arm[2]}" if same_policy_count > 1 else a_arm[2]
+            ordered.append((a_arm[0], a_arm[1], a_arm[2], "A1", pair_name))
+            ordered.append((b_arm[0], b_arm[1], b_arm[2], "B", pair_name))
+            ordered.append((a_arm[0], a_arm[1], a_arm[2], "A2", pair_name))
         return ordered
     if len(arms) >= 2:
         a_arm, b_arm = arms[0], arms[1]
+        pair_name = a_arm[2]
         return [
-            (a_arm[0], a_arm[1], a_arm[2], "A1"),
-            (b_arm[0], b_arm[1], b_arm[2], "B"),
-            (a_arm[0], a_arm[1], a_arm[2], "A2"),
+            (a_arm[0], a_arm[1], a_arm[2], "A1", pair_name),
+            (b_arm[0], b_arm[1], b_arm[2], "B", pair_name),
+            (a_arm[0], a_arm[1], a_arm[2], "A2", pair_name),
         ]
     a_arm = arms[0]
-    return [(a_arm[0], a_arm[1], a_arm[2], "A1")]
+    pair_name = a_arm[2]
+    return [(a_arm[0], a_arm[1], a_arm[2], "A1", pair_name)]
 
 
 def build_comparative_manifest(
@@ -715,11 +719,16 @@ def build_comparative_manifest(
                 for rep in range(repetitions):
                     rep_seed = base_seed + rep
                     seq = _order_arms_for_repetition(arms, order, rep)
-                    for slot_idx, (variant, git_ref, policy, aba_slot) in enumerate(seq):
+                    for slot_idx, item in enumerate(seq):
+                        variant, git_ref, policy, aba_slot = item[:4]
+                        pair_name = item[4] if len(item) > 4 else ""
                         v_bin_dir = resolved_base_bin if variant == "baseline" else resolved_bin
                         v_ex_dir = resolved_base_examples if variant == "baseline" else resolved_examples
                         binary, kind = _resolve_binary(workload, v_bin_dir, v_ex_dir)
-                        suffix = f"_{aba_slot}" if aba_slot else f"_s{slot_idx}"
+                        if aba_slot:
+                            suffix = f"_{pair_name}_{aba_slot}" if pair_name else f"_{aba_slot}"
+                        else:
+                            suffix = f"_s{slot_idx}"
                         sample_id = f"{workload}_np{np_val}_{algo}_{variant}_{policy}_r{rep}{suffix}"
                         s_dir = runs_path / "samples" / sample_id
                         cmd, artifacts = _build_command(
@@ -768,6 +777,14 @@ def build_comparative_manifest(
                             "artifacts": artifacts,
                         })
                         run_index += 1
+
+    # Uniqueness validation during planning to prevent duplicate sample_ids in planned execution specs.
+    seen_sample_ids = set()
+    for s in samples:
+        sid = s["sample_id"]
+        if sid in seen_sample_ids:
+            raise ValueError(f"Duplicate sample_id detected in planned execution specs: {sid}")
+        seen_sample_ids.add(sid)
 
     # Session / resume gate fields.
     session = {
