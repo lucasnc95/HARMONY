@@ -1207,6 +1207,7 @@ bool apply_marginal_elasticity_guard(const std::vector<DevicePartition>& old_par
                                      const std::vector<double>& prev_iter_times,
                                      const std::vector<double>& window_times,
                                      std::size_t window_iterations,
+                                     std::size_t granularity,
                                      std::string& annotation) {
     const std::size_t n = old_parts.size();
     if (n == 0 || new_parts.size() != n || prev_elements.size() != n ||
@@ -1214,6 +1215,7 @@ bool apply_marginal_elasticity_guard(const std::vector<DevicePartition>& old_par
         return false;
     }
 
+    const std::size_t gran = std::max<std::size_t>(1, granularity);
     const double win_n = static_cast<double>(std::max<std::size_t>(window_iterations, 1));
     std::vector<std::size_t> target_counts(n, 0);
     std::vector<bool> clamped(n, false);
@@ -1244,8 +1246,9 @@ bool apply_marginal_elasticity_guard(const std::vector<DevicePartition>& old_par
 
         const double lambda = std::clamp(elasticity, 0.0, 1.0);
         const std::size_t proposed_drop = n_cur - new_parts[i].element_count;
-        const std::size_t allowed_drop =
+        std::size_t allowed_drop =
             static_cast<std::size_t>(std::floor(lambda * static_cast<double>(proposed_drop)));
+        allowed_drop = (allowed_drop / gran) * gran;
         const std::size_t min_target = n_cur - std::min(allowed_drop, proposed_drop);
         if (min_target <= new_parts[i].element_count) continue;
 
@@ -1270,6 +1273,7 @@ bool apply_marginal_elasticity_guard(const std::vector<DevicePartition>& old_par
         if (clamped[j]) continue;
         if (new_parts[j].element_count > old_parts[j].element_count) {
             surplus[j] = new_parts[j].element_count - old_parts[j].element_count;
+            surplus[j] = (surplus[j] / gran) * gran;
             total_surplus += surplus[j];
         }
     }
@@ -1280,18 +1284,23 @@ bool apply_marginal_elasticity_guard(const std::vector<DevicePartition>& old_par
     for (std::size_t j = 0; j < n; ++j) {
         if (surplus[j] == 0) continue;
         const double share = static_cast<double>(surplus[j]) / static_cast<double>(total_surplus);
-        const std::size_t take = std::min(
+        std::size_t take = std::min(
             surplus[j], static_cast<std::size_t>(std::floor(share * static_cast<double>(deficit))));
+        take = (take / gran) * gran;
         taken[j] = take;
         remaining -= take;
     }
     for (std::size_t j = 0; j < n && remaining > 0; ++j) {
         if (taken[j] < surplus[j]) {
-            const std::size_t extra = std::min(remaining, surplus[j] - taken[j]);
+            const std::size_t donor_extra = surplus[j] - taken[j];
+            std::size_t extra = std::min(remaining, donor_extra);
+            extra = (extra / gran) * gran;
             taken[j] += extra;
             remaining -= extra;
         }
     }
+
+    if (remaining != 0) return false;
 
     std::size_t offset = 0;
     for (std::size_t i = 0; i < n; ++i) {
@@ -1313,6 +1322,7 @@ bool apply_marginal_elasticity_guard(const std::vector<DevicePartition>& old_par
     annotation = oss.str();
     return true;
 }
+
 
 } // namespace
 
@@ -1777,8 +1787,10 @@ bool Runtime::Impl::maybe_rebalance_adaptive(const std::vector<FieldHandle>& req
 
     const std::vector<DevicePartition> old_parts = partitions_;
     std::string guard_note;
+    const std::size_t gran = partition_.has_value() ? std::max<std::size_t>(1, partition_->granularity) : 1;
     if (apply_marginal_elasticity_guard(old_parts, new_parts, adaptive_prev_elements_,
-                                        adaptive_prev_iter_times_, times, window_iterations, guard_note)) {
+                                        adaptive_prev_iter_times_, times, window_iterations,
+                                        gran, guard_note)) {
         if (detail::same_partition_layout(old_parts, new_parts)) {
             const std::size_t h_eff = update_adaptive_coherence_horizon(
                 record.window_seconds, old_parts, current_window, remaining_iterations, unbounded_total);

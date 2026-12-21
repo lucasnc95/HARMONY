@@ -627,6 +627,67 @@ void test_marginal_elasticity_guard_damps_weak_elasticity(int argc, char** argv)
               << " | " << report.balance[1].reason << ")\n";
 }
 
+void test_marginal_elasticity_guard_preserves_granularity_alignment(int argc, char** argv) {
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    rt.set_simulated_devices_count(4);
+
+    constexpr std::size_t kGran = 64;
+    constexpr std::size_t kElems = 65536;
+    rt.set_partition({kElems, 1, sizeof(float), kGran});
+    auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::adaptive;
+    policy.warmup = 5;
+    policy.total_iterations = 200;
+
+    auto step = rt.step("adaptive_elasticity_granularity")
+                    .with_balance(policy)
+                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                    .build();
+
+    rt.start_timing();
+    // Check 1 (it=5, W=5): shrink device 0 sharply (16,384 -> 2,048).
+    rt.set_simulated_times({0.200, 0.020, 0.020, 0.020});
+    for (int it = 1; it <= 5; ++it) rt.execute(step);
+
+    // Check 2 (it=15, W=10): weak elasticity triggers damping on device 0.
+    rt.set_simulated_times({0.360, 0.040, 0.040, 0.040});
+    for (int it = 6; it <= 15; ++it) rt.execute(step);
+    rt.stop_timing();
+
+    const auto report = rt.timing_report();
+    assert(report.balance.size() == 2);
+    assert(report.balance[0].applied);
+    const std::size_t dev0_after_first = report.balance[0].elements_after[0];
+    assert(dev0_after_first % kGran == 0);
+
+    assert(report.balance[1].iteration == 15);
+    assert(report.balance[1].applied);
+    const std::size_t dev0_after_second = report.balance[1].elements_after[0];
+    assert(dev0_after_second < dev0_after_first);
+    assert(dev0_after_second > 1500);
+    assert(dev0_after_second % kGran == 0);
+    assert(report.balance[1].reason.find("elasticity guard damped") != std::string::npos);
+
+    std::size_t total = 0;
+    for (std::size_t c : report.balance[1].elements_after) {
+        assert(c % kGran == 0);
+        total += c;
+    }
+    assert(total == kElems);
+    for (const auto& p : rt.partitions()) {
+        assert(p.element_count % kGran == 0);
+        assert(p.global_offset % kGran == 0);
+    }
+    assert_vector_equal_across_ranks(report.balance[1].elements_after, rt.communicator());
+
+    std::cout << "  [elasticity_granularity] OK (dev0: " << dev0_after_first << " -> " << dev0_after_second
+              << " | " << report.balance[1].reason << ")\n";
+}
+
 void test_uniform_workload_elasticity_unaffected(int argc, char** argv) {
     auto rt = harmony::Runtime::create(argc, argv);
     rt.set_verbose(false);
@@ -966,6 +1027,7 @@ int main(int argc, char** argv) {
     test_circuit_breaker_rollback_and_directional_cooldown(argc, argv);
     test_rollback_cooldown_preserves_unrelated_boundary_cooldown(argc, argv);
     test_marginal_elasticity_guard_damps_weak_elasticity(argc, argv);
+    test_marginal_elasticity_guard_preserves_granularity_alignment(argc, argv);
     test_uniform_workload_elasticity_unaffected(argc, argv);
     test_post_warmup_under_relaxation_damping(argc, argv);
     test_sub_threshold_pruning_halo_validity_and_readmission(argc, argv);
