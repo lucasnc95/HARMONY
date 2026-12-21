@@ -1,0 +1,683 @@
+"""Pure-stdlib Colab session audit gate for HARMONY Pre-Cluster Validation.
+
+Issue #36: inventory the current Colab session, run OpenCL-only microbenchmarks,
+and emit ``session_profile.json`` with robust dispersion, named heuristics, and
+a GO/WARN/NO-GO verdict. No PyTorch/CUDA runtime dependency is introduced:
+CUDA/GPU facts are inventoried with command-line probes, while all transfer and
+launch microbenchmarks use OpenCL APIs (via a caller-provided OpenCL probe or
+``--microbench-json`` fixture). MPS is detected/recorded only -- never enabled
+or required.
+
+The module is importable from a Colab cell::
+
+    import sys; sys.path.insert(0, "colab")
+    import session_audit as sa
+    profile = sa.run_audit(allow_warn=False, strict=False)
+
+and callable from the shell via ``colab/session_audit.sh``. Hardware and tool
+probes are injectable through CLI options and environment variables, so tests
+can run hermetically on a CPU-only host with fixture JSON.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+from pathlib import Path
+import statistics
+import subprocess
+import sys
+import time
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+COLAB_DIR = Path(__file__).resolve().parent
+REPO_ROOT = COLAB_DIR.parent
+if str(COLAB_DIR) not in sys.path:
+    sys.path.insert(0, str(COLAB_DIR))
+
+SCHEMA_VERSION = "1.0"
+PROFILE_NAME = "session_profile.json"
+PREVIOUS_PROFILE_NAME = "previous_session_profile.json"
+
+# ---------------------------------------------------------------------------
+# Named heuristic thresholds (non-causal guidance, see CODING_STANDARDS.md).
+# These classify observed dispersion/drift only; they do not explain causes.
+# ---------------------------------------------------------------------------
+HEURISTIC_WARN_CV = 0.10
+HEURISTIC_WARN_DRIFT_RATIO = 1.30
+HEURISTIC_WARN_P95_MEDIAN_RATIO = 1.50
+HEURISTIC_WARN_MAD_MEDIAN_RATIO = 0.25
+HEURISTIC_MIN_SAMPLES = 5
+HEURISTIC_MIN_DRIFT_SAMPLES = 6
+
+# Injectable probe commands (env vars override defaults; CLI JSON bypasses probes).
+NVIDIA_SMI_ENV = "HARMONY_NVIDIA_SMI"
+CLINFO_ENV = "HARMONY_CLINFO"
+MPICC_ENV = "HARMONY_MPICC"
+MPIRUN_ENV = "HARMONY_MPIRUN"
+OPENCL_PROBE_ENV = "HARMONY_OPENCL_PROBE"
+PROBE_TIMEOUT_S_ENV = "HARMONY_SESSION_AUDIT_PROBE_TIMEOUT_S"
+
+# Microbenchmark keys are fixed so a profile diff can compare like-for-like.
+MICROBENCH_KEYS: Tuple[str, ...] = (
+    "h2d_common_bytes_per_s",
+    "d2h_common_bytes_per_s",
+    "h2d_pinned_bytes_per_s",
+    "d2h_pinned_bytes_per_s",
+    "kernel_launch_us",
+    "kernel_sync_us",
+    "host_memcpy_bytes_per_s",
+    "local_fs_write_bytes_per_s",
+    "local_fs_read_bytes_per_s",
+)
+
+
+def _percentile(sorted_values: Sequence[float], fraction: float) -> float:
+    """Linear-interpolation percentile of an already sorted sequence."""
+    if not sorted_values:
+        raise ValueError("percentile requires at least one value")
+    if len(sorted_values) == 1:
+        return float(sorted_values[0])
+    pos = (len(sorted_values) - 1) * fraction
+    lo = int(math.floor(pos))
+    hi = int(math.ceil(pos))
+    if lo == hi:
+        return float(sorted_values[lo])
+    weight = pos - lo
+    return float(sorted_values[lo]) * (1.0 - weight) + float(sorted_values[hi]) * weight
+
+
+def compute_dispersion(samples: Sequence[float]) -> Dict[str, Any]:
+    """Return robust dispersion stats. IQR/p95 are null when n < 5."""
+    values = [float(v) for v in samples if v is not None]
+    n = len(values)
+    result: Dict[str, Any] = {
+        "n": n,
+        "stats_limited": n < HEURISTIC_MIN_SAMPLES,
+        "median": None,
+        "mad": None,
+        "iqr": None,
+        "p95": None,
+        "min": None,
+        "max": None,
+        "cv": None,
+    }
+    if n == 0:
+        return result
+    ordered = sorted(values)
+    median = float(statistics.median(ordered))
+    mad = float(statistics.median([abs(v - median) for v in ordered]))
+    result.update({
+        "median": median,
+        "mad": mad,
+        "min": float(ordered[0]),
+        "max": float(ordered[-1]),
+    })
+    try:
+        mean = statistics.fmean(ordered)
+    except (AttributeError, TypeError):  # pragma: no cover - old Python fallback
+        mean = float(statistics.mean(ordered))
+    if mean > 0.0:
+        try:
+            stdev = statistics.stdev(ordered) if n > 1 else 0.0
+        except statistics.StatisticsError:  # pragma: no cover - n == 1
+            stdev = 0.0
+        result["cv"] = float(stdev / mean)
+    if n >= HEURISTIC_MIN_SAMPLES:
+        result["iqr"] = float(_percentile(ordered, 0.75) - _percentile(ordered, 0.25))
+        result["p95"] = float(_percentile(ordered, 0.95))
+    return result
+
+
+def _micro_stats(microbenchmarks: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """Extract stats from a raw microbenchmark result or precomputed stats."""
+    stats: Dict[str, Dict[str, Any]] = {}
+    for key in MICROBENCH_KEYS:
+        entry = microbenchmarks.get(key)
+        if not isinstance(entry, dict):
+            continue
+        if "stats" in entry and isinstance(entry["stats"], dict):
+            stats[key] = dict(entry["stats"])
+        elif "samples" in entry:
+            stats[key] = compute_dispersion(entry["samples"])
+    return stats
+
+
+def _drift_ratio(samples: Sequence[float]) -> Optional[float]:
+    """Ratio of second-half median to first-half median (>= 1 when increasing)."""
+    values = [float(v) for v in samples if v is not None]
+    if len(values) < HEURISTIC_MIN_DRIFT_SAMPLES:
+        return None
+    mid = len(values) // 2
+    first = statistics.median(values[:mid])
+    second = statistics.median(values[mid:])
+    if first <= 0.0:
+        return None
+    return float(second / first)
+
+
+def _hard_failures(inventory: Dict[str, Any], microbenchmarks: Dict[str, Any]) -> List[str]:
+    """Hard failures: no GPU, no OpenCL GPU device, no MPI, or missing tooling."""
+    reasons: List[str] = []
+    gpu = inventory.get("gpu") or {}
+    if int(gpu.get("count", 0) or 0) <= 0:
+        reasons.append("HARD FAILURE: no GPU detected by nvidia-smi")
+    opencl = inventory.get("opencl") or {}
+    if not opencl.get("available", False):
+        reasons.append("HARD FAILURE: OpenCL tooling/ICD unavailable (clinfo)")
+    platforms = opencl.get("platforms") or []
+    gpu_devices = [
+        d for p in platforms if isinstance(p, dict)
+        for d in (p.get("devices") or [])
+        if isinstance(d, dict) and str(d.get("type", "")).upper() == "GPU"
+    ]
+    if not gpu_devices:
+        reasons.append("HARD FAILURE: no OpenCL GPU device detected (CPU-only fallback)")
+    mpi = inventory.get("mpi") or {}
+    if not mpi.get("available", False):
+        reasons.append("HARD FAILURE: MPI toolchain unavailable")
+    tooling = inventory.get("tooling") or {}
+    if any(tooling.get(k) is False for k in ("python", "clinfo", "nvidia_smi")):
+        reasons.append("HARD FAILURE: tooling-critical probe failed; see inventory.tooling")
+    meta = microbenchmarks.get("meta") or {}
+    if meta.get("fatal_error"):
+        reasons.append(f"HARD FAILURE: microbenchmark tooling: {meta['fatal_error']}")
+    return reasons
+
+
+def _named_heuristics(
+    stats: Dict[str, Dict[str, Any]],
+    microbenchmarks: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Build explicit HEURISTIC_* values (all keys prefixed by convention)."""
+    heuristics: Dict[str, Any] = {}
+    for key, stat in stats.items():
+        suffix = key.upper()
+        heuristics[f"HEURISTIC_{suffix}_MEDIAN"] = stat.get("median")
+        heuristics[f"HEURISTIC_{suffix}_MAD"] = stat.get("mad")
+        heuristics[f"HEURISTIC_{suffix}_CV"] = stat.get("cv")
+        heuristics[f"HEURISTIC_{suffix}_STATS_LIMITED"] = bool(stat.get("stats_limited", True))
+    # Explicit, test-visible names used by the verdict and the profile schema.
+    heuristics["HEURISTIC_H2D_COMMON_MEDIAN_BYTES_PER_S"] = stats.get("h2d_common_bytes_per_s", {}).get("median")
+    heuristics["HEURISTIC_D2H_COMMON_MEDIAN_BYTES_PER_S"] = stats.get("d2h_common_bytes_per_s", {}).get("median")
+    heuristics["HEURISTIC_H2D_PINNED_MEDIAN_BYTES_PER_S"] = stats.get("h2d_pinned_bytes_per_s", {}).get("median")
+    heuristics["HEURISTIC_KERNEL_LAUNCH_MEDIAN_US"] = stats.get("kernel_launch_us", {}).get("median")
+    max_cv = max(
+        (float(s["cv"]) for s in stats.values() if s.get("cv") is not None),
+        default=0.0,
+    )
+    heuristics["HEURISTIC_MAX_CV"] = float(max_cv)
+    drift_values: List[float] = []
+    for key, entry in microbenchmarks.items():
+        if key == "meta" or not isinstance(entry, dict):
+            continue
+        samples = entry.get("samples")
+        if isinstance(samples, list):
+            ratio = _drift_ratio(samples)
+            if ratio is not None:
+                drift_values.append(ratio)
+    heuristics["HEURISTIC_DRIFT_RATIO_MAX"] = float(max(drift_values, default=1.0))
+    heuristics["HEURISTIC_WARN_CV"] = HEURISTIC_WARN_CV
+    heuristics["HEURISTIC_WARN_DRIFT_RATIO"] = HEURISTIC_WARN_DRIFT_RATIO
+    heuristics["HEURISTIC_WARN_P95_MEDIAN_RATIO"] = HEURISTIC_WARN_P95_MEDIAN_RATIO
+    heuristics["HEURISTIC_WARN_MAD_MEDIAN_RATIO"] = HEURISTIC_WARN_MAD_MEDIAN_RATIO
+    heuristics["HEURISTIC_MIN_SAMPLES"] = HEURISTIC_MIN_SAMPLES
+    heuristics["HEURISTIC_NOTE"] = "Non-causal classification thresholds; no causal claim is made."
+    return heuristics
+
+
+def evaluate_profile(
+    inventory: Dict[str, Any],
+    microbenchmarks: Dict[str, Any],
+) -> Tuple[Dict[str, Any], str, List[str]]:
+    """Return (heuristics, raw_verdict, reasons).
+
+    NO-GO is reserved for hard failures; quality/noise/throttling/drift produce
+    WARN. Overrides are applied by ``build_profile`` and recorded there.
+    """
+    stats = _micro_stats(microbenchmarks)
+    heuristics = _named_heuristics(stats, microbenchmarks)
+    reasons = _hard_failures(inventory, microbenchmarks)
+    if reasons:
+        return heuristics, "NO-GO", reasons
+
+    quality: List[str] = []
+    max_cv = float(heuristics["HEURISTIC_MAX_CV"])
+    if max_cv > HEURISTIC_WARN_CV:
+        quality.append(
+            f"WARN: observed noise exceeds HEURISTIC_MAX_CV={max_cv:.3f} "
+            f"(HEURISTIC_WARN_CV={HEURISTIC_WARN_CV}); statistics only, no cause inferred"
+        )
+    drift = float(heuristics["HEURISTIC_DRIFT_RATIO_MAX"])
+    if drift > HEURISTIC_WARN_DRIFT_RATIO:
+        quality.append(
+            f"WARN: observed drift/throttling ratio={drift:.3f} exceeds "
+            f"HEURISTIC_WARN_DRIFT_RATIO={HEURISTIC_WARN_DRIFT_RATIO}; no cause inferred"
+        )
+    for key, stat in stats.items():
+        median = stat.get("median")
+        p95 = stat.get("p95")
+        if median and p95 and p95 > 0 and (p95 / median) > HEURISTIC_WARN_P95_MEDIAN_RATIO:
+            quality.append(
+                f"WARN: {key} p95/median exceeds HEURISTIC_WARN_P95_MEDIAN_RATIO; no cause inferred"
+            )
+        if median and stat.get("mad") is not None and median > 0:
+            if (stat["mad"] / median) > HEURISTIC_WARN_MAD_MEDIAN_RATIO:
+                quality.append(
+                    f"WARN: {key} MAD/median exceeds HEURISTIC_WARN_MAD_MEDIAN_RATIO; no cause inferred"
+                )
+    if quality:
+        return heuristics, "WARN", quality
+    return heuristics, "GO", []
+
+
+def _verdict_block(raw: str, allow_warn: bool, strict: bool, reasons: Sequence[str]) -> Dict[str, Any]:
+    effective = raw
+    applied = False
+    action = "none"
+    if raw == "WARN" and allow_warn and not strict:
+        effective = "GO"
+        applied = True
+        action = "allow-warn: WARN promoted to GO"
+    elif raw == "WARN" and strict:
+        effective = "NO-GO"
+        applied = True
+        action = "strict: WARN demoted to NO-GO"
+    return {
+        "raw_verdict": raw,
+        "effective_verdict": effective,
+        "reasons": list(reasons),
+        "override": {
+            "allow_warn": bool(allow_warn),
+            "strict": bool(strict),
+            "applied": applied,
+            "action": action,
+        },
+    }
+
+
+def diff_profiles(previous: Optional[Dict[str, Any]], current: Dict[str, Any]) -> Dict[str, Any]:
+    """Compare inventory/facts for relative-comparison compatibility."""
+    if previous is None:
+        return {
+            "previous_profile": None,
+            "compatible_for_relative_compare": None,
+            "notes": ["No previous profile available; relative comparison not assessed."],
+        }
+    notes: List[str] = []
+    prev_inv = previous.get("inventory") or {}
+    curr_inv = current.get("inventory") or {}
+    prev_gpu = prev_inv.get("gpu") or {}
+    curr_gpu = curr_inv.get("gpu") or {}
+    prev_names = sorted(str(d.get("name", "")) for d in (prev_gpu.get("devices") or []) if isinstance(d, dict))
+    curr_names = sorted(str(d.get("name", "")) for d in (curr_gpu.get("devices") or []) if isinstance(d, dict))
+    if prev_gpu.get("count") != curr_gpu.get("count") or prev_names != curr_names:
+        notes.append("GPU device name/count differs from previous profile.")
+
+    def _stack(inv: Dict[str, Any]) -> List[str]:
+        out: List[str] = []
+        for p in (inv.get("opencl") or {}).get("platforms", []) or []:
+            if isinstance(p, dict):
+                out.append(str(p.get("name", "")))
+                out.append(str(p.get("version", "")))
+        return sorted(out)
+
+    if _stack(prev_inv) != _stack(curr_inv):
+        notes.append("OpenCL ICD/platform stack differs from previous profile.")
+    prev_driver = prev_gpu.get("driver_version")
+    curr_driver = curr_gpu.get("driver_version")
+    if prev_driver != curr_driver:
+        notes.append("GPU driver version differs from previous profile.")
+    prev_mpi = (prev_inv.get("mpi") or {}).get("version")
+    curr_mpi = (curr_inv.get("mpi") or {}).get("version")
+    if prev_mpi != curr_mpi:
+        notes.append("MPI version differs from previous profile.")
+    prev_verdict = (previous.get("verdict") or {}).get("effective_verdict")
+    curr_verdict = (current.get("verdict") or {}).get("effective_verdict")
+    if prev_verdict != curr_verdict:
+        notes.append("Effective verdict differs from previous profile.")
+    compatible = not notes
+    if compatible:
+        notes.append("Inventory and OpenCL stack match previous profile; relative comparison is compatible.")
+    return {
+        "previous_profile": str(previous.get("output_path") or previous.get("generated_at") or "unknown"),
+        "compatible_for_relative_compare": compatible,
+        "notes": notes,
+    }
+
+
+def build_profile(
+    *,
+    inventory: Dict[str, Any],
+    microbenchmarks: Dict[str, Any],
+    allow_warn: bool = False,
+    strict: bool = False,
+    previous_profile: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Assemble a complete session profile from inventory and microbenchmarks."""
+    heuristics, raw, reasons = evaluate_profile(inventory, microbenchmarks)
+    stats = _micro_stats(microbenchmarks)
+    micro_with_stats: Dict[str, Any] = {}
+    for key, entry in microbenchmarks.items():
+        if isinstance(entry, dict) and key in stats:
+            merged = dict(entry)
+            merged["stats"] = stats[key]
+            micro_with_stats[key] = merged
+        else:
+            micro_with_stats[key] = entry
+    profile: Dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
+        "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "inventory": dict(inventory),
+        "microbenchmarks": micro_with_stats,
+        "heuristics": heuristics,
+        "stats_limited_any": any(bool(s.get("stats_limited", True)) for s in stats.values()),
+        "verdict": _verdict_block(raw, allow_warn, strict, reasons),
+        "diff_against_previous": None,
+    }
+    profile["diff_against_previous"] = diff_profiles(previous_profile, profile)
+    return profile
+
+
+def _safe_text(value: Any) -> str:
+    return str(value).strip() if value is not None else ""
+
+
+def _safe_command(cmd: str, args: Sequence[str], env: Optional[Dict[str, str]] = None) -> str:
+    """Run a probe command with a bounded timeout; return combined output."""
+    timeout = float(os.environ.get(PROBE_TIMEOUT_S_ENV, "10") or 10)
+    try:
+        proc = subprocess.run(
+            [cmd, *args],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=env,
+            check=False,
+        )
+        return (proc.stdout or "") + (proc.stderr or "")
+    except (FileNotFoundError, subprocess.SubprocessError, OSError) as exc:
+        return f"__PROBE_ERROR__: {exc}"
+
+
+def _read_text(path: str) -> str:
+    try:
+        return Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def detect_mps(environ: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    """Record MPS environment hints only. Never starts or enables MPS."""
+    env = environ if environ is not None else os.environ
+    hints = [k for k in ("CUDA_MPS_PIPE_DIRECTORY", "CUDA_MPS_SERVER_DIRECTORY") if env.get(k)]
+    return {
+        "detected": bool(hints),
+        "enabled": False,
+        "hints": hints,
+        "note": "Detected/recorded only. MPS is never enabled or required by this audit.",
+    }
+
+
+def collect_inventory(env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    """Collect session inventory using injectable CLI probes.
+
+    Environment overrides: HARMONY_NVIDIA_SMI, HARMONY_CLINFO, HARMONY_MPICC,
+    HARMONY_MPIRUN, HARMONY_SESSION_AUDIT_PROBE_TIMEOUT_S.
+    """
+    environ = env if env is not None else os.environ
+    nvidia_smi = environ.get(NVIDIA_SMI_ENV, "nvidia-smi")
+    clinfo = environ.get(CLINFO_ENV, "clinfo")
+    mpicc = environ.get(MPICC_ENV, "mpicc")
+    mpirun = environ.get(MPIRUN_ENV, "mpirun")
+
+    smi_out = _safe_command(
+        nvidia_smi,
+        ["--query-gpu=name,driver_version,memory.total,cuda_version,compute_cap",
+         "--format=csv,noheader,nounits"],
+    )
+    smi_error = smi_out.startswith("__PROBE_ERROR__")
+    gpu_lines = [line.strip() for line in smi_out.splitlines() if line.strip() and not line.startswith("__PROBE_ERROR__")]
+    devices: List[Dict[str, Any]] = []
+    for line in gpu_lines:
+        fields = [f.strip() for f in line.split(",")]
+        devices.append({
+            "name": fields[0] if fields else "unknown",
+            "driver_version": fields[1] if len(fields) > 1 else None,
+            "memory_mib": float(fields[2]) if len(fields) > 2 and fields[2].replace(".", "", 1).isdigit() else None,
+            "cuda_version": fields[3] if len(fields) > 3 else None,
+            "compute_cap": fields[4] if len(fields) > 4 else None,
+        })
+
+    clinfo_short = _safe_command(clinfo, ["-l"])
+    clinfo_full = _safe_command(clinfo, [])
+    clinfo_error = clinfo_short.startswith("__PROBE_ERROR__")
+    platforms: List[Dict[str, Any]] = []
+    current: Optional[Dict[str, Any]] = None
+    for raw in clinfo_full.splitlines():
+        line = raw.strip()
+        low = line.lower()
+        if low.startswith("platform name"):
+            current = {"name": line.split(":", 1)[-1].strip(), "version": None, "devices": []}
+            platforms.append(current)
+        elif current is not None and low.startswith("platform version") and not current.get("version"):
+            current["version"] = line.split(":", 1)[-1].strip()
+        elif low.startswith("device name") and current is not None:
+            current["devices"].append({"name": line.split(":", 1)[-1].strip(), "type": "UNKNOWN"})
+        elif low.startswith("device type") and current is not None and current["devices"]:
+            dtype = "GPU" if "GPU" in line.upper() else ("CPU" if "CPU" in line.upper() else "UNKNOWN")
+            current["devices"][-1]["type"] = dtype
+    if not platforms and not clinfo_error and "platform" in clinfo_short.lower():
+        # Preserve a minimal record when clinfo -l succeeds but full details are sparse.
+        platforms.append({"name": "detected", "version": None, "devices": []})
+
+    mpicc_out = _safe_command(mpicc, ["--version"])
+    mpirun_out = _safe_command(mpirun, ["--version"])
+    mpi_available = not mpicc_out.startswith("__PROBE_ERROR__") and not mpirun_out.startswith("__PROBE_ERROR__")
+
+    cpu_model = None
+    for line in _read_text("/proc/cpuinfo").splitlines():
+        if line.lower().startswith("model name"):
+            cpu_model = line.split(":", 1)[-1].strip()
+            break
+    affinity = None
+    try:
+        cpu_count = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):  # pragma: no cover - platform-specific
+        cpu_count = os.cpu_count() or 0
+    governor = None
+    for path in ("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor",):
+        governor = _read_text(path).strip() or None
+    mem_total = mem_available = None
+    for line in _read_text("/proc/meminfo").splitlines():
+        if line.startswith("MemTotal:"):
+            mem_total = int(line.split()[1])
+        elif line.startswith("MemAvailable:"):
+            mem_available = int(line.split()[1])
+
+    cgroup: Dict[str, Any] = {}
+    for key, path in (
+        ("cpu_max", "/sys/fs/cgroup/cpu.max"),
+        ("memory_max", "/sys/fs/cgroup/memory.max"),
+    ):
+        value = _read_text(path).strip()
+        if value:
+            cgroup[key] = value
+
+    hypervisor = None
+    detect_virt = _safe_command("systemd-detect-virt", [])
+    if not detect_virt.startswith("__PROBE_ERROR__") and detect_virt.strip():
+        hypervisor = detect_virt.strip()
+
+    storage_path = environ.get("HARMONY_AUDIT_STORAGE_PATH", "/tmp")
+    fstype = None
+    mount_source = None
+    mounts = _read_text("/proc/mounts").splitlines()
+    for line in mounts:
+        parts = line.split()
+        if len(parts) >= 3 and parts[1] == storage_path:
+            mount_source, fstype = parts[0], parts[2]
+            break
+
+    python_version = sys.version.split()[0]
+    return {
+        "gpu": {
+            "count": len(devices),
+            "devices": devices,
+            "probe_error": smi_error,
+        },
+        "cpu": {
+            "model": cpu_model,
+            "logical_cores": os.cpu_count(),
+            "affinity_count": affinity,
+            "governor": governor,
+        },
+        "memory": {"mem_total_kib": mem_total, "mem_available_kib": mem_available},
+        "cgroup": cgroup,
+        "virtualization": {
+            "hypervisor": hypervisor,
+            "systemd_detect_virt": None if detect_virt.startswith("__PROBE_ERROR__") else detect_virt.strip() or None,
+        },
+        "mpi": {
+            "available": mpi_available,
+            "mpicc_version": mpicc_out.strip() or None,
+            "mpirun_version": mpirun_out.strip() or None,
+        },
+        "opencl": {
+            "available": not clinfo_error,
+            "platforms": platforms,
+            "clinfo_summary": clinfo_short.strip() or None,
+        },
+        "mps": detect_mps(environ),
+        "storage": {
+            "path": storage_path,
+            "fstype": fstype,
+            "mount_source": mount_source,
+        },
+        "tooling": {
+            "python": bool(python_version),
+            "python_version": python_version,
+            "clinfo": not clinfo_error,
+            "nvidia_smi": not smi_error,
+        },
+    }
+
+
+def run_opencl_microbenchmark_probe(env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    """Run an external OpenCL-only microbenchmark probe and parse its JSON.
+
+    The probe is fully injectable: point ``HARMONY_OPENCL_PROBE`` at any script
+    that prints JSON keyed by MICROBENCH_KEYS. If no probe is configured, an
+    explicit fatal_error is returned so the verdict is NO-GO rather than a
+    silently fabricated measurement.
+    """
+    environ = env if env is not None else os.environ
+    probe = environ.get(OPENCL_PROBE_ENV)
+    if not probe:
+        return {
+            "meta": {
+                "warmup": 0,
+                "repetitions": 0,
+                "opencl_stack": None,
+                "probe": None,
+                "fatal_error": "No OpenCL microbenchmark probe configured "
+                               f"(set {OPENCL_PROBE_ENV} or pass --microbench-json).",
+            }
+        }
+    output = _safe_command(probe, [], env=None)
+    if output.startswith("__PROBE_ERROR__"):
+        return {"meta": {"warmup": 0, "repetitions": 0, "fatal_error": output}}
+    try:
+        data = json.loads(output)
+    except json.JSONDecodeError as exc:
+        return {"meta": {"warmup": 0, "repetitions": 0, "fatal_error": f"Invalid probe JSON: {exc}"}}
+    if not isinstance(data, dict):
+        return {"meta": {"warmup": 0, "repetitions": 0, "fatal_error": "Probe JSON must be an object"}}
+    data.setdefault("meta", {})
+    return data
+
+
+def _load_json(path: str) -> Dict[str, Any]:
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Cannot read JSON from {path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"JSON root must be an object: {path}")
+    return data
+
+
+def run_audit(
+    *,
+    inventory_json: Optional[str] = None,
+    microbench_json: Optional[str] = None,
+    previous_json: Optional[str] = None,
+    output: Optional[str] = None,
+    allow_warn: bool = False,
+    strict: bool = False,
+    env: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """Run the audit and write ``session_profile.json``; return the profile."""
+    environ = env if env is not None else os.environ
+    inventory = _load_json(inventory_json) if inventory_json else collect_inventory(environ)
+    micro = _load_json(microbench_json) if microbench_json else run_opencl_microbenchmark_probe(environ)
+    previous: Optional[Dict[str, Any]] = None
+    out_path = Path(output) if output else Path.cwd() / PROFILE_NAME
+    if previous_json:
+        previous = _load_json(previous_json)
+    elif out_path.parent.joinpath(PREVIOUS_PROFILE_NAME).is_file():
+        previous = _load_json(str(out_path.parent / PREVIOUS_PROFILE_NAME))
+
+    profile = build_profile(
+        inventory=inventory,
+        microbenchmarks=micro,
+        allow_warn=allow_warn,
+        strict=strict,
+        previous_profile=previous,
+    )
+    profile["output_path"] = str(out_path.resolve())
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(profile, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return profile
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="HARMONY Colab session audit gate (OpenCL-only, no PyTorch/CUDA runtime).",
+    )
+    parser.add_argument("--output", default=None, help=f"Profile output path (default: ./{PROFILE_NAME})")
+    parser.add_argument("--inventory-json", default=None, help="Fixture/injected inventory JSON (skips hardware probes)")
+    parser.add_argument("--microbench-json", default=None, help="Fixture/injected OpenCL microbenchmark JSON")
+    parser.add_argument("--previous-profile", default=None, help="Previous session_profile.json for diffing")
+    parser.add_argument("--allow-warn", action="store_true", help="Apply WARN override: effective verdict GO")
+    parser.add_argument("--strict", action="store_true", help="Apply strict override: effective verdict NO-GO for WARN")
+    return parser
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = _build_parser().parse_args(argv)
+    profile = run_audit(
+        inventory_json=args.inventory_json,
+        microbench_json=args.microbench_json,
+        previous_json=args.previous_profile,
+        output=args.output,
+        allow_warn=args.allow_warn,
+        strict=args.strict,
+    )
+    verdict = profile["verdict"]
+    print(
+        f"session audit: raw={verdict['raw_verdict']} "
+        f"effective={verdict['effective_verdict']} "
+        f"profile={profile['output_path']}"
+    )
+    for reason in verdict["reasons"]:
+        print(f"  - {reason}")
+    if verdict["override"]["applied"]:
+        print(f"  - override: {verdict['override']['action']}")
+    return 0 if verdict["effective_verdict"] == "GO" else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

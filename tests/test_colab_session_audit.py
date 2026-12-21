@@ -1,0 +1,408 @@
+"""Hermetic tests for colab/session_audit.py (issue #36).
+
+Covers verdict logic, heuristic naming/presence, profile diff/compatibility,
+override recording, and stats-limited behavior. No real GPU required.
+"""
+from __future__ import annotations
+
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+COLAB_DIR = REPO_ROOT / "colab"
+AUDIT_PY = COLAB_DIR / "session_audit.py"
+AUDIT_SH = COLAB_DIR / "session_audit.sh"
+
+sys.path.insert(0, str(COLAB_DIR))
+import session_audit as sa  # noqa: E402
+
+
+def _write_executable(path: Path, content: str) -> Path:
+    path.write_text(content, encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+    return path
+
+
+def _base_inventory(*, gpu_count: int = 1, has_opencl: bool = True, has_mpi: bool = True) -> dict:
+    return {
+        "gpu": {
+            "count": gpu_count,
+            "devices": [
+                {
+                    "name": "Tesla T4",
+                    "driver_version": "535.104.05",
+                    "memory_mib": 15360,
+                    "cuda_version": "12.2",
+                    "compute_cap": "7.5",
+                }
+            ]
+            if gpu_count > 0
+            else [],
+        },
+        "cpu": {
+            "model": "Intel(R) Xeon(R) CPU",
+            "logical_cores": 4,
+            "physical_cores": 2,
+            "affinity": "0-3",
+            "governor": "unknown",
+        },
+        "memory": {"mem_total_kib": 16 * 1024 * 1024, "mem_available_kib": 12 * 1024 * 1024},
+        "cgroup": {"cpu_max": "max 100000", "memory_max": "max"},
+        "virtualization": {"hypervisor": "kvm", "systemd_detect_virt": "kvm"},
+        "mpi": {"available": has_mpi, "version": "Open MPI 4.1.5" if has_mpi else None},
+        "opencl": {
+            "available": has_opencl,
+            "platforms": [
+                {
+                    "name": "NVIDIA CUDA",
+                    "version": "OpenCL 3.0 CUDA 12.2.128",
+                    "devices": [{"name": "Tesla T4", "type": "GPU"}],
+                }
+            ]
+            if has_opencl
+            else [],
+        },
+        "mps": {"detected": False, "enabled": False, "note": "detected/recorded only; never enabled/required"},
+        "storage": {"path": "/tmp", "fstype": "tmpfs", "mount_source": "tmpfs"},
+        "tooling": {"python": sys.version.split()[0], "clinfo": has_opencl, "nvidia_smi": gpu_count > 0},
+    }
+
+
+def _bench_samples(n: int, base: float = 100.0, spread: float = 1.0) -> list[float]:
+    # deterministic small spread
+    if n <= 0:
+        return []
+    if n == 1:
+        return [base]
+    step = spread / max(1, n - 1)
+    return [base + i * step for i in range(n)]
+
+
+def _microbench_result(n: int = 5, noisy: bool = False, throttled: bool = False) -> dict:
+    spread = 50.0 if noisy else 1.0
+    base = 100.0
+    # throttling: second half much slower (drift)
+    h2d = _bench_samples(n, base=base, spread=spread)
+    d2h = _bench_samples(n, base=base + 1.0, spread=spread)
+    if throttled and n >= 4:
+        for i in range(n // 2, n):
+            h2d[i] = h2d[i] * 1.8
+            d2h[i] = d2h[i] * 1.8
+    return {
+        "h2d_common_bytes_per_s": {"size_bytes": 1048576, "samples": h2d},
+        "d2h_common_bytes_per_s": {"size_bytes": 1048576, "samples": d2h},
+        "h2d_pinned_bytes_per_s": {"size_bytes": 1048576, "samples": _bench_samples(n, base=120.0, spread=spread / 2)},
+        "d2h_pinned_bytes_per_s": {"size_bytes": 1048576, "samples": _bench_samples(n, base=121.0, spread=spread / 2)},
+        "kernel_launch_us": {"samples": _bench_samples(n, base=20.0, spread=0.5)},
+        "kernel_sync_us": {"samples": _bench_samples(n, base=40.0, spread=0.5)},
+        "host_memcpy_bytes_per_s": {"size_bytes": 1048576, "samples": _bench_samples(n, base=5000.0, spread=10.0)},
+        "local_fs_write_bytes_per_s": {"size_bytes": 1048576, "samples": _bench_samples(n, base=800.0, spread=5.0)},
+        "local_fs_read_bytes_per_s": {"size_bytes": 1048576, "samples": _bench_samples(n, base=900.0, spread=5.0)},
+        "meta": {"warmup": 1, "repetitions": n, "opencl_stack": "nvidia", "notes": []},
+    }
+
+
+class TestStats(unittest.TestCase):
+    def test_stats_limited_when_n_lt_5(self):
+        stats = sa.compute_dispersion([10.0, 11.0, 12.0])
+        self.assertEqual(stats["n"], 3)
+        self.assertTrue(stats["stats_limited"])
+        self.assertEqual(stats["median"], 11.0)
+        self.assertEqual(stats["min"], 10.0)
+        self.assertEqual(stats["max"], 12.0)
+        self.assertIsNone(stats["iqr"])
+        self.assertIsNone(stats["p95"])
+        self.assertIn("mad", stats)
+        self.assertIn("cv", stats)
+
+    def test_stats_full_when_n_ge_5(self):
+        stats = sa.compute_dispersion([10.0, 11.0, 12.0, 13.0, 14.0])
+        self.assertEqual(stats["n"], 5)
+        self.assertFalse(stats["stats_limited"])
+        self.assertIsNotNone(stats["iqr"])
+        self.assertIsNotNone(stats["p95"])
+        self.assertEqual(stats["min"], 10.0)
+        self.assertEqual(stats["max"], 14.0)
+
+    def test_stats_empty(self):
+        stats = sa.compute_dispersion([])
+        self.assertEqual(stats["n"], 0)
+        self.assertTrue(stats["stats_limited"])
+        self.assertIsNone(stats["median"])
+
+
+class TestVerdictAndHeuristics(unittest.TestCase):
+    def test_go_when_healthy(self):
+        inventory = _base_inventory()
+        micro = _microbench_result(n=5, noisy=False)
+        heur, verdict, reasons = sa.evaluate_profile(inventory, micro)
+        self.assertEqual(verdict, "GO")
+        self.assertTrue(any(k.startswith("HEURISTIC_") for k in heur))
+        # required named heuristics present
+        for name in (
+            "HEURISTIC_H2D_COMMON_MEDIAN_BYTES_PER_S",
+            "HEURISTIC_D2H_COMMON_MEDIAN_BYTES_PER_S",
+            "HEURISTIC_H2D_PINNED_MEDIAN_BYTES_PER_S",
+            "HEURISTIC_KERNEL_LAUNCH_MEDIAN_US",
+            "HEURISTIC_MAX_CV",
+            "HEURISTIC_DRIFT_RATIO_MAX",
+        ):
+            self.assertIn(name, heur)
+        self.assertEqual(reasons, [])
+
+    def test_nogo_on_missing_gpu_hard_failure(self):
+        inventory = _base_inventory(gpu_count=0)
+        micro = _microbench_result(n=5)
+        heur, verdict, reasons = sa.evaluate_profile(inventory, micro)
+        self.assertEqual(verdict, "NO-GO")
+        self.assertTrue(any("gpu" in r.lower() or "no gpu" in r.lower() for r in reasons))
+
+    def test_nogo_on_opencl_unavailable(self):
+        inventory = _base_inventory(has_opencl=False)
+        micro = _microbench_result(n=5)
+        heur, verdict, reasons = sa.evaluate_profile(inventory, micro)
+        self.assertEqual(verdict, "NO-GO")
+        self.assertTrue(any("opencl" in r.lower() for r in reasons))
+
+    def test_nogo_on_mpi_unavailable(self):
+        inventory = _base_inventory(has_mpi=False)
+        micro = _microbench_result(n=5)
+        heur, verdict, reasons = sa.evaluate_profile(inventory, micro)
+        self.assertEqual(verdict, "NO-GO")
+        self.assertTrue(any("mpi" in r.lower() for r in reasons))
+
+    def test_warn_on_quality_noise(self):
+        inventory = _base_inventory()
+        micro = _microbench_result(n=7, noisy=True)
+        heur, verdict, reasons = sa.evaluate_profile(inventory, micro)
+        self.assertEqual(verdict, "WARN")
+        self.assertTrue(any("noise" in r.lower() or "cv" in r.lower() for r in reasons))
+
+    def test_warn_on_drift_throttling(self):
+        inventory = _base_inventory()
+        micro = _microbench_result(n=8, noisy=False, throttled=True)
+        heur, verdict, reasons = sa.evaluate_profile(inventory, micro)
+        self.assertEqual(verdict, "WARN")
+        self.assertTrue(any("drift" in r.lower() or "throttl" in r.lower() for r in reasons))
+
+    def test_heuristic_names_are_prefixed(self):
+        inventory = _base_inventory()
+        micro = _microbench_result(n=5)
+        heur, _, _ = sa.evaluate_profile(inventory, micro)
+        for k in heur:
+            self.assertTrue(k.startswith("HEURISTIC_"), k)
+
+
+class TestOverrideAndDiff(unittest.TestCase):
+    def test_allow_warn_records_override(self):
+        inventory = _base_inventory()
+        micro = _microbench_result(n=7, noisy=True)
+        profile = sa.build_profile(
+            inventory=inventory,
+            microbenchmarks=micro,
+            allow_warn=True,
+            strict=False,
+            previous_profile=None,
+        )
+        self.assertEqual(profile["verdict"]["raw_verdict"], "WARN")
+        self.assertEqual(profile["verdict"]["effective_verdict"], "GO")
+        self.assertTrue(profile["verdict"]["override"]["allow_warn"])
+        self.assertFalse(profile["verdict"]["override"]["strict"])
+        self.assertTrue(profile["verdict"]["override"]["applied"])
+
+    def test_strict_records_override_on_warn(self):
+        inventory = _base_inventory()
+        micro = _microbench_result(n=7, noisy=True)
+        profile = sa.build_profile(
+            inventory=inventory,
+            microbenchmarks=micro,
+            allow_warn=False,
+            strict=True,
+            previous_profile=None,
+        )
+        self.assertEqual(profile["verdict"]["raw_verdict"], "WARN")
+        self.assertEqual(profile["verdict"]["effective_verdict"], "NO-GO")
+        self.assertTrue(profile["verdict"]["override"]["strict"])
+        self.assertTrue(profile["verdict"]["override"]["applied"])
+
+    def test_strict_does_not_upgrade_go(self):
+        inventory = _base_inventory()
+        micro = _microbench_result(n=5, noisy=False)
+        profile = sa.build_profile(
+            inventory=inventory,
+            microbenchmarks=micro,
+            allow_warn=False,
+            strict=True,
+            previous_profile=None,
+        )
+        self.assertEqual(profile["verdict"]["raw_verdict"], "GO")
+        self.assertEqual(profile["verdict"]["effective_verdict"], "GO")
+        self.assertFalse(profile["verdict"]["override"]["applied"])
+
+    def test_diff_compatible_when_same_gpu_and_stack(self):
+        inventory = _base_inventory()
+        micro = _microbench_result(n=5)
+        prev = sa.build_profile(inventory=inventory, microbenchmarks=micro)
+        curr = sa.build_profile(inventory=inventory, microbenchmarks=micro, previous_profile=prev)
+        diff = curr["diff_against_previous"]
+        self.assertIsNotNone(diff)
+        self.assertTrue(diff["compatible_for_relative_compare"])
+        self.assertIn("notes", diff)
+
+    def test_diff_incompatible_when_gpu_changes(self):
+        inv1 = _base_inventory()
+        micro = _microbench_result(n=5)
+        prev = sa.build_profile(inventory=inv1, microbenchmarks=micro)
+        inv2 = _base_inventory()
+        inv2["gpu"]["devices"][0]["name"] = "NVIDIA A100"
+        curr = sa.build_profile(inventory=inv2, microbenchmarks=micro, previous_profile=prev)
+        diff = curr["diff_against_previous"]
+        self.assertFalse(diff["compatible_for_relative_compare"])
+        notes = " ".join(diff.get("notes", [])).lower()
+        self.assertTrue("gpu" in notes or "device" in notes)
+
+    def test_diff_incompatible_when_opencl_stack_changes(self):
+        inv1 = _base_inventory()
+        micro = _microbench_result(n=5)
+        prev = sa.build_profile(inventory=inv1, microbenchmarks=micro)
+        inv2 = _base_inventory()
+        inv2["opencl"]["platforms"][0]["name"] = "Intel(R) OpenCL"
+        curr = sa.build_profile(inventory=inv2, microbenchmarks=micro, previous_profile=inv2 and prev)
+        # rebuild prev to ensure consistent: use inv1 prev, curr with inv2
+        curr = sa.build_profile(inventory=inv2, microbenchmarks=micro, previous_profile=prev)
+        diff = curr["diff_against_previous"]
+        self.assertFalse(diff["compatible_for_relative_compare"])
+
+
+class TestMicrobenchSchema(unittest.TestCase):
+    def test_profile_schema_contains_required_fields(self):
+        inventory = _base_inventory()
+        micro = _microbench_result(n=5)
+        profile = sa.build_profile(inventory=inventory, microbenchmarks=micro)
+        for key in ("schema_version", "inventory", "microbenchmarks", "heuristics", "verdict", "diff_against_previous"):
+            self.assertIn(key, profile)
+        self.assertIn("raw_verdict", profile["verdict"])
+        self.assertIn("effective_verdict", profile["verdict"])
+        self.assertIn("override", profile["verdict"])
+        # microbench stats present
+        mb = profile["microbenchmarks"]
+        self.assertIn("h2d_common_bytes_per_s", mb)
+        self.assertIn("stats", mb["h2d_common_bytes_per_s"])
+        self.assertIn("samples", mb["h2d_common_bytes_per_s"])
+        # mps recorded only
+        self.assertIn("mps", profile["inventory"])
+        self.assertFalse(profile["inventory"]["mps"]["enabled"])
+
+    def test_stats_limited_recorded_in_microbenchmarks(self):
+        inventory = _base_inventory()
+        micro = _microbench_result(n=3)
+        profile = sa.build_profile(inventory=inventory, microbenchmarks=micro)
+        h2d_stats = profile["microbenchmarks"]["h2d_common_bytes_per_s"]["stats"]
+        self.assertTrue(h2d_stats["stats_limited"])
+        self.assertIsNone(h2d_stats["iqr"])
+        self.assertIsNone(h2d_stats["p95"])
+        # profile-level flag
+        self.assertTrue(profile.get("stats_limited_any"))
+
+
+class TestCLIHermetic(unittest.TestCase):
+    def test_cli_with_mocked_probes_writes_profile(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            inv = _base_inventory()
+            micro = _microbench_result(n=5)
+            inv_path = td_path / "inventory.json"
+            micro_path = td_path / "micro.json"
+            out_path = td_path / "session_profile.json"
+            inv_path.write_text(json.dumps(inv), encoding="utf-8")
+            micro_path.write_text(json.dumps(micro), encoding="utf-8")
+
+            cmd = [
+                sys.executable,
+                str(AUDIT_PY),
+                "--inventory-json", str(inv_path),
+                "--microbench-json", str(micro_path),
+                "--output", str(out_path),
+            ]
+            res = subprocess.run(cmd, cwd=str(REPO_ROOT), capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
+            self.assertTrue(out_path.exists())
+            profile = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertEqual(profile["verdict"]["effective_verdict"], "GO")
+            self.assertIn("HEURISTIC_H2D_COMMON_MEDIAN_BYTES_PER_S", profile["heuristics"])
+
+    def test_cli_records_allow_warn_override(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            inv = _base_inventory()
+            micro = _microbench_result(n=7, noisy=True)
+            inv_path = td_path / "inventory.json"
+            micro_path = td_path / "micro.json"
+            out_path = td_path / "session_profile.json"
+            inv_path.write_text(json.dumps(inv), encoding="utf-8")
+            micro_path.write_text(json.dumps(micro), encoding="utf-8")
+            cmd = [
+                sys.executable, str(AUDIT_PY),
+                "--inventory-json", str(inv_path),
+                "--microbench-json", str(micro_path),
+                "--output", str(out_path),
+                "--allow-warn",
+            ]
+            res = subprocess.run(cmd, cwd=str(REPO_ROOT), capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            profile = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertEqual(profile["verdict"]["raw_verdict"], "WARN")
+            self.assertEqual(profile["verdict"]["effective_verdict"], "GO")
+            self.assertTrue(profile["verdict"]["override"]["applied"])
+
+    def test_cli_nogo_exit_code(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            inv = _base_inventory(gpu_count=0)
+            micro = _microbench_result(n=5)
+            inv_path = td_path / "inventory.json"
+            micro_path = td_path / "micro.json"
+            out_path = td_path / "session_profile.json"
+            inv_path.write_text(json.dumps(inv), encoding="utf-8")
+            micro_path.write_text(json.dumps(micro), encoding="utf-8")
+            cmd = [
+                sys.executable, str(AUDIT_PY),
+                "--inventory-json", str(inv_path),
+                "--microbench-json", str(micro_path),
+                "--output", str(out_path),
+            ]
+            res = subprocess.run(cmd, cwd=str(REPO_ROOT), capture_output=True, text=True)
+            self.assertNotEqual(res.returncode, 0)
+            profile = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertEqual(profile["verdict"]["effective_verdict"], "NO-GO")
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class TestBashWrapper(unittest.TestCase):
+    def test_wrapper_exists_and_is_valid_bash(self):
+        self.assertTrue(AUDIT_SH.is_file(), f"Missing {AUDIT_SH}")
+        res = subprocess.run(["bash", "-n", str(AUDIT_SH)], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+
+class TestColabCellEntrypoint(unittest.TestCase):
+    def test_colab_notebook_cell_calls_audit_entrypoint(self):
+        notebook = json.loads((COLAB_DIR / "session_audit_colab.ipynb").read_text(encoding="utf-8"))
+        self.assertEqual(notebook.get("nbformat"), 4)
+        code_src = "".join(
+            "".join(c.get("source", [])) if isinstance(c.get("source"), list) else str(c.get("source", ""))
+            for c in notebook.get("cells", []) if c.get("cell_type") == "code"
+        )
+        self.assertIn("sa.run_audit(", code_src)
+        self.assertIn("session_profile.json", code_src)
+        self.assertIn("allow_warn", code_src)
+        self.assertIn("strict", code_src)
