@@ -493,7 +493,9 @@ void test_rollback_cooldown_preserves_unrelated_boundary_cooldown(int argc, char
     rt.set_verbose(false);
     rt.set_simulated_devices_count(3);
 
-    constexpr std::size_t kElems = 60000;
+    // Use 3 * 16384 so initial 1/3 splits and 1/6, 2/6, 3/6 targets align cleanly to 64-element blocks.
+    constexpr std::size_t kElems = 49152;
+    constexpr std::size_t kPart = kElems / 3;
     rt.set_partition({kElems, 1, sizeof(float), 1});
     auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
                                   nullptr, harmony::RedistributionDependency::proportional});
@@ -510,7 +512,7 @@ void test_rollback_cooldown_preserves_unrelated_boundary_cooldown(int argc, char
 
     rt.start_timing();
     // Check 1 (it=5, W=5): 1/t ratios 1:3:2 -> shares 1/6, 3/6, 2/6.
-    // Boundary 0 moves left (-1); boundary 1 remains fixed at 40000.
+    // Boundary 0 moves left (-1); boundary 1 remains fixed at 2 * kPart (32768).
     rt.set_simulated_times({0.300, 0.100, 0.150});
     for (int it = 1; it <= 5; ++it) rt.execute(step);
 
@@ -519,7 +521,7 @@ void test_rollback_cooldown_preserves_unrelated_boundary_cooldown(int argc, char
     for (int it = 6; it <= 15; ++it) rt.execute(step);
 
     // Check 3 (it=35, W=20): 1/t ratios 2:3:1 -> shares 2/6, 3/6, 1/6.
-    // Boundary 0 stays at 20000 (not blocked); boundary 1 moves right (+1).
+    // Boundary 0 stays at kPart (16384, not blocked); boundary 1 moves right (+1).
     rt.set_simulated_times({0.600, 0.400, 1.200});
     for (int it = 16; it <= 35; ++it) rt.execute(step);
 
@@ -537,12 +539,12 @@ void test_rollback_cooldown_preserves_unrelated_boundary_cooldown(int argc, char
     const auto report = rt.timing_report();
     assert(report.balance.size() == 5);
     const auto initial_layout = report.balance[0].elements_before;
-    assert(initial_layout[0] == 20000 && initial_layout[1] == 20000 && initial_layout[2] == 20000);
+    assert(initial_layout[0] == kPart && initial_layout[1] == kPart && initial_layout[2] == kPart);
 
     // Move 1 moved boundary 0 only.
     assert(report.balance[0].applied);
-    assert(report.balance[0].elements_after[0] < 20000);
-    assert(report.balance[0].elements_after[2] == 20000);
+    assert(report.balance[0].elements_after[0] < kPart);
+    assert(report.balance[0].elements_after[2] == kPart);
 
     // Rollback 1 restored initial layout.
     assert(report.balance[1].iteration == 15);
@@ -550,11 +552,11 @@ void test_rollback_cooldown_preserves_unrelated_boundary_cooldown(int argc, char
     assert(report.balance[1].elements_after == initial_layout);
     assert(report.balance[1].reason.find("rollback") != std::string::npos);
 
-    // Move 2 moved boundary 1 only (boundary 0 remained at 20000).
+    // Move 2 moved boundary 1 only (boundary 0 remained at kPart).
     assert(report.balance[2].iteration == 35);
     assert(report.balance[2].applied);
-    assert(report.balance[2].elements_after[0] == 20000);
-    assert(report.balance[2].elements_after[2] < 20000);
+    assert(report.balance[2].elements_after[0] == kPart);
+    assert(report.balance[2].elements_after[2] < kPart);
 
     // Rollback 2 restored initial layout.
     assert(report.balance[3].iteration == 43);
