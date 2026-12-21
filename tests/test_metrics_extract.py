@@ -11,6 +11,9 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EXTRACTOR = REPO_ROOT / "colab" / "metrics_extract.py"
 SCHEMA_DOC = REPO_ROOT / "colab" / "METRICS_SCHEMA.md"
+COLAB_DIR = REPO_ROOT / "colab"
+if str(COLAB_DIR) not in sys.path:
+    sys.path.insert(0, str(COLAB_DIR))
 
 ALL_WORKLOADS = (
     "his", "ocean", "lu", "map", "cardiac", "kneighbor", "leanmd",
@@ -458,6 +461,70 @@ class TestMetricsNormalization(unittest.TestCase):
             )
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("Duplicate sample_id", result.stderr)
+
+
+class TestMetricsVerification(unittest.TestCase):
+    """Direct checks for verification status classification rules."""
+
+    def test_checksum_only_is_unverified(self):
+        import metrics_extract as me
+
+        exec_report = {
+            "application": {"results": {"Checksum": "4960414f60b28783"}}
+        }
+        status, detail = me._verification(exec_report, "", 0)
+        self.assertEqual(status, "UNVERIFIED")
+        self.assertIn("Checksum=4960414f60b28783", detail)
+
+    def test_checksum_in_log_only_is_unverified(self):
+        import metrics_extract as me
+
+        status, detail = me._verification({}, "Run finished. Checksum=707278a6b26de0e3\n", 0)
+        self.assertEqual(status, "UNVERIFIED")
+
+    def test_explicit_pass_is_pass(self):
+        import metrics_extract as me
+
+        exec_report = {
+            "application": {"results": {"Verification": "passed (fixture)"}}
+        }
+        status, detail = me._verification(exec_report, "", 0)
+        self.assertEqual(status, "PASS")
+        self.assertIn("Verification=passed (fixture)", detail)
+
+    def test_checksum_with_explicit_pass_is_pass(self):
+        import metrics_extract as me
+
+        exec_report = {
+            "application": {
+                "results": {
+                    "Checksum": "4960414f60b28783",
+                    "Verification": "passed (CPU sequential)",
+                }
+            }
+        }
+        status, detail = me._verification(exec_report, "", 0)
+        self.assertEqual(status, "PASS")
+        self.assertIn("Verification=passed (CPU sequential)", detail)
+        self.assertIn("Checksum=4960414f60b28783", detail)
+
+    def test_failed_verification_is_fail(self):
+        import metrics_extract as me
+
+        exec_report = {
+            "application": {"results": {"Verification": "failed: mismatch at index 4"}}
+        }
+        status, detail = me._verification(exec_report, "", 0)
+        self.assertEqual(status, "FAIL")
+
+    def test_exit_code_nonzero_is_fail(self):
+        import metrics_extract as me
+
+        exec_report = {
+            "application": {"results": {"Checksum": "4960414f60b28783"}}
+        }
+        status, detail = me._verification(exec_report, "", 1)
+        self.assertEqual(status, "FAIL")
 
 
 class TestMetricsSchema(unittest.TestCase):
