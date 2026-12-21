@@ -102,6 +102,7 @@ def compute_dispersion(samples: Sequence[float]) -> Dict[str, Any]:
         "median": None,
         "mad": None,
         "iqr": None,
+        "p05": None,
         "p95": None,
         "min": None,
         "max": None,
@@ -127,6 +128,7 @@ def compute_dispersion(samples: Sequence[float]) -> Dict[str, Any]:
             stdev = statistics.stdev(ordered)
             result["cv"] = float(stdev / mean)
         result["iqr"] = float(_percentile(ordered, 0.75) - _percentile(ordered, 0.25))
+        result["p05"] = float(_percentile(ordered, 0.05))
         result["p95"] = float(_percentile(ordered, 0.95))
     return result
 
@@ -146,16 +148,16 @@ def _micro_stats(microbenchmarks: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
 
 
 def _drift_ratio(samples: Sequence[float]) -> Optional[float]:
-    """Ratio of second-half median to first-half median (>= 1 when increasing)."""
+    """Bidirectional drift ratio between first-half and second-half medians (>= 1.0)."""
     values = [float(v) for v in samples if v is not None]
     if len(values) < HEURISTIC_MIN_DRIFT_SAMPLES:
         return None
     mid = len(values) // 2
     first = statistics.median(values[:mid])
     second = statistics.median(values[mid:])
-    if first <= 0.0:
+    if first <= 0.0 or second <= 0.0:
         return None
-    return float(second / first)
+    return float(max(second / first, first / second))
 
 
 def _hard_failures(inventory: Dict[str, Any], microbenchmarks: Dict[str, Any]) -> List[str]:
@@ -259,9 +261,14 @@ def evaluate_profile(
     for key, stat in stats.items():
         median = stat.get("median")
         p95 = stat.get("p95")
+        p05 = stat.get("p05")
         if median and p95 and p95 > 0 and (p95 / median) > HEURISTIC_WARN_P95_MEDIAN_RATIO:
             quality.append(
                 f"WARN: {key} p95/median exceeds HEURISTIC_WARN_P95_MEDIAN_RATIO; no cause inferred"
+            )
+        if median and p05 and p05 > 0 and (median / p05) > HEURISTIC_WARN_P95_MEDIAN_RATIO:
+            quality.append(
+                f"WARN: {key} median/p05 exceeds HEURISTIC_WARN_P95_MEDIAN_RATIO; no cause inferred"
             )
         if median and stat.get("mad") is not None and median > 0:
             if (stat["mad"] / median) > HEURISTIC_WARN_MAD_MEDIAN_RATIO:
