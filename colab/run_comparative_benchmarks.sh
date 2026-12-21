@@ -541,7 +541,7 @@ plan_cmd=(
 [[ "${ALLOW_CROSS_SESSION}" -eq 1 ]] && plan_cmd+=(--allow-cross-session)
 [[ "${ALLOW_WARN}" -eq 1 ]] && plan_cmd+=(--allow-warn)
 [[ -n "${SESSION_PROFILE}" ]] && plan_cmd+=(--session-profile "${SESSION_PROFILE}")
-[[ -n "${SESSION_VERDICT}" ]] && plan_cmd+=(--session-verdict "${SESSION_VERDICT}")
+plan_cmd+=(--session-verdict "${EFFECTIVE_GATE_VERDICT:-UNKNOWN}")
 [[ -n "${SESSION_COMPATIBLE_RESOLVED}" ]] && plan_cmd+=(--session-compatible "${SESSION_COMPATIBLE_RESOLVED}")
 [[ "${FULL_MATRIX_BOTH_REFS}" -eq 1 ]] && plan_cmd+=(--full-matrix-both-refs)
 
