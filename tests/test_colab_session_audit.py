@@ -117,6 +117,7 @@ class TestStats(unittest.TestCase):
         self.assertEqual(stats["min"], 10.0)
         self.assertEqual(stats["max"], 12.0)
         self.assertIsNone(stats["iqr"])
+        self.assertIsNone(stats["p05"])
         self.assertIsNone(stats["p95"])
         self.assertIsNone(stats["mad"])
         self.assertIsNone(stats["cv"])
@@ -126,6 +127,7 @@ class TestStats(unittest.TestCase):
         self.assertEqual(stats["n"], 5)
         self.assertFalse(stats["stats_limited"])
         self.assertIsNotNone(stats["iqr"])
+        self.assertIsNotNone(stats["p05"])
         self.assertIsNotNone(stats["p95"])
         self.assertEqual(stats["min"], 10.0)
         self.assertEqual(stats["max"], 14.0)
@@ -188,10 +190,57 @@ class TestVerdictAndHeuristics(unittest.TestCase):
 
     def test_warn_on_drift_throttling(self):
         inventory = _base_inventory()
+        # Upward drift (second half slower / higher time)
         micro = _microbench_result(n=8, noisy=False, throttled=True)
         heur, verdict, reasons = sa.evaluate_profile(inventory, micro)
         self.assertEqual(verdict, "WARN")
         self.assertTrue(any("drift" in r.lower() or "throttl" in r.lower() for r in reasons))
+
+    def test_warn_on_downward_drift(self):
+        inventory = _base_inventory()
+        micro = _microbench_result(n=8, noisy=False)
+        # Downward drift (second half drops significantly, e.g. throughput drops by 50%)
+        h2d_samples = micro["h2d_common_bytes_per_s"]["samples"]
+        for i in range(len(h2d_samples) // 2, len(h2d_samples)):
+            h2d_samples[i] = h2d_samples[i] * 0.5
+        heur, verdict, reasons = sa.evaluate_profile(inventory, micro)
+        self.assertEqual(verdict, "WARN")
+        self.assertTrue(any("drift" in r.lower() for r in reasons))
+
+    def test_warn_on_upper_tail_spike(self):
+        inventory = _base_inventory()
+        micro = _microbench_result(n=10, noisy=False)
+        # Upper tail outlier: p95/median > 1.50
+        micro["h2d_common_bytes_per_s"]["samples"][-1] = 1000.0
+        heur, verdict, reasons = sa.evaluate_profile(inventory, micro)
+        self.assertEqual(verdict, "WARN")
+        self.assertTrue(any("p95/median" in r.lower() for r in reasons))
+
+    def test_warn_on_lower_tail_drop(self):
+        inventory = _base_inventory()
+        micro = _microbench_result(n=10, noisy=False)
+        # Lower tail outlier: severe drop so median/p05 > 1.50
+        micro["h2d_common_bytes_per_s"]["samples"][0] = 10.0
+        heur, verdict, reasons = sa.evaluate_profile(inventory, micro)
+        self.assertEqual(verdict, "WARN")
+        self.assertTrue(any("median/p05" in r.lower() for r in reasons))
+
+    def test_strict_mode_demotes_drift_and_tail_warn_to_nogo(self):
+        inventory = _base_inventory()
+        # Downward drift with strict=True
+        micro_drift = _microbench_result(n=8, noisy=False)
+        for i in range(len(micro_drift["h2d_common_bytes_per_s"]["samples"]) // 2, len(micro_drift["h2d_common_bytes_per_s"]["samples"])):
+            micro_drift["h2d_common_bytes_per_s"]["samples"][i] *= 0.5
+        profile_drift = sa.build_profile(inventory=inventory, microbenchmarks=micro_drift, strict=True)
+        self.assertEqual(profile_drift["verdict"]["raw_verdict"], "WARN")
+        self.assertEqual(profile_drift["verdict"]["effective_verdict"], "NO-GO")
+
+        # Lower tail drop with strict=True
+        micro_tail = _microbench_result(n=10, noisy=False)
+        micro_tail["h2d_common_bytes_per_s"]["samples"][0] = 10.0
+        profile_tail = sa.build_profile(inventory=inventory, microbenchmarks=micro_tail, strict=True)
+        self.assertEqual(profile_tail["verdict"]["raw_verdict"], "WARN")
+        self.assertEqual(profile_tail["verdict"]["effective_verdict"], "NO-GO")
 
     def test_heuristic_names_are_prefixed(self):
         inventory = _base_inventory()
@@ -308,6 +357,7 @@ class TestMicrobenchSchema(unittest.TestCase):
         h2d_stats = profile["microbenchmarks"]["h2d_common_bytes_per_s"]["stats"]
         self.assertTrue(h2d_stats["stats_limited"])
         self.assertIsNone(h2d_stats["iqr"])
+        self.assertIsNone(h2d_stats["p05"])
         self.assertIsNone(h2d_stats["p95"])
         # profile-level flag
         self.assertTrue(profile.get("stats_limited_any"))
