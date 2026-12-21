@@ -74,10 +74,10 @@ def _field_value_supported(output: str, field: str) -> bool:
     for line in lines:
         parts = [p.strip() for p in line.split(",")]
         if header is None:
-            header = parts
-            if field not in header:
-                # Not a query echo for this field; keep scanning for a header.
+            if field not in parts:
+                # Not a query header for this field; keep scanning.
                 continue
+            header = parts
             continue
         # Data row: check the field's own column.
         if header is not None and field in header:
@@ -101,14 +101,13 @@ def probe_supported_throttle_field(
     caller should disable telemetry or fall back to pynvml.
     """
     smi = nvidia_smi or os.environ.get(ENV_NVIDIA_SMI, "nvidia-smi")
-    query_fields = ",".join(["timestamp", "index", "name"] + list(THROTTLE_FIELDS))
-    # Probe each candidate individually so an unsupported field does not poison
-    # the whole query.
+    # Probe each candidate individually (single-shot, no -l loop) so an
+    # unsupported field does not poison the whole query or hang until timeout.
     for field in THROTTLE_FIELDS:
         output = _run_probe(
             smi,
             ["--query-gpu=" + ",".join(["timestamp", "index", "name", field]),
-             "--format=csv", "-l", "1"],
+             "--format=csv"],
             timeout_s,
         )
         if output.startswith("__PROBE_ERROR__"):

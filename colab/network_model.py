@@ -275,7 +275,7 @@ def project_sample(
 
     sample_id = _get(sample, "sample_id", default=NA)
     wall_real_s = _to_float(_get(sample, "wall_real_s", "wall_time_s"))
-    comm_measured_local_s = _parse_optional_float(sample, "comm_measured_local_s", "comm_measured_s", "comm_local_s", "migration_time_s")
+    comm_measured_local_s = _parse_optional_float(sample, "comm_measured_local_s", "comm_measured_s", "comm_local_s")
 
     # Reference time (always computed against the reference profile).
     t_hockney_reference: Optional[float] = None
@@ -316,8 +316,14 @@ def project_sample(
         else:
             notes.append("B/M unknown: parametric sensitivity only; no numeric t_hockney computed.")
 
-    # Reference-profile increment is 0 (incremental form): loopback_reference adds nothing beyond itself.
-    if profile.get("name") == reference_profile.get("name") and comm_measured_local_s is None:
+    # Reference-profile increment is 0 (incremental form) when B/M are known:
+    # loopback_reference adds nothing beyond itself.
+    if (
+        profile.get("name") == reference_profile.get("name")
+        and comm_measured_local_s is None
+        and b_used is not None
+        and m_used is not None
+    ):
         if t_delta_raw_s is not None:
             t_delta_raw_s = 0.0 if t_delta_raw_s == 0.0 else t_delta_raw_s
         t_projected_incremental_s = 0.0 if (t_projected_incremental_s or 0.0) == 0.0 else t_projected_incremental_s

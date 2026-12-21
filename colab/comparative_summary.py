@@ -1508,16 +1508,17 @@ def build_measured_groups(
                 r_dt = round(median / dt_med, 9) if median is not None else None
 
             # Delta/ratio vs the current ref side's dynamic_threshold.
-            if current_ref_side and variant != current_ref_side:
-                cur_key = (current_ref_side, workload, official_baseline_policy, ranks, device)
-                cur_med = medians.get(cur_key, {}).get(metric)
-                if cur_med is None or cur_med == 0:
-                    d_cur, r_cur = None, None
+            if current_ref_side:
+                if variant == current_ref_side and policy == official_baseline_policy:
+                    d_cur, r_cur = 0.0, 1.0
                 else:
-                    d_cur = round(median - cur_med, 9) if median is not None else None
-                    r_cur = round(median / cur_med, 9) if median is not None else None
-            elif current_ref_side and variant == current_ref_side:
-                d_cur, r_cur = 0.0, 1.0
+                    cur_key = (current_ref_side, workload, official_baseline_policy, ranks, device)
+                    cur_med = medians.get(cur_key, {}).get(metric)
+                    if cur_med is None or cur_med == 0:
+                        d_cur, r_cur = None, None
+                    else:
+                        d_cur = round(median - cur_med, 9) if median is not None else None
+                        r_cur = round(median / cur_med, 9) if median is not None else None
             else:
                 d_cur, r_cur = None, None
 
@@ -1762,8 +1763,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     plan_p.add_argument("--output", default="")
     plan_p.add_argument("--mode", default=DEFAULT_MODE, choices=(SMOKE_MODE, FULL_MODE),
                         help="smoke: tiny fast preset; full: full study (default: full).")
-    plan_p.add_argument("--workloads", default=",".join(ALL_WORKLOADS))
-    plan_p.add_argument("--policies", default=",".join(ALL_POLICIES))
+    plan_p.add_argument("--workloads", default="",
+                        help="Comma-separated workloads (empty => mode preset).")
+    plan_p.add_argument("--policies", default="",
+                        help="Comma-separated policies (empty => mode preset).")
     plan_p.add_argument("--ranks", default="",
                         help="MPI rank counts (empty => dynamic: 1, 2, plus 4 when it fits).")
     plan_p.add_argument("--device", default="all")

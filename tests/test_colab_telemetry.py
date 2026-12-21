@@ -87,6 +87,34 @@ class TestThrottleFieldProbe(unittest.TestCase):
         field = tc.probe_supported_throttle_field(nvidia_smi="/definitely/does/not/exist/nvidia-smi")
         self.assertIsNone(field)
 
+    def test_probe_command_is_single_shot_without_loop_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            args_log = tmp_path / "args.log"
+            smi = tmp_path / "fake_nvidia_smi"
+            smi.write_text(
+                "#!/usr/bin/env python3\n"
+                "import sys\n"
+                f"open({str(args_log)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+                "print('warning: driver note')\n"
+                "print('timestamp,index,name,clocks_event_reasons.active')\n"
+                "print('2026-12-21T00:00:00Z,0,GPU,0x0')\n",
+                encoding="utf-8",
+            )
+            smi.chmod(0o755)
+            field = tc.probe_supported_throttle_field(nvidia_smi=str(smi))
+            self.assertEqual(field, "clocks_event_reasons.active")
+            recorded = args_log.read_text(encoding="utf-8")
+            self.assertNotIn("-l ", recorded, "probe must not pass streaming -l loop flag")
+
+    def test_field_value_supported_ignores_leading_non_header_lines(self):
+        output = (
+            "WARNING: some preamble line\n"
+            "timestamp,index,name,clocks_throttle_reasons.active\n"
+            "2026-12-21T00:00:00Z,0,GPU,0x0000000000000000\n"
+        )
+        self.assertTrue(tc._field_value_supported(output, "clocks_throttle_reasons.active"))
+
 
 class TestTelemetryCommandConstruction(unittest.TestCase):
     """The telemetry command must stream via -l 1 -f with a single throttle field."""
@@ -117,15 +145,16 @@ class TestTelemetryCommandConstruction(unittest.TestCase):
                 self.assertIn(base, query)
 
     def test_cmd_omits_throttle_field_when_none_probed(self):
-        out = Path(tmp := tempfile.mkdtemp()) / "tel.log"
-        cmd = tc.build_nvidia_smi_telemetry_cmd(
-            nvidia_smi="nvidia-smi", output_path=str(out), interval_s=2,
-            throttle_field=None,
-        )
-        query = next(a for a in cmd if a.startswith("--query-gpu="))
-        self.assertNotIn("clocks_event_reasons.active", query)
-        self.assertNotIn("clocks_throttle_reasons.active", query)
-        self.assertEqual(cmd[cmd.index("-l") + 1], "2")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "tel.log"
+            cmd = tc.build_nvidia_smi_telemetry_cmd(
+                nvidia_smi="nvidia-smi", output_path=str(out), interval_s=2,
+                throttle_field=None,
+            )
+            query = next(a for a in cmd if a.startswith("--query-gpu="))
+            self.assertNotIn("clocks_event_reasons.active", query)
+            self.assertNotIn("clocks_throttle_reasons.active", query)
+            self.assertEqual(cmd[cmd.index("-l") + 1], "2")
 
     def test_metadata_records_field_interval_and_source(self):
         meta = tc.telemetry_metadata(

@@ -367,6 +367,61 @@ class TestColabSummaryAggregation(unittest.TestCase):
             summary = json.loads((fw.runs_dir / "comparative_summary.json").read_text(encoding="utf-8"))
             self.assertGreaterEqual(len(summary["measured_groups"]), 1)
 
+    def test_non_baseline_policy_on_current_ref_side_computes_real_delta(self):
+        import comparative_summary as cs
+
+        samples = [
+            {
+                "sample_id": f"b-dt-{i}", "variant": "baseline", "workload": "cardiac",
+                "policy": "dynamic_threshold", "ranks": 2, "device": "all",
+                "timed": "true", "phase": "timed",
+                "wall_time_s": 2.0, "peak_step_time_s": 0.2, "migration_time_s": 0.1,
+                "migration_count": 1, "bytes_moved": 100,
+            }
+            for i in range(5)
+        ] + [
+            {
+                "sample_id": f"b-off-{i}", "variant": "baseline", "workload": "cardiac",
+                "policy": "off", "ranks": 2, "device": "all",
+                "timed": "true", "phase": "timed",
+                "wall_time_s": 2.5, "peak_step_time_s": 0.25, "migration_time_s": 0.0,
+                "migration_count": 0, "bytes_moved": 0,
+            }
+            for i in range(5)
+        ]
+        groups = cs.build_measured_groups(
+            samples,
+            official_baseline_policy="dynamic_threshold",
+            current_ref_side="baseline",
+        )
+        by_key = {(g["ref_side"], g["policy"], g["metric"]): g for g in groups}
+        off_wall = by_key[("baseline", "off", "wall_time_s")]
+        self.assertAlmostEqual(off_wall["delta_vs_current_ref_s"], 0.5, places=6)
+        self.assertAlmostEqual(off_wall["ratio_vs_current_ref"], 1.25, places=6)
+        dt_wall = by_key[("baseline", "dynamic_threshold", "wall_time_s")]
+        self.assertAlmostEqual(dt_wall["delta_vs_current_ref_s"], 0.0, places=6)
+        self.assertAlmostEqual(dt_wall["ratio_vs_current_ref"], 1.0, places=6)
+
+    def test_plan_cli_smoke_mode_uses_smoke_presets(self):
+        import comparative_summary as cs
+
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_dir = Path(tmp) / "runs"
+            out = runs_dir / "comparative_manifest.json"
+            rc = cs.main([
+                "plan",
+                "--runs-dir", str(runs_dir),
+                "--output", str(out),
+                "--mode", "smoke",
+                "--visible-slots", "2",
+            ])
+            self.assertEqual(rc, 0)
+            manifest = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(manifest["matrix"]["workloads"], list(cs.SMOKE_WORKLOADS))
+            self.assertEqual(
+                manifest["matrix"]["candidate_policies"], list(cs.SMOKE_CANDIDATE_POLICIES)
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

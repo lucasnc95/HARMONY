@@ -381,7 +381,7 @@ done
 if [[ "${MODE}" == "smoke" ]]; then
     WORKLOADS="${WORKLOADS:-kneighbor,ocean}"
     POLICIES="${POLICIES:-off,dynamic_threshold,adaptive}"
-    CANDIDATE_POLICIES="${CANDIDATE_POLICIES:-off,dynamic_threshold,adaptive}"
+    CANDIDATE_POLICIES="${CANDIDATE_POLICIES:-${POLICIES}}"
     BASELINE_POLICIES="${BASELINE_POLICIES:-dynamic_threshold}"
     REPETITIONS="${REPETITIONS:-2}"
     SCALE="${SCALE:-small}"
@@ -411,11 +411,11 @@ if [[ -z "${RANKS}" ]]; then
     if [[ -z "${VISIBLE_SLOTS}" ]]; then
         VISIBLE_SLOTS="$(nproc 2>/dev/null || echo 0)"
     fi
-    RANKS="$(python3 - "${VISIBLE_SLOTS}" << 'PY'
+    RANKS="$(python3 - "${script_dir}" "${VISIBLE_SLOTS}" << 'PY'
 import sys
-sys.path.insert(0, "colab")
+sys.path.insert(0, sys.argv[1])
 import comparative_summary as cs
-print(",".join(map(str, cs.detect_default_ranks(int(sys.argv[1])))))
+print(",".join(map(str, cs.detect_default_ranks(int(sys.argv[2])))))
 PY
 )"
 fi
@@ -434,12 +434,12 @@ if [[ "${RESUME}" -eq 1 ]]; then
     PRIOR_PROFILE="${RUNS_DIR}/session_profile.json"
     CURRENT_PROFILE="${SESSION_PROFILE:-${PRIOR_PROFILE}}"
     if [[ -f "${PRIOR_PROFILE}" && -f "${CURRENT_PROFILE}" ]]; then
-        COMPAT="$(python3 - "${PRIOR_PROFILE}" "${CURRENT_PROFILE}" << 'PY'
+        COMPAT="$(python3 - "${script_dir}" "${PRIOR_PROFILE}" "${CURRENT_PROFILE}" << 'PY'
 import json, sys
-sys.path.insert(0, "colab")
+sys.path.insert(0, sys.argv[1])
 import session_audit as sa
-prev = json.loads(open(sys.argv[1], encoding="utf-8").read())
-curr = json.loads(open(sys.argv[2], encoding="utf-8").read())
+prev = json.loads(open(sys.argv[2], encoding="utf-8").read())
+curr = json.loads(open(sys.argv[3], encoding="utf-8").read())
 print("true" if sa.diff_profiles(prev, curr).get("compatible_for_relative_compare") is True else "false")
 PY
 )"
@@ -453,16 +453,46 @@ PY
 fi
 
 # ==============================================================================
+# Issue #36 / #40 P0 session gate enforcement: block NO-GO always, and block
+# WARN unless --allow-warn is explicitly supplied.
+# ==============================================================================
+EFFECTIVE_GATE_VERDICT="${SESSION_VERDICT}"
+if [[ -z "${EFFECTIVE_GATE_VERDICT}" ]]; then
+    GATE_PROFILE_PATH="${SESSION_PROFILE:-${RUNS_DIR}/session_profile.json}"
+    if [[ -f "${GATE_PROFILE_PATH}" ]]; then
+        EFFECTIVE_GATE_VERDICT="$(python3 - "${GATE_PROFILE_PATH}" << 'PY'
+import json, sys
+from pathlib import Path
+try:
+    data = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+except (OSError, json.JSONDecodeError):
+    print("")
+    raise SystemExit(0)
+verdict = data.get("verdict") or {}
+print(verdict.get("effective_verdict") or verdict.get("raw_verdict") or "")
+PY
+)"
+    fi
+fi
+if [[ "${EFFECTIVE_GATE_VERDICT}" == "NO-GO" ]]; then
+    echo "ERROR: P0 session audit gate verdict is NO-GO; refusing to run comparative benchmarks." >&2
+    exit 1
+elif [[ "${EFFECTIVE_GATE_VERDICT}" == "WARN" && "${ALLOW_WARN}" -eq 0 ]]; then
+    echo "ERROR: P0 session audit gate verdict is WARN; re-run with --allow-warn to override (recorded in manifest)." >&2
+    exit 1
+fi
+
+# ==============================================================================
 # Issue #40 telemetry: probe the supported throttle-reason field first, then the
 # single long-running collector is started after planning (see below).
 # ==============================================================================
 PROBED_FIELD=""
 if [[ "${enable_telemetry}" -eq 1 ]]; then
-    PROBED_FIELD="$(python3 - "${TELEMETRY_SOURCE}" << 'PY'
+    PROBED_FIELD="$(python3 - "${script_dir}" "${TELEMETRY_SOURCE}" << 'PY'
 import shutil, sys
-sys.path.insert(0, "colab")
+sys.path.insert(0, sys.argv[1])
 import telemetry_collector as tc
-smi = sys.argv[1]
+smi = sys.argv[2]
 if smi != "nvidia-smi" or not shutil.which(smi):
     print("")
 else:
@@ -568,17 +598,17 @@ if [[ -n "${BASELINE_REF}" ]]; then
     echo "--> Building baseline ref with ./build.sh all..."
     (cd "${baseline_worktree}" && bash ./build.sh all)
     # Record baseline ref traceability (commit SHA, worktree path, binary hash) in the manifest.
-    python3 - "${MANIFEST_PATH}" "${baseline_worktree}" "${BASELINE_REF}" "${root_dir}" << 'PY'
+    python3 - "${script_dir}" "${MANIFEST_PATH}" "${baseline_worktree}" "${BASELINE_REF}" "${root_dir}" << 'PY'
 import hashlib
 import json
 import subprocess
 import sys
 from pathlib import Path
 
-sys.path.insert(0, "colab")
+sys.path.insert(0, sys.argv[1])
 import comparative_summary as cs
 
-manifest_path, worktree, ref, root = sys.argv[1:5]
+manifest_path, worktree, ref, root = sys.argv[2:6]
 manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
 workloads = manifest.get("matrix", {}).get("workloads", [])
 
@@ -618,11 +648,11 @@ PY
 # Start continuous GPU telemetry (single long-running collector; no per-sample spawning).
 if [[ "${enable_telemetry}" -eq 1 && -n "${TELEMETRY_SOURCE}" ]]; then
     if [[ "${TELEMETRY_SOURCE}" == "nvidia-smi" && -n "$(command -v nvidia-smi 2>/dev/null)" ]]; then
-        TEL_CMD_LINE="$(python3 - "${TEL_LOG}" "${TELEMETRY_INTERVAL}" "${TELEMETRY_THROTTLE_FIELD}" << 'PY'
+        TEL_CMD_LINE="$(python3 - "${script_dir}" "${TEL_LOG}" "${TELEMETRY_INTERVAL}" "${TELEMETRY_THROTTLE_FIELD}" << 'PY'
 import sys
-sys.path.insert(0, "colab")
+sys.path.insert(0, sys.argv[1])
 import telemetry_collector as tc
-output_path, interval_s, throttle_field = sys.argv[1], int(sys.argv[2]), (sys.argv[3] or None)
+output_path, interval_s, throttle_field = sys.argv[2], int(sys.argv[3]), (sys.argv[4] or None)
 cmd = tc.build_nvidia_smi_telemetry_cmd(
     "nvidia-smi", output_path, interval_s=interval_s, throttle_field=throttle_field,
 )
@@ -658,8 +688,18 @@ if resume:
     for s in samples:
         if s.get("timed"):
             unit_samples[(s.get("git_ref"), s.get("workload"), s.get("ranks"))].append(s)
+    def _sample_succeeded(sample):
+        mp = Path(sample.get("artifacts", {}).get("meta_json", ""))
+        if not mp.is_file():
+            return False
+        try:
+            meta = json.loads(mp.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return False
+        return meta.get("exit_code") == 0
+
     for key, group in unit_samples.items():
-        if all(Path(s.get("artifacts", {}).get("meta_json", "")).is_file() for s in group):
+        if all(_sample_succeeded(s) for s in group):
             completed_units.add(key)
 
 for s in samples:
@@ -706,15 +746,16 @@ python3 "${SUMMARY_HELPER}" aggregate --runs-dir "${RUNS_DIR}"
 
 # Normalize measured outputs into comparative_samples.csv and record missing_metrics
 # in the comparative manifest (metrics_extract discover-first seam).
-if [[ -x "${script_dir}/metrics_extract.py" ]]; then
+if [[ -f "${script_dir}/metrics_extract.py" ]]; then
     METRICS_MANIFEST="${RUNS_DIR}/metrics_manifest.json"
     if python3 "${script_dir}/metrics_extract.py" normalize \
             --manifest "${MANIFEST_PATH}" \
             --csv "${RUNS_DIR}/comparative_samples.csv" \
             --manifest-out "${METRICS_MANIFEST}" \
-            --inputs-root "${RUNS_DIR}" >/dev/null 2>&1; then
+            --inputs-root "${RUNS_DIR}" >/dev/null; then
         python3 - "${MANIFEST_PATH}" "${METRICS_MANIFEST}" << 'PY'
 import json
+import sys
 from pathlib import Path
 manifest_path, metrics_manifest_path = sys.argv[1], sys.argv[2]
 manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
@@ -722,6 +763,8 @@ metrics_manifest = json.loads(Path(metrics_manifest_path).read_text(encoding="ut
 manifest["missing_metrics"] = metrics_manifest.get("missing_metrics", manifest.get("missing_metrics", {}))
 Path(manifest_path).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 PY
+    else
+        echo "WARNING: metrics_extract.py normalize failed; keeping existing comparative_samples.csv." >&2
     fi
 fi
 

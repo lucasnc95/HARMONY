@@ -26,6 +26,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import statistics
 import subprocess
 import sys
@@ -326,13 +327,21 @@ def diff_profiles(previous: Optional[Dict[str, Any]], current: Dict[str, Any]) -
 
     if _stack(prev_inv) != _stack(curr_inv):
         notes.append("OpenCL ICD/platform stack differs from previous profile.")
-    prev_driver = prev_gpu.get("driver_version")
-    curr_driver = curr_gpu.get("driver_version")
-    if prev_driver != curr_driver:
+    def _drivers(gpu: Dict[str, Any]) -> Any:
+        if "driver_version" in gpu and gpu.get("driver_version") is not None:
+            return str(gpu.get("driver_version"))
+        return sorted(str(d.get("driver_version", "")) for d in (gpu.get("devices") or []) if isinstance(d, dict))
+
+    if _drivers(prev_gpu) != _drivers(curr_gpu):
         notes.append("GPU driver version differs from previous profile.")
-    prev_mpi = (prev_inv.get("mpi") or {}).get("version")
-    curr_mpi = (curr_inv.get("mpi") or {}).get("version")
-    if prev_mpi != curr_mpi:
+
+    def _mpi_version(inv: Dict[str, Any]) -> Any:
+        mpi = inv.get("mpi") or {}
+        if "version" in mpi and mpi.get("version") is not None:
+            return str(mpi.get("version"))
+        return (str(mpi.get("mpicc_version", "")), str(mpi.get("mpirun_version", "")))
+
+    if _mpi_version(prev_inv) != _mpi_version(curr_inv):
         notes.append("MPI version differs from previous profile.")
     prev_verdict = (previous.get("verdict") or {}).get("effective_verdict")
     curr_verdict = (current.get("verdict") or {}).get("effective_verdict")
@@ -435,10 +444,18 @@ def collect_inventory(env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
 
     smi_out = _safe_command(
         nvidia_smi,
-        ["--query-gpu=name,driver_version,memory.total,cuda_version,compute_cap",
+        ["--query-gpu=name,driver_version,memory.total,compute_cap",
          "--format=csv,noheader,nounits"],
+        env=dict(environ),
     )
     smi_error = smi_out.startswith("__PROBE_ERROR__")
+    cuda_version: Optional[str] = None
+    if not smi_error:
+        banner = _safe_command(nvidia_smi, [], env=dict(environ))
+        if not banner.startswith("__PROBE_ERROR__"):
+            match = re.search(r"CUDA Version:\s*([0-9]+(?:\.[0-9]+)*)", banner)
+            if match:
+                cuda_version = match.group(1)
     gpu_lines = [line.strip() for line in smi_out.splitlines() if line.strip() and not line.startswith("__PROBE_ERROR__")]
     devices: List[Dict[str, Any]] = []
     for line in gpu_lines:
@@ -447,8 +464,8 @@ def collect_inventory(env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
             "name": fields[0] if fields else "unknown",
             "driver_version": fields[1] if len(fields) > 1 else None,
             "memory_mib": float(fields[2]) if len(fields) > 2 and fields[2].replace(".", "", 1).isdigit() else None,
-            "cuda_version": fields[3] if len(fields) > 3 else None,
-            "compute_cap": fields[4] if len(fields) > 4 else None,
+            "cuda_version": cuda_version,
+            "compute_cap": fields[3] if len(fields) > 3 else None,
         })
 
     clinfo_short = _safe_command(clinfo, ["-l"])
@@ -482,11 +499,11 @@ def collect_inventory(env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
         if line.lower().startswith("model name"):
             cpu_model = line.split(":", 1)[-1].strip()
             break
-    affinity = None
+    affinity: Optional[int] = None
     try:
-        cpu_count = len(os.sched_getaffinity(0))
+        affinity = len(os.sched_getaffinity(0))
     except (AttributeError, OSError):  # pragma: no cover - platform-specific
-        cpu_count = os.cpu_count() or 0
+        affinity = os.cpu_count()
     governor = None
     for path in ("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor",):
         governor = _read_text(path).strip() or None
@@ -586,7 +603,7 @@ def run_opencl_microbenchmark_probe(env: Optional[Dict[str, str]] = None) -> Dic
                                f"(set {OPENCL_PROBE_ENV} or pass --microbench-json).",
             }
         }
-    output = _safe_command(probe, [], env=None)
+    output = _safe_command(probe, [], env=dict(environ))
     if output.startswith("__PROBE_ERROR__"):
         return {"meta": {"warmup": 0, "repetitions": 0, "fatal_error": output}}
     try:

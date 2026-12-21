@@ -406,3 +406,78 @@ class TestColabCellEntrypoint(unittest.TestCase):
         self.assertIn("session_profile.json", code_src)
         self.assertIn("allow_warn", code_src)
         self.assertIn("strict", code_src)
+
+
+class TestReviewRegressions(unittest.TestCase):
+    def test_collect_inventory_queries_valid_gpu_fields_and_populates_affinity(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            query_log = td_path / "smi_args.log"
+            fake_smi = td_path / "fake_smi"
+            fake_smi.write_text(
+                "#!/usr/bin/env python3\n"
+                "import sys\n"
+                f"open({str(query_log)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+                "if any(a.startswith('--query-gpu=') for a in sys.argv[1:]):\n"
+                "    print('NVIDIA L4, 550.54.15, 23034, 8.9')\n"
+                "else:\n"
+                "    print('| NVIDIA-SMI 550.54.15   Driver Version: 550.54.15   CUDA Version: 12.4   |')\n",
+                encoding="utf-8",
+            )
+            fake_smi.chmod(0o755)
+            fake_clinfo = td_path / "fake_clinfo"
+            fake_clinfo.write_text("#!/bin/sh\necho 'Number of platforms: 1'\n", encoding="utf-8")
+            fake_clinfo.chmod(0o755)
+            fake_mpi = td_path / "fake_mpi"
+            fake_mpi.write_text("#!/bin/sh\necho 'mpicc (Open MPI) 4.1.6'\n", encoding="utf-8")
+            fake_mpi.chmod(0o755)
+
+            inv = sa.collect_inventory({
+                sa.NVIDIA_SMI_ENV: str(fake_smi),
+                sa.CLINFO_ENV: str(fake_clinfo),
+                sa.MPICC_ENV: str(fake_mpi),
+                sa.MPIRUN_ENV: str(fake_mpi),
+            })
+            logged = query_log.read_text(encoding="utf-8")
+            self.assertNotIn("cuda_version", logged)
+            self.assertEqual(inv["gpu"]["devices"][0]["cuda_version"], "12.4")
+            self.assertEqual(inv["gpu"]["devices"][0]["compute_cap"], "8.9")
+            self.assertIsNotNone(inv["cpu"]["affinity_count"])
+            self.assertGreater(inv["cpu"]["affinity_count"], 0)
+
+    def test_diff_profiles_detects_device_driver_and_mpi_version_changes(self):
+        prev_inv = _base_inventory()
+        curr_inv = _base_inventory()
+        curr_inv["gpu"]["devices"][0]["driver_version"] = "550.90.07"
+        prev = sa.build_profile(inventory=prev_inv, microbenchmarks=_microbench_result(n=5))
+        curr = sa.build_profile(inventory=curr_inv, microbenchmarks=_microbench_result(n=5))
+        diff = sa.diff_profiles(prev, curr)
+        self.assertFalse(diff["compatible_for_relative_compare"])
+        self.assertTrue(any("driver" in n.lower() for n in diff["notes"]))
+
+        curr_inv2 = _base_inventory()
+        prev_inv.setdefault("mpi", {})["mpicc_version"] = "Open MPI 4.1.4"
+        curr_inv2.setdefault("mpi", {})["mpicc_version"] = "Open MPI 4.1.6"
+        prev_inv["mpi"].pop("version", None)
+        curr_inv2["mpi"].pop("version", None)
+        prev2 = sa.build_profile(inventory=prev_inv, microbenchmarks=_microbench_result(n=5))
+        curr2 = sa.build_profile(inventory=curr_inv2, microbenchmarks=_microbench_result(n=5))
+        diff2 = sa.diff_profiles(prev2, curr2)
+        self.assertFalse(diff2["compatible_for_relative_compare"])
+        self.assertTrue(any("mpi" in n.lower() for n in diff2["notes"]))
+
+    def test_opencl_probe_receives_injected_env(self):
+        with tempfile.TemporaryDirectory() as td:
+            probe = Path(td) / "probe.py"
+            probe.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os\n"
+                "print(json.dumps({'meta': {'marker': os.environ.get('TEST_AUDIT_MARKER')}}))\n",
+                encoding="utf-8",
+            )
+            probe.chmod(0o755)
+            out = sa.run_opencl_microbenchmark_probe({
+                sa.OPENCL_PROBE_ENV: str(probe),
+                "TEST_AUDIT_MARKER": "passed-env",
+            })
+            self.assertEqual(out["meta"].get("marker"), "passed-env")

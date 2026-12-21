@@ -239,6 +239,19 @@ class TestProjection(unittest.TestCase):
         self.assertAlmostEqual(float(row["t_delta_raw_s"]),
                                _t_hockney_expected(150.0, 1.25, B_BYTES, M_MSGS) - self._t_ref())
 
+    def test_migration_time_s_not_aliased_to_comm_measured_local_s(self):
+        sample = dict(self.base_sample)
+        sample["migration_time_s"] = "0.5"
+        row = nm.project_sample(sample, self.lan10g, self.loopback)
+        self.assertEqual(row["projection_kind"], "incremental_no_overlap_model")
+        self.assertEqual(row["comm_measured_local_s"], "")
+
+    def test_unknown_bm_on_reference_does_not_emit_zero_increment(self):
+        sample = {"sample_id": "s_unk", "wall_real_s": "10.0"}
+        row = nm.project_sample(sample, self.loopback, self.loopback)
+        self.assertEqual(row["modeled_parametric"], "true")
+        self.assertEqual(row["t_projected_incremental_s"], "")
+
 
 class TestVariantsAndLabels(unittest.TestCase):
     def setUp(self):

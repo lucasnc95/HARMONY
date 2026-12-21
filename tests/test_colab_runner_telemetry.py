@@ -605,5 +605,93 @@ class TestShellRunnerTelemetry(unittest.TestCase):
             self.assertTrue(tel_log.exists(), "telemetry artifact should be created")
 
 
+class TestShellRunnerReviewRegressions(unittest.TestCase):
+    def _run_shell(self, cwd, extra_args, env=None):
+        return subprocess.run(
+            ["bash", str(RUNNER_SCRIPT)] + extra_args,
+            cwd=str(cwd),
+            capture_output=True, text=True, check=False, env=env,
+        )
+
+    def test_gate_blocks_nogo_and_unoverridden_warn_even_outside_repo_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_dir = Path(tmp) / "runs"
+            # NO-GO blocks even with --allow-warn.
+            res = self._run_shell(tmp, [
+                "--dry-run", "--no-telemetry", "--mode", "smoke",
+                "--runs-dir", str(runs_dir),
+                "--session-verdict", "NO-GO",
+                "--allow-warn",
+            ])
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("NO-GO", res.stderr)
+
+            # WARN blocks without --allow-warn.
+            res = self._run_shell(tmp, [
+                "--dry-run", "--no-telemetry", "--mode", "smoke",
+                "--runs-dir", str(runs_dir),
+                "--session-verdict", "WARN",
+            ])
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("WARN", res.stderr)
+
+            # WARN proceeds when --allow-warn is passed (also verifies script works outside repo root).
+            res = self._run_shell(tmp, [
+                "--dry-run", "--no-telemetry", "--mode", "smoke",
+                "--runs-dir", str(runs_dir),
+                "--session-verdict", "WARN",
+                "--allow-warn",
+            ])
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_resume_reruns_unit_with_nonzero_exit_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir, ex_dir = make_bins(tmp)
+            runs_dir = Path(tmp) / "runs"
+            order_log = Path(tmp) / "order.log"
+            launcher = make_fake_launcher(tmp, order_log)
+            env = dict(os.environ, FAKE_LAUNCHER_LOG=str(order_log))
+
+            res = self._run_shell(tmp, [
+                "--no-telemetry", "--mode", "smoke",
+                "--runs-dir", str(runs_dir),
+                "--bin-dir", bin_dir, "--examples-dir", ex_dir,
+                "--workloads", "kneighbor",
+                "--policies", "dynamic_threshold",
+                "--ranks", "1",
+                "--repetitions", "1",
+                "--launcher", launcher,
+            ], env=env)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+            # Mark the timed sample metadata as failed (exit_code=1).
+            manifest = json.loads((runs_dir / "comparative_manifest.json").read_text(encoding="utf-8"))
+            meta_files = [
+                Path(s["artifacts"]["meta_json"])
+                for s in manifest["samples"]
+                if s.get("timed")
+            ]
+            self.assertGreater(len(meta_files), 0)
+            for mf in meta_files:
+                data = json.loads(mf.read_text(encoding="utf-8"))
+                data["exit_code"] = 1
+                mf.write_text(json.dumps(data), encoding="utf-8")
+
+            before_calls = len(order_log.read_text(encoding="utf-8").splitlines())
+            res = self._run_shell(tmp, [
+                "--resume", "--no-telemetry", "--mode", "smoke",
+                "--runs-dir", str(runs_dir),
+                "--bin-dir", bin_dir, "--examples-dir", ex_dir,
+                "--workloads", "kneighbor",
+                "--policies", "dynamic_threshold",
+                "--ranks", "1",
+                "--repetitions", "1",
+                "--launcher", launcher,
+            ], env=env)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            after_calls = len(order_log.read_text(encoding="utf-8").splitlines())
+            self.assertGreater(after_calls, before_calls, "resume must rerun failed units")
+
+
 if __name__ == "__main__":
     unittest.main()
