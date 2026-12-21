@@ -48,6 +48,7 @@ SUMMARY_CSV_NAME = "comparative_summary.csv"
 SUMMARY_JSON_NAME = "comparative_summary.json"
 SAMPLES_CSV_NAME = "comparative_samples.csv"
 MANIFEST_JSON_NAME = "comparative_manifest.json"
+PROJECTIONS_NAME = "network_projections.csv"
 
 ALL_WORKLOADS: Tuple[str, ...] = ("his", "ocean", "lu", "map", "cardiac", "kneighbor", "leanmd")
 ALL_POLICIES: Tuple[str, ...] = (
@@ -1070,6 +1071,86 @@ def _compute_stats(values: Sequence[float]) -> Dict[str, Any]:
     }
 
 
+def _quantile(sorted_values: Sequence[float], q: float) -> Optional[float]:
+    """Linear-interpolation (type 7) quantile of an already-sorted sequence."""
+    n = len(sorted_values)
+    if n == 0:
+        return None
+    if n == 1:
+        return float(sorted_values[0])
+    h = (n - 1) * float(q)
+    lo = int(math.floor(h))
+    hi = int(math.ceil(h))
+    if lo == hi:
+        return float(sorted_values[lo])
+    return float(sorted_values[lo] + (h - lo) * (sorted_values[hi] - sorted_values[lo]))
+
+
+def _opt_float(value: Any) -> Optional[float]:
+    if value is None or value == "" or value == "NA":
+        return None
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def _opt_int(value: Any) -> Any:
+    f = _opt_float(value)
+    if f is None or not f.is_integer():
+        return value
+    return int(f)
+
+
+def _is_timed_sample(row: Dict[str, Any]) -> bool:
+    return str(row.get("phase", "")).lower() != "warmup" and str(row.get("timed", "")).lower() in ("1", "true", "yes")
+
+
+def _compute_group_stats(values: Sequence[Any]) -> Dict[str, Any]:
+    """Robust dispersion stats for one metric within one group.
+
+    Returns n, median, min, max, mad, iqr, p95 and stats_limited (True when
+    n < HEURISTIC_MIN_REPS). When stats_limited, iqr/p95/mad are omitted
+    (None) rather than overclaiming on small samples.
+    """
+    vals = [_opt_float(v) for v in values]
+    vals = [v for v in vals if v is not None]
+    n = len(vals)
+    limited = n < HEURISTIC_MIN_REPS
+    if n == 0:
+        return {
+            "n": 0, "median": None, "min": None, "max": None,
+            "mad": None, "iqr": None, "p95": None, "stats_limited": True,
+        }
+    s = sorted(vals)
+    median = _quantile(s, 0.5)
+    result: Dict[str, Any] = {
+        "n": n,
+        "median": round(median, 9),
+        "min": round(s[0], 9),
+        "max": round(s[-1], 9),
+        "mad": None,
+        "iqr": None,
+        "p95": None,
+        "stats_limited": bool(limited),
+    }
+    if not limited and n >= 2:
+        q1 = _quantile(s, 0.25)
+        q3 = _quantile(s, 0.75)
+        result["iqr"] = round(q3 - q1, 9)
+        result["p95"] = round(_quantile(s, 0.95), 9)
+        deviations = sorted(abs(v - median) for v in s)
+        result["mad"] = round(_quantile(deviations, 0.5), 9)
+    return result
+
+
+def _norm_bool(value: Any) -> bool:
+    if value is None:
+        return False
+    return str(value).strip().lower() in ("1", "true", "yes", "y", "t")
+
+
 def _build_grouped_summary(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     groups: Dict[Tuple[Any, ...], List[Dict[str, Any]]] = {}
     for rec in records:
@@ -1349,11 +1430,266 @@ def summarize_comparative_results(runs_dir: Any) -> Dict[str, Any]:
     }
 
 
+_MEASURED_METRICS: Tuple[str, ...] = (
+    "wall_time_s",
+    "peak_step_time_s",
+    "migration_count",
+    "bytes_moved",
+    "migration_time_s",
+)
+
+_PROJECTION_METRICS: Tuple[str, ...] = (
+    "t_projected_s",
+    "t_hockney_s",
+    "t_delta_raw_s",
+    "t_comm_modeled_s",
+    "t_projected_incremental_s",
+)
+
+
+def _sort_key(key: Tuple[Any, ...]) -> Tuple[str, ...]:
+    """Sort key that never raises on mixed int/str group keys."""
+    return tuple(str(x) for x in key)
+
+
+def _group_rows_by_keys(
+    rows: Sequence[Dict[str, Any]], key_cols: Sequence[str]
+) -> Dict[Tuple[Any, ...], List[Dict[str, Any]]]:
+    groups: Dict[Tuple[Any, ...], List[Dict[str, Any]]] = {}
+    for row in rows:
+        key = tuple(row.get(c) for c in key_cols)
+        groups.setdefault(key, []).append(row)
+    return groups
+
+
+def build_measured_groups(
+    samples: Sequence[Dict[str, Any]],
+    official_baseline_policy: str,
+    current_ref_side: Optional[str],
+) -> List[Dict[str, Any]]:
+    """Aggregate measured (measured_real) samples by
+    (ref_side, workload, policy, ranks, device) with per-metric stats and
+    numeric deltas/ratios vs dynamic_threshold and vs the current ref.
+
+    No winner/better/worse field is ever emitted.
+    """
+    timed = [r for r in samples if _is_timed_sample(r)]
+    normalized: List[Dict[str, Any]] = []
+    for r in timed:
+        nr = dict(r)
+        nr["ranks"] = _opt_int(nr.get("ranks"))
+        normalized.append(nr)
+    groups = _group_rows_by_keys(normalized, ("variant", "workload", "policy", "ranks", "device"))
+
+    medians: Dict[Tuple[Any, ...], Dict[str, Optional[float]]] = {}
+    for key, rows in groups.items():
+        medians[key] = {
+            m: _compute_group_stats([_opt_float(r.get(m)) for r in rows])["median"]
+            for m in _MEASURED_METRICS
+        }
+
+    out: List[Dict[str, Any]] = []
+    for key in sorted(groups.keys(), key=_sort_key):
+        variant, workload, policy, ranks, device = key
+        rows = groups[key]
+        for metric in _MEASURED_METRICS:
+            stats = _compute_group_stats([_opt_float(r.get(metric)) for r in rows])
+            median = stats["median"]
+
+            # Delta/ratio vs the official dynamic_threshold baseline on the same side.
+            dt_key = (variant, workload, official_baseline_policy, ranks, device)
+            dt_med = medians.get(dt_key, {}).get(metric)
+            if policy == official_baseline_policy:
+                d_dt, r_dt = 0.0, 1.0
+            elif dt_med is None or dt_med == 0:
+                d_dt, r_dt = None, None
+            else:
+                d_dt = round(median - dt_med, 9) if median is not None else None
+                r_dt = round(median / dt_med, 9) if median is not None else None
+
+            # Delta/ratio vs the current ref side's dynamic_threshold.
+            if current_ref_side and variant != current_ref_side:
+                cur_key = (current_ref_side, workload, official_baseline_policy, ranks, device)
+                cur_med = medians.get(cur_key, {}).get(metric)
+                if cur_med is None or cur_med == 0:
+                    d_cur, r_cur = None, None
+                else:
+                    d_cur = round(median - cur_med, 9) if median is not None else None
+                    r_cur = round(median / cur_med, 9) if median is not None else None
+            elif current_ref_side and variant == current_ref_side:
+                d_cur, r_cur = 0.0, 1.0
+            else:
+                d_cur, r_cur = None, None
+
+            out.append({
+                "group_kind": "measured",
+                "ref_side": variant,
+                "workload": workload,
+                "policy": policy,
+                "ranks": ranks,
+                "device": device,
+                "profile_name": "",
+                "metric": metric,
+                "value_domain": "measured_real",
+                **stats,
+                "delta_vs_dynamic_threshold_s": d_dt,
+                "ratio_vs_dynamic_threshold": r_dt,
+                "delta_vs_current_ref_s": d_cur,
+                "ratio_vs_current_ref": r_cur,
+            })
+    return out
+
+
+def build_projection_groups(
+    projections: Sequence[Dict[str, Any]],
+    current_ref_side: Optional[str],
+) -> List[Dict[str, Any]]:
+    """Aggregate modeled projections by
+    (ref_side, workload, policy, ranks, device, profile_name) with per-metric
+    stats plus t_delta_raw_s / clamped_to_zero awareness.
+
+    current_ref_side is accepted for signature symmetry but projections carry
+    no verdict vs ref (no winner/better/worse).
+    """
+    groups = _group_rows_by_keys(
+        projections, ("variant", "workload", "policy", "ranks", "device", "profile_name")
+    )
+    out: List[Dict[str, Any]] = []
+    for key in sorted(groups.keys(), key=_sort_key):
+        variant, workload, policy, ranks, device, profile_name = key
+        rows = groups[key]
+        for metric in _PROJECTION_METRICS:
+            stats = _compute_group_stats([_opt_float(r.get(metric)) for r in rows])
+            t_delta_vals = [_opt_float(r.get("t_delta_raw_s")) for r in rows]
+            clamped = [_norm_bool(r.get("clamped_to_zero")) for r in rows]
+            clamped_count = sum(1 for c in clamped if c)
+            out.append({
+                "group_kind": "projection",
+                "ref_side": variant,
+                "workload": workload,
+                "policy": policy,
+                "ranks": ranks,
+                "device": device,
+                "profile_name": profile_name,
+                "metric": metric,
+                "value_domain": "modeled",
+                **stats,
+                "t_delta_raw_s_median": _compute_group_stats(t_delta_vals)["median"],
+                "clamped_to_zero_count": clamped_count,
+                "clamped_to_zero_any": clamped_count > 0,
+            })
+    return out
+
+
+def build_comparative_summary(
+    runs_dir: Any,
+    current_ref_side: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Build comparative_summary.json/.csv from normalized artifacts.
+
+    Reads comparative_samples.csv (measured_real) and, when present,
+    network_projections.csv (modeled), joins projections to samples for
+    workload/policy/ranks/device, and aggregates both with median/MAD/IQR/
+    p95/min/max/n plus stats_limited (n < HEURISTIC_MIN_REPS). Emits numeric
+    deltas/ratios vs dynamic_threshold and vs the current ref. Never emits a
+    winner/better/worse field.
+    """
+    runs_path = Path(runs_dir)
+    manifest_path = runs_path / MANIFEST_JSON_NAME
+    manifest: Dict[str, Any] = {}
+    if manifest_path.is_file():
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    refs = manifest.get("refs", {}) or {}
+    official_baseline_policy = refs.get("official_baseline_policy", OFFICIAL_BASELINE_POLICY)
+    feedback_bias_note = manifest.get("feedback_bias_note", FEEDBACK_BIAS_NOTE)
+    boundary_note = manifest.get("boundary_note", BOUNDARY_NOTE)
+    environment_boundary = manifest.get("environment_boundary", ADR_0002_BOUNDARY_NOTE)
+
+    # Measured samples (measured_real).
+    samples: List[Dict[str, Any]] = []
+    sample_by_id: Dict[str, Dict[str, Any]] = {}
+    samples_path = runs_path / SAMPLES_CSV_NAME
+    if samples_path.is_file():
+        with samples_path.open(encoding="utf-8", newline="") as fh:
+            for row in csv.DictReader(fh):
+                sid = row.get("sample_id") or ""
+                sample_by_id[sid] = row
+                samples.append(row)
+
+    measured_groups = build_measured_groups(samples, official_baseline_policy, current_ref_side)
+
+    # Modeled projections (modeled), joined to samples for identity fields.
+    projections: List[Dict[str, Any]] = []
+    proj_path = runs_path / PROJECTIONS_NAME
+    if proj_path.is_file():
+        with proj_path.open(encoding="utf-8", newline="") as fh:
+            for row in csv.DictReader(fh):
+                sample = sample_by_id.get(row.get("sample_id"), {})
+                joined = dict(row)
+                joined["workload"] = sample.get("workload", "NA")
+                joined["policy"] = sample.get("policy", "NA")
+                joined["device"] = sample.get("device", "NA")
+                joined["ranks"] = _opt_int(sample.get("ranks"))
+                joined["variant"] = sample.get("variant", row.get("variant", "NA"))
+                projections.append(joined)
+    projection_groups = build_projection_groups(projections, current_ref_side)
+
+    all_groups = measured_groups + projection_groups
+
+    runs_path.mkdir(parents=True, exist_ok=True)
+    summary_json_path = runs_path / SUMMARY_JSON_NAME
+    summary_csv_path = runs_path / SUMMARY_CSV_NAME
+
+    csv_columns = [
+        "group_kind", "ref_side", "workload", "policy", "ranks", "device",
+        "profile_name", "metric", "value_domain",
+        "n", "median", "mad", "iqr", "p95", "min", "max", "stats_limited",
+        "delta_vs_dynamic_threshold_s", "ratio_vs_dynamic_threshold",
+        "delta_vs_current_ref_s", "ratio_vs_current_ref",
+        "t_delta_raw_s_median", "clamped_to_zero_count", "clamped_to_zero_any",
+    ]
+    with summary_csv_path.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=csv_columns, extrasaction="ignore")
+        writer.writeheader()
+        for g in all_groups:
+            writer.writerow(g)
+
+    summary: Dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
+        "runs_dir": str(runs_path),
+        "environment_boundary": environment_boundary,
+        "feedback_bias_note": feedback_bias_note,
+        "boundary_note": boundary_note,
+        "official_baseline_policy": official_baseline_policy,
+        "current_ref_side": current_ref_side,
+        "measured_groups": measured_groups,
+        "projection_groups": projection_groups,
+        "group_count": len(all_groups),
+        "measured_sample_count": len(samples),
+        "projection_sample_count": len(projections),
+        "summary_csv": str(summary_csv_path),
+        "summary_json": str(summary_json_path),
+    }
+    summary_json_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    return summary
+
+
 def _cmd_aggregate(args: argparse.Namespace) -> int:
     summary = aggregate_comparative_results(args.runs_dir)
     print(
         f"Aggregated {summary['timed_sample_count']} timed Unprofiled Repetition(s) "
         f"(excluded {summary['warmup_samples_excluded']} warm-up(s)) -> "
+        f"{summary['summary_csv']}, {summary['summary_json']}"
+    )
+    return 0
+
+
+def _cmd_summary(args: argparse.Namespace) -> int:
+    summary = build_comparative_summary(args.runs_dir, current_ref_side=args.current_ref_side)
+    print(
+        f"Built comparative summary: {summary['group_count']} group(s) "
+        f"({summary['measured_sample_count']} measured sample(s), "
+        f"{summary['projection_sample_count']} projection row(s)) -> "
         f"{summary['summary_csv']}, {summary['summary_json']}"
     )
     return 0
@@ -1488,6 +1824,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     agg_p = sub.add_parser("aggregate", help="Aggregate sample artifacts into comparative_summary.{csv,json}.")
     agg_p.add_argument("--runs-dir", required=True)
     agg_p.set_defaults(func=_cmd_aggregate)
+
+    sum_p = sub.add_parser("summary", help="Build comparative_summary.json/.csv with stats, deltas/ratios (no verdict).")
+    sum_p.add_argument("--runs-dir", required=True)
+    sum_p.add_argument("--current-ref-side", default=None, help="Ref side treated as the current ref (e.g. baseline).")
+    sum_p.set_defaults(func=_cmd_summary)
 
     args = parser.parse_args(argv)
     return args.func(args)
