@@ -102,6 +102,10 @@ std::vector<DevicePartition> Runtime::Impl::partitions_from_loads(const std::vec
         // partitions are allowed; the last partition also takes the elements
         // after the last whole unit.
         for (std::size_t i = 0; i + 1 < parts; ++i) {
+            if (allow_empty && (cumulative[i] >= 1.0f || cuts[i] == n)) {
+                cuts[i + 1] = n;
+                continue;
+            }
             const double raw = static_cast<double>(cumulative[i]) * static_cast<double>(total_units);
             const std::size_t min_cut = allow_empty ? (cuts[i] / unit) : (cuts[i] / unit + 1);
             const std::size_t max_cut = allow_empty ? total_units : (total_units - (parts - (i + 1)));
@@ -111,6 +115,10 @@ std::vector<DevicePartition> Runtime::Impl::partitions_from_loads(const std::vec
         // Fewer units than devices: cuts rounded down to the granularity (some
         // partitions are empty).
         for (std::size_t i = 0; i + 1 < parts; ++i) {
+            if (allow_empty && (cumulative[i] >= 1.0f || cuts[i] == n)) {
+                cuts[i + 1] = n;
+                continue;
+            }
             const double raw = static_cast<double>(cumulative[i]) * static_cast<double>(n);
             const std::size_t cut = (static_cast<std::size_t>(std::llround(raw)) / gran) * gran;
             cuts[i + 1] = std::clamp(cut, cuts[i], n);
