@@ -218,6 +218,9 @@ _BENIGN_THROTTLE_TOKENS = {
 }
 
 
+NVML_THROTTLE_REASON_GPU_IDLE_MASK = 0x1
+
+
 def _classify_throttle_reasons(throttle_raw: str) -> List[str]:
     """Extract active non-idle throttling reasons from clocks_throttle_reasons.active."""
     active: List[str] = []
@@ -227,7 +230,7 @@ def _classify_throttle_reasons(throttle_raw: str) -> List[str]:
         if not tok:
             continue
         if re.match(r"^0x[0-9a-fA-F]+$", tok):
-            if (int(tok, 16) & ~0x1) != 0 and tok not in seen:
+            if (int(tok, 16) & ~NVML_THROTTLE_REASON_GPU_IDLE_MASK) != 0 and tok not in seen:
                 seen.add(tok)
                 active.append(tok)
         elif tok.lower() not in _BENIGN_THROTTLE_TOKENS and tok not in seen:
@@ -940,11 +943,19 @@ def _cli_inspect_telemetry(telemetry_path: Path) -> int:
     summary = summarize_telemetry(telemetry_path)
     reasons = summary["active_throttle_reasons"]
     throttled = summary["throttling_detected"]
-    warning = (
-        f"WARNING: Active GPU clock throttling detected during Phase 3: {', '.join(reasons)}"
-        if throttled
-        else ""
-    )
+    probe_missing = False
+    if not throttled and summary.get("sample_count", 0) == 0 and telemetry_path.is_file():
+        probe_missing = "reason=probe_script_missing" in telemetry_path.read_text(
+            encoding="utf-8", errors="ignore"
+        )
+    if throttled:
+        warning = (
+            f"WARNING: Active GPU clock throttling detected: {', '.join(reasons)}"
+        )
+    elif probe_missing:
+        warning = "WARNING: Telemetry unavailable (probe script missing)."
+    else:
+        warning = ""
     print(summary["sample_count"])
     print("true" if throttled else "false")
     print(json.dumps(reasons))

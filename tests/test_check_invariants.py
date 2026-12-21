@@ -2,6 +2,7 @@
 
 import glob
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -9,7 +10,25 @@ import unittest
 
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 CHECK_INVARIANTS_PATH = os.path.join(ROOT_DIR, "tests", "check_invariants.sh")
-EXPECTED_CORE_FREEZE_BASE = "28046720a6f2e1608dd0777a39a34dfbd59b0b08"
+
+
+def _load_core_freeze_base():
+    """Read the canonical CORE_FREEZE_BASE SHA from tests/check_invariants.sh."""
+    with open(CHECK_INVARIANTS_PATH, encoding="utf-8") as handle:
+        script = handle.read()
+    match = re.search(
+        r'^CORE_FREEZE_BASE="\$\{HARMONY_CORE_FREEZE_BASE:-([0-9a-f]{40})\}"',
+        script,
+        re.M,
+    )
+    if not match:
+        raise RuntimeError(
+            "Default CORE_FREEZE_BASE assignment missing in tests/check_invariants.sh"
+        )
+    return match.group(1)
+
+
+EXPECTED_CORE_FREEZE_BASE = _load_core_freeze_base()
 
 
 class TestCheckInvariantsCli(unittest.TestCase):

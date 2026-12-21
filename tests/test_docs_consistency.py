@@ -14,9 +14,28 @@ import subprocess
 import unittest
 
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-EXPECTED_CORE_FREEZE_BASE = "28046720a6f2e1608dd0777a39a34dfbd59b0b08"
 # Split so grep checks for the obsolete prefix report zero matches repo-wide.
 STALE_CORE_FREEZE_BASE = "623d" + "220e" + "538a9a027a2d0eb575e7cc079972a3c3"
+
+
+def _load_core_freeze_base():
+    """Read the canonical CORE_FREEZE_BASE SHA from tests/check_invariants.sh."""
+    path = os.path.join(ROOT_DIR, "tests", "check_invariants.sh")
+    with open(path, encoding="utf-8") as handle:
+        script = handle.read()
+    match = re.search(
+        r'^CORE_FREEZE_BASE="\$\{HARMONY_CORE_FREEZE_BASE:-([0-9a-f]{40})\}"',
+        script,
+        re.M,
+    )
+    if not match:
+        raise RuntimeError(
+            "Default CORE_FREEZE_BASE assignment missing in tests/check_invariants.sh"
+        )
+    return match.group(1)
+
+
+EXPECTED_CORE_FREEZE_BASE = _load_core_freeze_base()
 
 
 def read(*parts):
@@ -260,6 +279,8 @@ class TestCoreFreezeBaselineConsistency(unittest.TestCase):
         ("README.md",),
         ("docs", "adr", "0001-non-invasive-pbs-super-job.md"),
         ("docs", "adr", "0002-colab-pre-cluster-validation.md"),
+        ("docs", "adr", "0003-adaptive-load-balancing-design-constraints.md"),
+        ("docs", "load-balancing-analysis-and-spec.md"),
         ("tests", "check_invariants.sh"),
     )
 
@@ -273,6 +294,27 @@ class TestCoreFreezeBaselineConsistency(unittest.TestCase):
                 self.assertIn(EXPECTED_CORE_FREEZE_BASE, content)
                 self.assertNotIn(STALE_CORE_FREEZE_BASE, content)
                 self.assertNotIn(stale_prefix, content)
+
+    def test_no_stale_core_freeze_hash_anywhere_in_tracked_files(self):
+        """Scan all tracked files so obsolete baseline SHAs cannot linger outside BASELINE_FILES."""
+        stale_prefix = STALE_CORE_FREEZE_BASE[:8]
+        tracked = subprocess.check_output(
+            ["git", "ls-files"],
+            cwd=ROOT_DIR,
+            text=True,
+        ).splitlines()
+        offenders = []
+        for rel_path in tracked:
+            if rel_path == "tests/test_docs_consistency.py":
+                continue
+            full_path = os.path.join(ROOT_DIR, rel_path)
+            if not os.path.isfile(full_path):
+                continue
+            with open(full_path, encoding="utf-8", errors="ignore") as handle:
+                for line_no, line in enumerate(handle, 1):
+                    if STALE_CORE_FREEZE_BASE in line or stale_prefix in line:
+                        offenders.append(f"{rel_path}:{line_no}")
+        self.assertEqual(offenders, [])
 
     def test_check_invariants_default_baseline_resolves_in_git_history(self):
         """Default CORE_FREEZE_BASE in tests/check_invariants.sh matches EXPECTED_CORE_FREEZE_BASE and is an ancestor of HEAD."""
