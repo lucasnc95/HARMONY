@@ -2,7 +2,7 @@
 
 To resolve severe dynamic load-balancing regressions on spatially localized workloads (`cardiac` 2-node dynamic slowdown from `192.81 s` to `331.45 s`), eliminate zero-cost intra-rank PCIe migration defects on single-node and hybrid-node runs, and remove brittle manual tuning parameters (`interval`, `threshold`, external `profiling_file`), future Layer 1 evolution of HARMONY's automatic balancer (`namespace harmony`) will follow a closed-loop **elasticity-guarded, coherence-bounded, AIMD-scheduled cost-benefit model** as specified in [`docs/load-balancing-analysis-and-spec.md`](../load-balancing-analysis-and-spec.md). Temporal capacity extrapolation, unsynchronized per-step host-timer triggers, and unbounded remaining-iteration gain amortization are explicitly rejected.
 
-> **Relationship to ADR-0001**: Per [`docs/adr/0001-non-invasive-pbs-super-job.md`](./0001-non-invasive-pbs-super-job.md), following the authorized Layer 1 adaptive load-balancing implementation (#26: #27–#30, #55), `include/harmony/` and `src/` are re-sealed and 100% frozen against baseline `858432d9d1736fa9ebb52c6caf43fdb09f695580` (superseding `4b53488899c8697c257f08fb3b22693da2b4c4ef`) for all Layer 2 evaluation harnesses.
+> **Relationship to ADR-0001**: Per [`docs/adr/0001-non-invasive-pbs-super-job.md`](./0001-non-invasive-pbs-super-job.md), following the authorized Layer 1 adaptive load-balancing implementation (#26: #27–#30, #55) and PR #34 review fixes, `include/harmony/` and `src/` are re-sealed and 100% frozen against baseline `d28117ab2b8991c20bd3f850a4933410a7626c54` (superseding `858432d9d1736fa9ebb52c6caf43fdb09f695580` and `4b53488899c8697c257f08fb3b22693da2b4c4ef`) for all Layer 2 evaluation harnesses.
 
 ## Status
 
@@ -40,3 +40,7 @@ Empirical evaluation across five multi-device benchmarks (`his`, `ocean`, `lu`, 
 ## Amendment (2026-12-20)
 
 Promoted from `proposed` to `accepted` after landing the authorized Issue #26 (#27–#32, #55) Layer 1 runtime and comparative Pre-Cluster Validation updates. Sealed the post-Layer-1 frozen runtime core baseline at `858432d9d1736fa9ebb52c6caf43fdb09f695580` (superseding `4b53488899c8697c257f08fb3b22693da2b4c4ef`). Offline C++ MPI (`-np 1`/`-np 2`), Python unit/CLI tests, and Colab comparative dry-run checks passed; multi-node PBS cluster performance remains **Unverified**.
+
+## Amendment (2026-12-21)
+
+Following PR #34 code-review Layer 1 fixes (`src/impl/balancing.cpp`, `src/impl/execution.cpp`) for directional cooldown preservation, EWMA intercept upward recovery, and early skew-watchdog no-op window backoff (plus regression tests in `tests/test_adaptive_balance.cpp` and `tests/test_migration_cost.cpp`), re-sealed the frozen runtime core baseline at `d28117ab2b8991c20bd3f850a4933410a7626c54` (superseding `858432d9d1736fa9ebb52c6caf43fdb09f695580`). Multi-node PBS cluster performance remains **Unverified**.

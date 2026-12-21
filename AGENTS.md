@@ -15,7 +15,7 @@ This is a single-context repository (`GLOSSARY.md` + `docs/adr/` at the repo roo
 ### Runtime layout & core freeze
 
 - Public runtime API headers live under `include/harmony/` (`namespace harmony`) and implementation sources under `src/`, compiled into `lib/libharmony.a`, `bin/`, and `tests/bin/` via `./build.sh all`.
-- Layer 2 evaluation and validation harnesses (`job_harmony_super.pbs`, `benchmarks/`, `colab/`) MUST NOT modify any files under `include/harmony/` or `src/` (frozen against baseline `858432d9d1736fa9ebb52c6caf43fdb09f695580`).
+- Layer 2 evaluation and validation harnesses (`job_harmony_super.pbs`, `benchmarks/`, `colab/`) MUST NOT modify any files under `include/harmony/` or `src/` (frozen against baseline `d28117ab2b8991c20bd3f850a4933410a7626c54`).
 
 ### Coding standards & review
 
@@ -28,3 +28,7 @@ Run `bash tests/check_invariants.sh` to verify frozen runtime core invariants, C
 ## Amendment (2026-12-20)
 
 - Following authorized Issue #26 (#27–#32, #55) Layer 1 runtime updates (`include/harmony/`, `src/`), driver update (`benchmarks/benchmark_common.hpp`), and Colab Pre-Cluster Validation updates, the frozen runtime core baseline enforced by `tests/check_invariants.sh` is re-sealed at `858432d9d1736fa9ebb52c6caf43fdb09f695580` (superseding `4b53488899c8697c257f08fb3b22693da2b4c4ef`).
+
+## Amendment (2026-12-21)
+
+- Following PR #34 code-review Layer 1 fixes (`src/impl/balancing.cpp`, `src/impl/execution.cpp`) for directional cooldown preservation, EWMA intercept upward recovery, and early skew-watchdog no-op window backoff (plus regression tests in `tests/test_adaptive_balance.cpp` and `tests/test_migration_cost.cpp`), the frozen runtime core baseline enforced by `tests/check_invariants.sh` is re-sealed at `d28117ab2b8991c20bd3f850a4933410a7626c54` (superseding `858432d9d1736fa9ebb52c6caf43fdb09f695580`).
