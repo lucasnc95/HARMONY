@@ -1101,8 +1101,12 @@ void record_boundary_cooldown(const std::vector<DevicePartition>& from_parts,
                               std::vector<std::size_t>& cooldown_until) {
     const std::size_t n = from_parts.size();
     if (n < 2 || to_parts.size() != n) return;
-    cooldown_dir.assign(n - 1, 0);
-    cooldown_until.assign(n - 1, 0);
+    if (cooldown_dir.size() != n - 1) {
+        cooldown_dir.assign(n - 1, 0);
+    }
+    if (cooldown_until.size() != n - 1) {
+        cooldown_until.assign(n - 1, 0);
+    }
     std::size_t from_cut = 0;
     std::size_t to_cut = 0;
     for (std::size_t b = 0; b + 1 < n; ++b) {
@@ -2035,7 +2039,9 @@ void Runtime::Impl::update_migration_cost_model(std::size_t critical_bytes,
         return;
     }
 
-    const double sample_b = std::min(migration_sync_latency_, sync_cap);
+    // Cap sample intercept at default per-field sync latency and sync_cap so the
+    // EWMA intercept can recover upward after a tiny/fast transfer.
+    const double sample_b = std::min(kDefaultFieldSyncLatencySeconds, sync_cap);
     const double sample_m = std::max(0.0, migration_seconds - sample_b * fields_d) / bytes_d;
     migration_sync_latency_ =
         (1.0 - kMigrationEwmaAlpha) * migration_sync_latency_ + kMigrationEwmaAlpha * sample_b;

@@ -248,6 +248,62 @@ void test_multirank_hybrid_bottleneck_and_field_sync_latency(int argc, char** ar
     assert(cost_2fields > cost_1field);
 }
 
+void test_ewma_intercept_recovers_upward_after_fast_sample(int argc, char** argv) {
+    int rank = 0;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    rt.set_simulated_devices_count(2);
+
+    constexpr std::size_t kElems = 100000;
+    rt.set_partition({kElems, 1, sizeof(float), 1});
+    auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::dynamic_profiled;
+    policy.interval = 1;
+    policy.warmup = 0;
+    policy.total_iterations = 10;
+    policy.profiling_file = "";
+
+    auto step = rt.step("ewma_intercept_recovery")
+                    .with_balance(policy)
+                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                    .build();
+
+    rt.start_timing();
+    // Sample 1: tiny fast transfer (10 us) clamps sync_cap = 1 us -> migration_sync_latency_ = 1 us.
+    rt.set_simulated_migration_seconds(1.0e-5);
+    rt.rebalance_to({0.75f, 1.0f});
+
+    // Samples 2-5: slower transfers (1 ms) allow sync_cap = 100 us so the EWMA intercept
+    // must recover upward toward 100 us instead of remaining latched at 1 us.
+    rt.set_simulated_migration_seconds(1.0e-3);
+    rt.rebalance_to({0.50f, 1.0f});
+    rt.rebalance_to({0.75f, 1.0f});
+    rt.rebalance_to({0.50f, 1.0f});
+    rt.rebalance_to({0.75f, 1.0f});
+    rt.rebalance_to({0.50f, 1.0f});
+    rt.clear_simulated_migration_seconds();
+
+    // Small proposed move (~0.5% of kElems = 500 floats = 2000 bytes, ~2% of calibration volume).
+    // With recovered intercept (~94 us), predicted cost is ~110 us; if latched at 1 us, ~20 us.
+    rt.set_simulated_times({0.505, 0.495});
+    rt.execute(step);
+    rt.stop_timing();
+
+    const auto report = rt.timing_report();
+    assert(!report.balance.empty());
+    const double predicted_cost = parse_cost_seconds(report.balance.back().reason);
+    if (rank == 0) {
+        std::cout << "  [ewma_intercept_recovery] predicted_cost=" << predicted_cost
+                  << " reason='" << report.balance.back().reason << "'\n";
+    }
+    assert(predicted_cost > 6.0e-5);
+}
+
 void test_profiling_file_fallback_before_first_transfer(int argc, char** argv) {
     int rank = 0;
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
@@ -320,6 +376,7 @@ int main(int argc, char** argv) {
 
     test_single_rank_pcie_cost_rejects_spurious_migration(argc, argv);
     test_simulated_migration_seconds_and_online_ewma_calibration(argc, argv);
+    test_ewma_intercept_recovers_upward_after_fast_sample(argc, argv);
     test_multirank_hybrid_bottleneck_and_field_sync_latency(argc, argv);
     test_profiling_file_fallback_before_first_transfer(argc, argv);
 

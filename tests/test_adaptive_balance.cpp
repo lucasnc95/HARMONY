@@ -488,6 +488,90 @@ void test_circuit_breaker_rollback_and_directional_cooldown(int argc, char** arg
               << " | it35=" << report.balance[2].reason << ")\n";
 }
 
+void test_rollback_cooldown_preserves_unrelated_boundary_cooldown(int argc, char** argv) {
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    rt.set_simulated_devices_count(3);
+
+    constexpr std::size_t kElems = 60000;
+    rt.set_partition({kElems, 1, sizeof(float), 1});
+    auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::adaptive;
+    policy.warmup = 5;
+    policy.total_iterations = 200;
+
+    auto step = rt.step("adaptive_cooldown_preserve")
+                    .with_balance(policy)
+                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                    .build();
+
+    rt.start_timing();
+    // Check 1 (it=5, W=5): 1/t ratios 1:3:2 -> shares 1/6, 3/6, 2/6.
+    // Boundary 0 moves left (-1); boundary 1 remains fixed at 40000.
+    rt.set_simulated_times({0.300, 0.100, 0.150});
+    for (int it = 1; it <= 5; ++it) rt.execute(step);
+
+    // Check 2 (it=15, W=10): dev 1 spikes -> rollback #1 sets cooldown on boundary 0 (-1, until it=79).
+    rt.set_simulated_times({0.040, 0.800, 0.040});
+    for (int it = 6; it <= 15; ++it) rt.execute(step);
+
+    // Check 3 (it=35, W=20): 1/t ratios 2:3:1 -> shares 2/6, 3/6, 1/6.
+    // Boundary 0 stays at 20000 (not blocked); boundary 1 moves right (+1).
+    rt.set_simulated_times({0.600, 0.400, 1.200});
+    for (int it = 16; it <= 35; ++it) rt.execute(step);
+
+    // Check 4 (it=43, W=8): dev 1 spikes -> rollback #2 moves boundary 1 only,
+    // recording cooldown on boundary 1 (+1, until it=107) while preserving boundary 0's cooldown.
+    rt.set_simulated_times({0.040, 0.800, 0.040});
+    for (int it = 36; it <= 43; ++it) rt.execute(step);
+
+    // Check 5 (it=59, W=16 < 79): replay move 1 (boundary 0 wants left, -1).
+    // Preserved cooldown on boundary 0 must block this move.
+    rt.set_simulated_times({0.960, 0.320, 0.480});
+    for (int it = 44; it <= 59; ++it) rt.execute(step);
+    rt.stop_timing();
+
+    const auto report = rt.timing_report();
+    assert(report.balance.size() == 5);
+    const auto initial_layout = report.balance[0].elements_before;
+    assert(initial_layout[0] == 20000 && initial_layout[1] == 20000 && initial_layout[2] == 20000);
+
+    // Move 1 moved boundary 0 only.
+    assert(report.balance[0].applied);
+    assert(report.balance[0].elements_after[0] < 20000);
+    assert(report.balance[0].elements_after[2] == 20000);
+
+    // Rollback 1 restored initial layout.
+    assert(report.balance[1].iteration == 15);
+    assert(report.balance[1].applied);
+    assert(report.balance[1].elements_after == initial_layout);
+    assert(report.balance[1].reason.find("rollback") != std::string::npos);
+
+    // Move 2 moved boundary 1 only (boundary 0 remained at 20000).
+    assert(report.balance[2].iteration == 35);
+    assert(report.balance[2].applied);
+    assert(report.balance[2].elements_after[0] == 20000);
+    assert(report.balance[2].elements_after[2] < 20000);
+
+    // Rollback 2 restored initial layout.
+    assert(report.balance[3].iteration == 43);
+    assert(report.balance[3].applied);
+    assert(report.balance[3].elements_after == initial_layout);
+    assert(report.balance[3].reason.find("rollback") != std::string::npos);
+
+    // Boundary 0's cooldown (until it=79) must still be active at it=59.
+    assert(report.balance[4].iteration == 59);
+    assert(!report.balance[4].applied);
+    assert(report.balance[4].elements_after == initial_layout);
+    assert(report.balance[4].reason.find("cooldown") != std::string::npos);
+
+    assert_vector_equal_across_ranks(report.balance[4].elements_after, rt.communicator());
+    std::cout << "  [cooldown_preserves_unrelated] OK (it59=" << report.balance[4].reason << ")\n";
+}
+
 void test_marginal_elasticity_guard_damps_weak_elasticity(int argc, char** argv) {
     auto rt = harmony::Runtime::create(argc, argv);
     rt.set_verbose(false);
@@ -878,6 +962,7 @@ int main(int argc, char** argv) {
     test_optional_skew_watchdog_debounce_and_mpi_bor(argc, argv);
     test_marginal_elasticity_guard_prevents_wavefront_starvation(argc, argv);
     test_circuit_breaker_rollback_and_directional_cooldown(argc, argv);
+    test_rollback_cooldown_preserves_unrelated_boundary_cooldown(argc, argv);
     test_marginal_elasticity_guard_damps_weak_elasticity(argc, argv);
     test_uniform_workload_elasticity_unaffected(argc, argv);
     test_post_warmup_under_relaxation_damping(argc, argv);
