@@ -21,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -92,7 +93,7 @@ static int parse_size_arg(const char *val, size_t min_val, size_t *out) {
     return 0;
 }
 
-static int find_opencl_device(cl_platform_id *out_plat, cl_device_id *out_dev, int *out_is_gpu) {
+static int find_opencl_device(const char *target_type, cl_platform_id *out_plat, cl_device_id *out_dev, int *out_is_gpu) {
     cl_uint num_platforms = 0;
     cl_int err = clGetPlatformIDs(0, NULL, &num_platforms);
     if (err != CL_SUCCESS || num_platforms == 0) {
@@ -108,25 +109,51 @@ static int find_opencl_device(cl_platform_id *out_plat, cl_device_id *out_dev, i
         return -1;
     }
 
+    int check_gpu = (!target_type || strcasecmp(target_type, "all") == 0 || strcasecmp(target_type, "gpu") == 0);
+    int check_cpu = (!target_type || strcasecmp(target_type, "all") == 0 || strcasecmp(target_type, "cpu") == 0);
+
     int found = 0;
-    for (cl_uint i = 0; i < num_platforms && !found; ++i) {
-        cl_device_id dev = NULL;
-        if (clGetDeviceIDs(platforms[i], CL_DEVICE_TYPE_GPU, 1, &dev, NULL) == CL_SUCCESS && dev) {
-            *out_plat = platforms[i];
-            *out_dev = dev;
-            *out_is_gpu = 1;
-            found = 1;
+    if (check_gpu) {
+        for (cl_uint i = 0; i < num_platforms && !found; ++i) {
+            cl_device_id dev = NULL;
+            if (clGetDeviceIDs(platforms[i], CL_DEVICE_TYPE_GPU, 1, &dev, NULL) == CL_SUCCESS && dev) {
+                *out_plat = platforms[i];
+                *out_dev = dev;
+                *out_is_gpu = 1;
+                found = 1;
+            }
         }
     }
-    for (cl_uint i = 0; i < num_platforms && !found; ++i) {
-        cl_device_id dev = NULL;
-        if (clGetDeviceIDs(platforms[i], CL_DEVICE_TYPE_CPU, 1, &dev, NULL) == CL_SUCCESS && dev) {
-            *out_plat = platforms[i];
-            *out_dev = dev;
-            *out_is_gpu = 0;
-            found = 1;
+    if (!found && check_cpu) {
+        for (cl_uint i = 0; i < num_platforms && !found; ++i) {
+            cl_device_id dev = NULL;
+            if (clGetDeviceIDs(platforms[i], CL_DEVICE_TYPE_CPU, 1, &dev, NULL) == CL_SUCCESS && dev) {
+                *out_plat = platforms[i];
+                *out_dev = dev;
+                *out_is_gpu = 0;
+                found = 1;
+            }
         }
     }
+    if (!found && (!target_type || strcasecmp(target_type, "all") == 0)) {
+        for (cl_uint i = 0; i < num_platforms && !found; ++i) {
+            cl_device_id dev = NULL;
+            if (clGetDeviceIDs(platforms[i], CL_DEVICE_TYPE_ALL, 1, &dev, NULL) == CL_SUCCESS && dev) {
+                *out_plat = platforms[i];
+                *out_dev = dev;
+                *out_is_gpu = 0;
+                found = 1;
+            }
+        }
+    }
+
+    if (found) {
+        cl_device_type dtype = 0;
+        if (clGetDeviceInfo(*out_dev, CL_DEVICE_TYPE, sizeof(dtype), &dtype, NULL) == CL_SUCCESS) {
+            *out_is_gpu = (dtype & CL_DEVICE_TYPE_GPU) ? 1 : 0;
+        }
+    }
+
     free(platforms);
     return found ? 0 : -1;
 }
@@ -171,6 +198,7 @@ int main(int argc, char **argv) {
     size_t transfer_bytes = 16u * 1024u * 1024u;
     size_t fs_bytes = 16u * 1024u * 1024u;
     const char *fs_dir = "/tmp";
+    const char *device_type = "all";
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--warmup") == 0 && i + 1 < argc) {
@@ -200,10 +228,18 @@ int main(int argc, char **argv) {
             }
         } else if (strcmp(argv[i], "--fs-dir") == 0 && i + 1 < argc) {
             fs_dir = argv[++i];
+        } else if (strcmp(argv[i], "--device-type") == 0 && i + 1 < argc) {
+            device_type = argv[++i];
+            if (strcasecmp(device_type, "gpu") != 0 &&
+                strcasecmp(device_type, "cpu") != 0 &&
+                strcasecmp(device_type, "all") != 0) {
+                emit_fatal("Invalid --device-type value (must be gpu, cpu, or all)");
+                return 0;
+            }
         } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
             fprintf(stderr,
                     "Usage: %s [--warmup N] [--repetitions N] [--transfer-bytes B] "
-                    "[--launch-iters N] [--fs-bytes B] [--fs-dir PATH]\n",
+                    "[--launch-iters N] [--fs-bytes B] [--fs-dir PATH] [--device-type gpu|cpu|all]\n",
                     argv[0]);
             return 0;
         } else {
@@ -237,7 +273,7 @@ int main(int argc, char **argv) {
     char plat_ver[256] = "unknown";
     char dev_name[256] = "unknown";
 
-    if (find_opencl_device(&plat, &dev, &is_gpu) != 0) {
+    if (find_opencl_device(device_type, &plat, &dev, &is_gpu) != 0) {
         emit_fatal("No OpenCL platform/device found");
         goto cleanup;
     }
@@ -484,6 +520,7 @@ int main(int argc, char **argv) {
     printf("    \"fs_bytes\": %zu,\n", fs_bytes);
     printf("    \"launch_iters\": %d,\n", launch_iters);
     fputs("    \"fs_dir\": ", stdout); json_escape(fs_dir, stdout); fputs(",\n", stdout);
+    fputs("    \"target_device_type\": ", stdout); json_escape(device_type, stdout); fputs(",\n", stdout);
     fputs("    \"opencl_stack\": ", stdout); json_escape(plat_name, stdout); fputs(",\n", stdout);
     fputs("    \"platform_version\": ", stdout); json_escape(plat_ver, stdout); fputs(",\n", stdout);
     fputs("    \"device_name\": ", stdout); json_escape(dev_name, stdout); fputs(",\n", stdout);
