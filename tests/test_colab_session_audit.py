@@ -605,3 +605,191 @@ class TestReviewRegressions(unittest.TestCase):
                 "version": "OpenCL 3.0 CUDA 13.0.84",
                 "devices": [{"name": "Tesla T4", "type": "GPU"}],
             }])
+
+    def test_collect_inventory_heterogeneous_opencl_gpu_and_cpu(self):
+        """Issue #51: Probe OpenCL CPU devices alongside GPU devices gracefully."""
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            fake_smi = td_path / "fake_smi"
+            fake_smi.write_text("#!/bin/sh\necho 'Tesla T4, 580.82.07, 15360, 7.5'\n", encoding="utf-8")
+            fake_smi.chmod(0o755)
+            fake_clinfo = td_path / "fake_clinfo"
+            fake_clinfo.write_text(
+                "#!/bin/sh\n"
+                "if [ \"$1\" = \"-l\" ]; then\n"
+                "  echo 'Platform #0: NVIDIA CUDA'\n"
+                "  echo ' `-- Device #0: Tesla T4'\n"
+                "  echo 'Platform #1: Portable Computing Language'\n"
+                "  echo ' `-- Device #0: pthread-cpu'\n"
+                "else\n"
+                "  echo '  Platform Name                                   NVIDIA CUDA'\n"
+                "  echo '  Platform Version                                OpenCL 3.0 CUDA 13.0.84'\n"
+                "  echo '  Device Name                                     Tesla T4'\n"
+                "  echo '  Device Type                                     GPU'\n"
+                "  echo '  Platform Name                                   Portable Computing Language'\n"
+                "  echo '  Platform Version                                OpenCL 3.0 PoCL 5.0'\n"
+                "  echo '  Device Name                                     pthread-cpu'\n"
+                "  echo '  Device Type                                     CPU'\n"
+                "fi\n",
+                encoding="utf-8",
+            )
+            fake_clinfo.chmod(0o755)
+            fake_mpi = td_path / "fake_mpi"
+            fake_mpi.write_text("#!/bin/sh\necho 'Open MPI 4.1.6'\n", encoding="utf-8")
+            fake_mpi.chmod(0o755)
+
+            inv = sa.collect_inventory({
+                sa.NVIDIA_SMI_ENV: str(fake_smi),
+                sa.CLINFO_ENV: str(fake_clinfo),
+                sa.MPICC_ENV: str(fake_mpi),
+                sa.MPIRUN_ENV: str(fake_mpi),
+            })
+            opencl = inv["opencl"]
+            self.assertTrue(opencl["available"])
+            self.assertEqual(len(opencl["platforms"]), 2)
+            self.assertEqual(opencl["platforms"][0]["name"], "NVIDIA CUDA")
+            self.assertEqual(opencl["platforms"][0]["devices"], [{"name": "Tesla T4", "type": "GPU"}])
+            self.assertEqual(opencl["platforms"][1]["name"], "Portable Computing Language")
+            self.assertEqual(opencl["platforms"][1]["devices"], [{"name": "pthread-cpu", "type": "CPU"}])
+
+            # Check flat devices, gpu_devices, and cpu_devices lists
+            self.assertEqual(len(opencl["devices"]), 2)
+            self.assertEqual(len(opencl["gpu_devices"]), 1)
+            self.assertEqual(opencl["gpu_devices"][0]["name"], "Tesla T4")
+            self.assertEqual(opencl["gpu_devices"][0]["type"], "GPU")
+            self.assertEqual(len(opencl["cpu_devices"]), 1)
+            self.assertEqual(opencl["cpu_devices"][0]["name"], "pthread-cpu")
+            self.assertEqual(opencl["cpu_devices"][0]["type"], "CPU")
+
+            # Verify evaluation with both GPU and CPU OpenCL devices passes without hard failure
+            micro = {
+                "meta": {"warmup": 1, "repetitions": 5, "device_type": "GPU", "opencl_stack": "NVIDIA CUDA"},
+            }
+            for k in sa.MICROBENCH_KEYS:
+                micro[k] = {"samples": [100.0, 100.5, 99.5, 100.2, 100.1]}
+            reasons = sa._hard_failures(inv, micro)
+            self.assertEqual(reasons, [])
+
+    def test_collect_inventory_parses_device_type_before_device_name(self):
+        """Issue #51: clinfo printing Device Type before Device Name should be parsed correctly."""
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            fake_smi = td_path / "fake_smi"
+            fake_smi.write_text("#!/bin/sh\necho 'Tesla T4, 580.82.07, 15360, 7.5'\n", encoding="utf-8")
+            fake_smi.chmod(0o755)
+            fake_clinfo = td_path / "fake_clinfo"
+            fake_clinfo.write_text(
+                "#!/bin/sh\n"
+                "if [ \"$1\" = \"-l\" ]; then\n"
+                "  echo 'Platform #0: Portable Computing Language'\n"
+                "else\n"
+                "  echo '  Platform Name                                   Portable Computing Language'\n"
+                "  echo '  Platform Version                                OpenCL 3.0 PoCL 5.0'\n"
+                "  echo '  Device Type                                     CPU'\n"
+                "  echo '  Device Name                                     pthread-cpu'\n"
+                "fi\n",
+                encoding="utf-8",
+            )
+            fake_clinfo.chmod(0o755)
+            fake_mpi = td_path / "fake_mpi"
+            fake_mpi.write_text("#!/bin/sh\necho 'Open MPI 4.1.6'\n", encoding="utf-8")
+            fake_mpi.chmod(0o755)
+
+            inv = sa.collect_inventory({
+                sa.NVIDIA_SMI_ENV: str(fake_smi),
+                sa.CLINFO_ENV: str(fake_clinfo),
+                sa.MPICC_ENV: str(fake_mpi),
+                sa.MPIRUN_ENV: str(fake_mpi),
+            })
+            opencl = inv["opencl"]
+            self.assertEqual(opencl["platforms"][0]["devices"], [{"name": "pthread-cpu", "type": "CPU"}])
+            self.assertEqual(len(opencl["cpu_devices"]), 1)
+            self.assertEqual(opencl["cpu_devices"][0]["type"], "CPU")
+
+    def test_opencl_probe_passes_device_type_flag(self):
+        """Issue #51: Probe accepts --device-type argument and env var."""
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            probe = td_path / "probe.py"
+            probe.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, sys\n"
+                "args = sys.argv[1:]\n"
+                "dtype = None\n"
+                "if '--device-type' in args:\n"
+                "    dtype = args[args.index('--device-type') + 1]\n"
+                "print(json.dumps({'meta': {'captured_device_type': dtype}}))\n",
+                encoding="utf-8",
+            )
+            probe.chmod(0o755)
+
+            # Test explicit parameter
+            out_cpu = sa.run_opencl_microbenchmark_probe(
+                {sa.OPENCL_PROBE_ENV: str(probe)},
+                device_type="cpu",
+            )
+            self.assertEqual(out_cpu["meta"]["captured_device_type"], "cpu")
+
+            # Test env var override
+            out_gpu = sa.run_opencl_microbenchmark_probe({
+                sa.OPENCL_PROBE_ENV: str(probe),
+                sa.OPENCL_DEVICE_TYPE_ENV: "gpu",
+            })
+            self.assertEqual(out_gpu["meta"]["captured_device_type"], "gpu")
+
+    def test_diff_profiles_detects_microbench_device_type_change(self):
+        """Issue #51: diff_profiles reports when microbenchmark device type changes."""
+        inv = _base_inventory()
+        micro1 = {
+            "meta": {"warmup": 1, "repetitions": 5, "device_type": "GPU", "opencl_stack": "NVIDIA CUDA"},
+        }
+        for k in sa.MICROBENCH_KEYS:
+            micro1[k] = {"samples": [100.0, 100.5, 99.5, 100.2, 100.1]}
+        prof1 = sa.build_profile(inventory=inv, microbenchmarks=micro1)
+
+        micro2 = {
+            "meta": {"warmup": 1, "repetitions": 5, "device_type": "CPU", "opencl_stack": "NVIDIA CUDA"},
+        }
+        for k in sa.MICROBENCH_KEYS:
+            micro2[k] = {"samples": [100.0, 100.5, 99.5, 100.2, 100.1]}
+        prof2 = sa.build_profile(inventory=inv, microbenchmarks=micro2)
+
+        diff = sa.diff_profiles(prof1, prof2)
+        self.assertFalse(diff["compatible_for_relative_compare"])
+        self.assertTrue(any("device type differs" in n.lower() for n in diff["notes"]))
+
+    def test_builtin_opencl_probe_forwards_device_type(self):
+        """Issue #51: Builtin probe execution forwards --device-type to compiled binary."""
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            fake_cc = td_path / "fake_cc.py"
+            fake_cc.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, pathlib, sys\n"
+                "args = sys.argv[1:]\n"
+                "out = pathlib.Path(args[args.index('-o') + 1])\n"
+                "out.write_text("
+                "'#!/usr/bin/env python3\\n"
+                "import json, sys\\n"
+                "args = sys.argv[1:]\\n"
+                "dtype = args[args.index(\"--device-type\") + 1] if \"--device-type\" in args else \"none\"\\n"
+                "payload = {\"meta\": {\"probe\": \"builtin:colab/opencl_microbench.c\", \"device_type\": dtype, \"warmup\": 1, \"repetitions\": 1}}\\n"
+                "print(json.dumps(payload))\\n"
+                "')\n"
+                "out.chmod(0o755)\n",
+                encoding="utf-8",
+            )
+            fake_cc.chmod(0o755)
+
+            out = sa.run_opencl_microbenchmark_probe(
+                {"CC": str(fake_cc), "HARMONY_AUDIT_STORAGE_PATH": str(td_path)},
+                device_type="cpu",
+            )
+            self.assertEqual(out["meta"]["device_type"], "cpu")
+
+            out_env = sa.run_opencl_microbenchmark_probe({
+                "CC": str(fake_cc),
+                "HARMONY_AUDIT_STORAGE_PATH": str(td_path),
+                sa.OPENCL_DEVICE_TYPE_ENV: "gpu",
+            })
+            self.assertEqual(out_env["meta"]["device_type"], "gpu")

@@ -61,6 +61,7 @@ CLINFO_ENV = "HARMONY_CLINFO"
 MPICC_ENV = "HARMONY_MPICC"
 MPIRUN_ENV = "HARMONY_MPIRUN"
 OPENCL_PROBE_ENV = "HARMONY_OPENCL_PROBE"
+OPENCL_DEVICE_TYPE_ENV = "HARMONY_OPENCL_DEVICE_TYPE"
 PROBE_TIMEOUT_S_ENV = "HARMONY_SESSION_AUDIT_PROBE_TIMEOUT_S"
 
 # Microbenchmark keys are fixed so a profile diff can compare like-for-like.
@@ -170,11 +171,13 @@ def _hard_failures(inventory: Dict[str, Any], microbenchmarks: Dict[str, Any]) -
     if not opencl.get("available", False):
         reasons.append("HARD FAILURE: OpenCL tooling/ICD unavailable (clinfo)")
     platforms = opencl.get("platforms") or []
-    gpu_devices = [
-        d for p in platforms if isinstance(p, dict)
-        for d in (p.get("devices") or [])
-        if isinstance(d, dict) and str(d.get("type", "")).upper() == "GPU"
-    ]
+    gpu_devices = opencl.get("gpu_devices")
+    if gpu_devices is None:
+        gpu_devices = [
+            d for p in platforms if isinstance(p, dict)
+            for d in (p.get("devices") or [])
+            if isinstance(d, dict) and str(d.get("type", "")).upper() == "GPU"
+        ]
     if not gpu_devices:
         reasons.append("HARD FAILURE: no OpenCL GPU device detected (CPU-only fallback)")
     mpi = inventory.get("mpi") or {}
@@ -333,6 +336,12 @@ def diff_profiles(previous: Optional[Dict[str, Any]], current: Dict[str, Any]) -
 
     if _stack(prev_inv) != _stack(curr_inv):
         notes.append("OpenCL ICD/platform stack differs from previous profile.")
+    prev_micro = previous.get("microbenchmarks") or {}
+    curr_micro = current.get("microbenchmarks") or {}
+    prev_mdev = (prev_micro.get("meta") or {}).get("device_type")
+    curr_mdev = (curr_micro.get("meta") or {}).get("device_type")
+    if prev_mdev and curr_mdev and str(prev_mdev).upper() != str(curr_mdev).upper():
+        notes.append(f"Microbenchmark device type differs from previous profile ({prev_mdev} vs {curr_mdev}).")
     def _drivers(gpu: Dict[str, Any]) -> Any:
         if "driver_version" in gpu and gpu.get("driver_version") is not None:
             return str(gpu.get("driver_version"))
@@ -501,17 +510,60 @@ def collect_inventory(env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
         elif current is not None and low.startswith("platform version") and not current.get("version"):
             current["version"] = _clinfo_value(line, "platform version")
         elif low.startswith("device name") and current is not None:
-            current["devices"].append({"name": _clinfo_value(line, "device name"), "type": "UNKNOWN"})
-        elif low.startswith("device type") and current is not None and current["devices"]:
+            dname = _clinfo_value(line, "device name")
+            if current["devices"] and current["devices"][-1].get("name") in ("unknown", ""):
+                current["devices"][-1]["name"] = dname
+            else:
+                current["devices"].append({"name": dname, "type": "UNKNOWN"})
+        elif low.startswith("device type") and current is not None:
             dtype = "GPU" if "GPU" in line.upper() else ("CPU" if "CPU" in line.upper() else "UNKNOWN")
-            current["devices"][-1]["type"] = dtype
+            if current["devices"] and current["devices"][-1].get("type") == "UNKNOWN":
+                current["devices"][-1]["type"] = dtype
+            elif not current["devices"] or current["devices"][-1].get("type") != "UNKNOWN":
+                current["devices"].append({"name": "unknown", "type": dtype})
     # clinfo prints a header summary line before the detailed section; drop empty
     # duplicate platform entries when a detailed entry with the same name exists.
     names_with_devices = {p["name"] for p in platforms if p.get("devices")}
     platforms = [p for p in platforms if p.get("devices") or p["name"] not in names_with_devices]
-    if not platforms and not clinfo_error and "platform" in clinfo_short.lower():
-        # Preserve a minimal record when clinfo -l succeeds but full details are sparse.
-        platforms.append({"name": "detected", "version": None, "devices": []})
+    if not platforms and not clinfo_error:
+        curr_p: Optional[Dict[str, Any]] = None
+        for raw in clinfo_short.splitlines():
+            line = raw.strip()
+            if line.startswith("Platform #"):
+                pname = line.split(":", 1)[-1].strip() if ":" in line else line
+                curr_p = {"name": pname, "version": None, "devices": []}
+                platforms.append(curr_p)
+            elif "Device #" in line and curr_p is not None:
+                dname = line.split(":", 1)[-1].strip() if ":" in line else line
+                d_type = "UNKNOWN"
+                if re.search(r"\b(cpu|pthread|pocl)\b", dname, re.I) or re.search(r"\b(cpu|pocl)\b", curr_p["name"], re.I):
+                    d_type = "CPU"
+                elif re.search(r"\b(gpu|nvidia|cuda|geforce|tesla|quadro|rtx|radeon)\b", dname, re.I) or re.search(r"\b(nvidia|cuda|amd)\b", curr_p["name"], re.I):
+                    d_type = "GPU"
+                curr_p["devices"].append({"name": dname, "type": d_type})
+        if not platforms and "platform" in clinfo_short.lower():
+            # Preserve a minimal record when clinfo -l succeeds but full details are sparse.
+            platforms.append({"name": "detected", "version": None, "devices": []})
+
+    all_opencl_devices: List[Dict[str, Any]] = []
+    opencl_gpu_devices: List[Dict[str, Any]] = []
+    opencl_cpu_devices: List[Dict[str, Any]] = []
+    for p in platforms:
+        pname = p.get("name")
+        pver = p.get("version")
+        for d in p.get("devices") or []:
+            d_entry = {
+                "name": d.get("name"),
+                "type": d.get("type"),
+                "platform": pname,
+                "platform_version": pver,
+            }
+            all_opencl_devices.append(d_entry)
+            dtype_up = str(d.get("type", "")).upper()
+            if dtype_up == "GPU":
+                opencl_gpu_devices.append(d_entry)
+            elif dtype_up == "CPU":
+                opencl_cpu_devices.append(d_entry)
 
     mpicc_out = _safe_command(mpicc, ["--version"])
     mpirun_out = _safe_command(mpirun, ["--version"])
@@ -588,6 +640,9 @@ def collect_inventory(env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
         "opencl": {
             "available": not clinfo_error,
             "platforms": platforms,
+            "devices": all_opencl_devices,
+            "gpu_devices": opencl_gpu_devices,
+            "cpu_devices": opencl_cpu_devices,
             "clinfo_summary": clinfo_short.strip() or None,
         },
         "mps": detect_mps(environ),
@@ -605,7 +660,10 @@ def collect_inventory(env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     }
 
 
-def _compile_and_run_builtin_opencl_probe(environ: Dict[str, str]) -> Dict[str, Any]:
+def _compile_and_run_builtin_opencl_probe(
+    environ: Dict[str, str],
+    device_type: Optional[str] = None,
+) -> Dict[str, Any]:
     """Compile and execute ``colab/opencl_microbench.c`` on-the-fly with OpenCL.
 
     Uses the same C compiler / OpenCL ICD stack as the HARMONY workloads.
@@ -675,9 +733,13 @@ def _compile_and_run_builtin_opencl_probe(environ: Dict[str, str]) -> Dict[str, 
                 }
             }
         storage_path = environ.get("HARMONY_AUDIT_STORAGE_PATH", "/tmp")
+        target_dtype = device_type or environ.get(OPENCL_DEVICE_TYPE_ENV)
+        bench_args = ["--fs-dir", storage_path]
+        if target_dtype:
+            bench_args.extend(["--device-type", target_dtype.lower()])
         output = _safe_command(
             str(binary),
-            ["--fs-dir", storage_path],
+            bench_args,
             env=dict(environ),
             timeout_s=timeout,
         )
@@ -693,7 +755,10 @@ def _compile_and_run_builtin_opencl_probe(environ: Dict[str, str]) -> Dict[str, 
     return data
 
 
-def run_opencl_microbenchmark_probe(env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+def run_opencl_microbenchmark_probe(
+    env: Optional[Dict[str, str]] = None,
+    device_type: Optional[str] = None,
+) -> Dict[str, Any]:
     """Run an OpenCL-only microbenchmark probe and parse its JSON.
 
     Uses ``HARMONY_OPENCL_PROBE`` when set; otherwise compiles and runs the
@@ -702,10 +767,12 @@ def run_opencl_microbenchmark_probe(env: Optional[Dict[str, str]] = None) -> Dic
     verdict is NO-GO rather than a silently fabricated measurement.
     """
     environ = env if env is not None else os.environ
+    target_dtype = device_type or environ.get(OPENCL_DEVICE_TYPE_ENV)
     probe = environ.get(OPENCL_PROBE_ENV)
     if not probe:
-        return _compile_and_run_builtin_opencl_probe(environ)
-    output = _safe_command(probe, [], env=dict(environ))
+        return _compile_and_run_builtin_opencl_probe(environ, device_type=target_dtype)
+    probe_args = ["--device-type", target_dtype.lower()] if target_dtype else []
+    output = _safe_command(probe, probe_args, env=dict(environ))
     if output.startswith("__PROBE_ERROR__"):
         return {"meta": {"warmup": 0, "repetitions": 0, "fatal_error": output}}
     try:
@@ -736,12 +803,13 @@ def run_audit(
     output: Optional[str] = None,
     allow_warn: bool = False,
     strict: bool = False,
+    device_type: Optional[str] = None,
     env: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """Run the audit and write ``session_profile.json``; return the profile."""
     environ = env if env is not None else os.environ
     inventory = _load_json(inventory_json) if inventory_json else collect_inventory(environ)
-    micro = _load_json(microbench_json) if microbench_json else run_opencl_microbenchmark_probe(environ)
+    micro = _load_json(microbench_json) if microbench_json else run_opencl_microbenchmark_probe(environ, device_type=device_type)
     previous: Optional[Dict[str, Any]] = None
     out_path = Path(output) if output else Path.cwd() / PROFILE_NAME
     if previous_json:
@@ -772,6 +840,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--previous-profile", default=None, help="Previous session_profile.json for diffing")
     parser.add_argument("--allow-warn", action="store_true", help="Apply WARN override: effective verdict GO")
     parser.add_argument("--strict", action="store_true", help="Apply strict override: effective verdict NO-GO for WARN")
+    parser.add_argument("--device-type", default=None, choices=["gpu", "cpu", "all"], help="OpenCL device type to probe (default: all)")
     return parser
 
 
@@ -784,6 +853,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         output=args.output,
         allow_warn=args.allow_warn,
         strict=args.strict,
+        device_type=args.device_type,
     )
     verdict = profile["verdict"]
     print(
