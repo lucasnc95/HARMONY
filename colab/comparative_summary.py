@@ -14,12 +14,17 @@ Designed for offline deterministic testing (no GPU or matplotlib dependency).
 
 import argparse
 import csv
+import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import re
 import statistics
+import subprocess
 import sys
+import time
+import uuid
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 COLAB_DIR = Path(__file__).resolve().parent
@@ -41,6 +46,7 @@ except ImportError:
 SCHEMA_VERSION = "1.0"
 SUMMARY_CSV_NAME = "comparative_summary.csv"
 SUMMARY_JSON_NAME = "comparative_summary.json"
+SAMPLES_CSV_NAME = "comparative_samples.csv"
 MANIFEST_JSON_NAME = "comparative_manifest.json"
 
 ALL_WORKLOADS: Tuple[str, ...] = ("his", "ocean", "lu", "map", "cardiac", "kneighbor", "leanmd")
@@ -64,6 +70,52 @@ VALID_ORDERS: Tuple[str, ...] = ("rotated", "aba")
 VALID_SCALES: Tuple[str, ...] = ("small", "medium", "large")
 VALID_ALGOS: Tuple[str, ...] = ("erad", "hwtopolb")
 VALID_STENCIL_IMPLS: Tuple[str, ...] = ("harmony", "both")
+
+# ---------------------------------------------------------------------------
+# Comparative runner constants (Issue #40).
+# ---------------------------------------------------------------------------
+HEURISTIC_MIN_REPS = 5
+DEFAULT_MODE = "full"
+SMOKE_MODE = "smoke"
+FULL_MODE = "full"
+
+OFFICIAL_BASELINE_POLICY = "dynamic_threshold"
+OPTIONAL_BASELINE_POLICY = "off"
+
+# Default smoke preset (tiny, fast, stats-limited since n=2 < HEURISTIC_MIN_REPS).
+SMOKE_WORKLOADS: Tuple[str, ...] = ("kneighbor", "ocean")
+SMOKE_CANDIDATE_POLICIES: Tuple[str, ...] = ("off", "dynamic_threshold", "adaptive")
+SMOKE_BASELINE_POLICIES: Tuple[str, ...] = ("dynamic_threshold",)
+SMOKE_REPETITIONS = 2
+SMOKE_SCALE = "small"
+
+# Full-mode defaults.
+FULL_REPETITIONS = 5
+FULL_SCALE = "small"
+
+# Node model (Mode A): 1 virtual node = 1 MPI rank; single shared L4.
+NODE_MODEL_VIRTUAL_NODE = "1 MPI rank"
+NODE_MODEL_GPU_MODE = "shared_L4_contention"
+NODE_MODEL_MPS = "detected_recorded_only"
+
+FEEDBACK_BIAS_NOTE = (
+    "In Mode A, adaptive/dynamic_threshold made migration decisions reacting to "
+    "real loopback/L4 contention, not to the simulated network profile. Network "
+    "projections are conditional sensitivity given observed decisions, not "
+    "counterfactual balancer behavior. No unmeasured causal attribution."
+)
+
+NETWORK_PROFILES_DEFAULT_NAME = "cluster_profiles.json"
+
+# Mandatory Pre-Cluster Validation boundary note (carried in every artifact).
+BOUNDARY_NOTE = (
+    "Pre-Cluster Validation runs on a single-node virtualized Colab GPU with "
+    "oversubscribed MPI ranks (shared L4, no MIG isolation). Results validate "
+    "functional correctness, stability, and relative behavior only; they cannot "
+    "substitute multi-node PBS cluster evaluations or support cluster "
+    "scalability/speedup claims. Mode A modeled projections are conditional "
+    "sensitivity, not absolute cluster prediction."
+)
 
 POLICY_TO_EXAMPLE_ARGS: Dict[str, List[str]] = {
     "off": ["--balance-mode", "off"],
@@ -162,6 +214,96 @@ def _validate_choice_list(values: Sequence[str], valid: Sequence[str], label: st
         if v not in result:
             result.append(v)
     return result
+
+
+# ---------------------------------------------------------------------------
+# Rank detection (Issue #40): dynamic from visible vCPUs/slots.
+# ---------------------------------------------------------------------------
+def detect_visible_slots() -> int:
+    """Return the number of visible CPU slots/vCPUs for this session.
+
+    Hermetic: injectable via the HARMONY_VISIBLE_SLOTS environment variable;
+    otherwise falls back to os.cpu_count().
+    """
+    env_val = os.environ.get("HARMONY_VISIBLE_SLOTS")
+    if env_val is not None and env_val.strip():
+        try:
+            return max(0, int(env_val.strip()))
+        except ValueError:
+            pass
+    try:
+        return int(os.cpu_count() or 0)
+    except (TypeError, NotImplementedError):
+        return 0
+
+
+def detect_default_ranks(visible_slots: Optional[int] = None) -> List[int]:
+    """Default rank set per the Issue #40 rank rule.
+
+    Always includes ``1`` (policy-overhead check, non-balancing) and ``2``
+    (small/degenerate). Includes ``4`` when it fits without oversubscription
+    (visible_slots >= 4). No other ranks are hardcoded.
+    """
+    if visible_slots is None:
+        visible_slots = detect_visible_slots()
+    ranks = [1, 2]
+    if visible_slots >= 4:
+        ranks.append(4)
+    return ranks
+
+
+def rank_oversubscribed(rank: int, visible_slots: Optional[int] = None) -> bool:
+    """True when ``rank`` exceeds visible slots (oversubscribed execution)."""
+    if visible_slots is None:
+        visible_slots = detect_visible_slots()
+    return visible_slots > 0 and rank > visible_slots
+
+
+# ---------------------------------------------------------------------------
+# Ref / binary traceability helpers.
+# ---------------------------------------------------------------------------
+def _git_rev_parse(ref: str) -> Optional[str]:
+    """Return the commit SHA for ``ref`` (None when git is unavailable/ref bad)."""
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--verify", f"{ref}^{{commit}}"],
+            capture_output=True, text=True, check=False, timeout=10,
+        )
+        if proc.returncode == 0:
+            return proc.stdout.strip() or None
+    except (FileNotFoundError, subprocess.SubprocessError, OSError):
+        pass
+    return None
+
+
+def _sha256_file(path: str) -> Optional[str]:
+    """Return the SHA-256 hex digest of a file (None when unreadable/missing)."""
+    try:
+        h = hashlib.sha256()
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(65536), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return None
+
+
+def _side_binary_hashes(
+    workloads: Sequence[str],
+    bin_dir: Optional[str],
+    examples_dir: Optional[str],
+) -> Dict[str, Optional[str]]:
+    """SHA-256 hash per workload for the binaries available on one ref side."""
+    hashes: Dict[str, Optional[str]] = {}
+    for workload in workloads:
+        binary, _kind = _resolve_binary(workload, bin_dir or "", examples_dir or "")
+        hashes[workload] = _sha256_file(binary)
+    return hashes
+
+
+def _new_run_id() -> str:
+    """Generate a stable, unique run identifier."""
+    return f"run-{int(time.time())}-{uuid.uuid4().hex[:8]}"
 
 
 def _resolve_binary(workload: str, bin_dir: str, examples_dir: str) -> Tuple[str, str]:
@@ -307,7 +449,7 @@ def _build_arm_list(
     if not baseline_ref:
         return [("current", candidate_ref, p) for p in policies]
 
-    b_pols = list(baseline_policies) if baseline_policies is not None else [p for p in policies if p != "adaptive"]
+    b_pols = list(baseline_policies) if baseline_policies is not None else [OFFICIAL_BASELINE_POLICY]
     c_pols = list(candidate_policies) if candidate_policies is not None else list(policies)
     arms: List[Tuple[str, str, str]] = []
     for p in b_pols:
@@ -357,14 +499,14 @@ def _order_arms_for_repetition(
 def build_comparative_manifest(
     *,
     runs_dir: str,
-    workloads: Sequence[str] = ALL_WORKLOADS,
-    policies: Sequence[str] = ALL_POLICIES,
-    ranks: Sequence[int] = (1, 2),
+    workloads: Optional[Sequence[str]] = None,
+    policies: Optional[Sequence[str]] = None,
+    ranks: Optional[Sequence[int]] = None,
     device: str = "all",
     algos: Sequence[str] = ("erad",),
     order: str = "rotated",
-    repetitions: int = 3,
-    scale: str = "small",
+    repetitions: Optional[int] = None,
+    scale: Optional[str] = None,
     base_seed: int = 42,
     bin_dir: Optional[str] = None,
     examples_dir: Optional[str] = None,
@@ -374,16 +516,65 @@ def build_comparative_manifest(
     profiling_file: Optional[str] = None,
     baseline_ref: Optional[str] = None,
     candidate_ref: str = "HEAD",
+    current_ref: Optional[str] = None,
     baseline_bin_dir: Optional[str] = None,
     baseline_examples_dir: Optional[str] = None,
     baseline_policies: Optional[Sequence[str]] = None,
     candidate_policies: Optional[Sequence[str]] = None,
+    full_matrix_both_refs: bool = False,
     iterations_override: Optional[int] = None,
     interval_override: Optional[int] = None,
     warmup_iters_override: Optional[int] = None,
     n_override: Optional[int] = None,
+    # Issue #40 additions.
+    mode: str = DEFAULT_MODE,
+    resume: bool = False,
+    allow_cross_session: bool = False,
+    allow_warn: bool = False,
+    session_profile_path: Optional[str] = None,
+    session_verdict: Optional[str] = None,
+    session_compatible: Optional[bool] = None,
+    telemetry_enabled: bool = True,
+    telemetry_source: str = "nvidia-smi",
+    telemetry_interval_s: int = 1,
+    telemetry_throttle_field: Optional[str] = None,
+    telemetry_artifact_path: Optional[str] = None,
+    network_profiles_ref: Optional[str] = None,
+    visible_slots: Optional[int] = None,
+    missing_metrics: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Generate the complete comparative Pre-Cluster Validation execution manifest."""
+    """Generate the complete comparative Pre-Cluster Validation execution manifest.
+
+    Issue #40 additions: --mode smoke/full selection, dynamic rank detection with
+    per-run oversubscribed marking, A/B ref traceability (ref/commit SHA/worktree
+    path/binary hash per side), session verdict/resume gate fields, telemetry
+    metadata, network-profiles ref, feedback-bias and boundary notes, and
+    missing_metrics.
+    """
+    # --- Mode presets (applied when a parameter is left at its None default). ---
+    if mode not in (SMOKE_MODE, FULL_MODE):
+        raise ValueError(f"Unknown mode '{mode}' (expected one of: {', '.join((SMOKE_MODE, FULL_MODE))})")
+    if workloads is None:
+        workloads = SMOKE_WORKLOADS if mode == SMOKE_MODE else ALL_WORKLOADS
+    if policies is None:
+        policies = SMOKE_CANDIDATE_POLICIES if mode == SMOKE_MODE else ALL_POLICIES
+    if ranks is None:
+        ranks = detect_default_ranks(visible_slots)
+    if repetitions is None:
+        repetitions = SMOKE_REPETITIONS if mode == SMOKE_MODE else FULL_REPETITIONS
+    if scale is None:
+        scale = SMOKE_SCALE if mode == SMOKE_MODE else FULL_SCALE
+    if candidate_policies is None:
+        candidate_policies = list(policies)
+    # Default baseline: official baseline only (+ optional off when requested).
+    if baseline_policies is None:
+        if full_matrix_both_refs:
+            baseline_policies = list(policies)
+        elif mode == SMOKE_MODE:
+            baseline_policies = list(SMOKE_BASELINE_POLICIES)
+        else:
+            baseline_policies = [OFFICIAL_BASELINE_POLICY]
+
     w_list = _validate_choice_list(workloads, ALL_WORKLOADS, "workload")
     p_list = _validate_choice_list(policies, ALL_POLICIES, "policy")
     a_list = _validate_choice_list(algos, VALID_ALGOS, "algo")
@@ -397,6 +588,7 @@ def build_comparative_manifest(
         raise ValueError(f"Unknown stencil_impl '{stencil_impl}' (expected one of: {', '.join(VALID_STENCIL_IMPLS)})")
     if repetitions < 1:
         raise ValueError("repetitions must be >= 1")
+    vs = visible_slots if visible_slots is not None else detect_visible_slots()
     r_list = [int(r) for r in ranks]
     if not r_list or any(r < 1 for r in r_list):
         raise ValueError("ranks must contain positive integers")
@@ -425,6 +617,35 @@ def build_comparative_manifest(
         candidate_policies=c_pols,
     )
 
+    # Ref traceability: commit SHA + binary hash per side.
+    candidate_commit = _git_rev_parse(candidate_ref) if candidate_ref else None
+    baseline_commit = _git_rev_parse(baseline_ref) if baseline_ref else None
+    candidate_worktree = ""  # candidate runs from the current checkout.
+    baseline_worktree = resolved_base_bin.rsplit("/bin", 1)[0] if baseline_ref else ""
+    candidate_hashes = _side_binary_hashes(w_list, resolved_bin, resolved_examples)
+    baseline_hashes = _side_binary_hashes(w_list, resolved_base_bin, resolved_base_examples)
+
+    refs: Dict[str, Any] = {
+        "candidate": {
+            "ref": candidate_ref,
+            "commit_sha": candidate_commit,
+            "worktree_path": candidate_worktree,
+            "binary_hash": candidate_hashes,
+            "policies": list(c_pols) if c_pols is not None else list(p_list),
+        },
+        "baseline": {
+            "ref": baseline_ref,
+            "commit_sha": baseline_commit,
+            "worktree_path": baseline_worktree,
+            "binary_hash": baseline_hashes,
+            "policies": list(b_pols) if b_pols is not None else [OFFICIAL_BASELINE_POLICY],
+        },
+        "official_baseline_policy": OFFICIAL_BASELINE_POLICY,
+        "sides": ["candidate"] + (["baseline"] if baseline_ref else []),
+    }
+    if current_ref is not None:
+        refs["current_ref"] = current_ref
+
     runs_path = Path(runs_dir)
     samples: List[Dict[str, Any]] = []
     run_index = 0
@@ -433,6 +654,7 @@ def build_comparative_manifest(
         is_bench = workload in ("kneighbor", "leanmd")
         wl_algos = a_list if is_bench else ["default"]
         for np_val in r_list:
+            oversubscribed = rank_oversubscribed(np_val, vs)
             for algo in wl_algos:
                 # 1. Untimed warm-up per (workload, ranks, algo) group before any timed Unprofiled Repetition.
                 w_variant, w_ref, w_policy = arms[0]
@@ -479,6 +701,8 @@ def build_comparative_manifest(
                     "repetition": -1,
                     "aba_slot": "",
                     "seed": base_seed,
+                    "oversubscribed": oversubscribed,
+                    "visible_slots": vs,
                     "binary": w_binary,
                     "command": w_cmd,
                     "sample_dir": str(w_dir),
@@ -535,6 +759,8 @@ def build_comparative_manifest(
                             "repetition": rep,
                             "aba_slot": aba_slot,
                             "seed": rep_seed,
+                            "oversubscribed": oversubscribed,
+                            "visible_slots": vs,
                             "binary": binary,
                             "command": cmd,
                             "sample_dir": str(s_dir),
@@ -542,10 +768,72 @@ def build_comparative_manifest(
                         })
                         run_index += 1
 
+    # Session / resume gate fields.
+    session = {
+        "verdict": session_verdict,
+        "profile_path": session_profile_path,
+        "compatible_for_relative_compare": session_compatible,
+        "allow_warn": bool(allow_warn),
+        "allow_cross_session": bool(allow_cross_session),
+    }
+    gate_overrides = {
+        "allow_warn": bool(allow_warn),
+        "allow_cross_session": bool(allow_cross_session),
+    }
+
+    # Telemetry metadata block.
+    telemetry = {
+        "enabled": bool(telemetry_enabled),
+        "source": telemetry_source,
+        "interval_s": int(telemetry_interval_s),
+        "throttle_field": telemetry_throttle_field,
+        "throttle_fields_probed": ["clocks_event_reasons.active", "clocks_throttle_reasons.active"],
+        "artifact_path": telemetry_artifact_path,
+        "note": "Single continuous collector; no per-sample nvidia-smi spawning.",
+    }
+
+    if network_profiles_ref is None:
+        network_profiles_ref = str(COLAB_DIR / NETWORK_PROFILES_DEFAULT_NAME)
+
+    missing = missing_metrics if missing_metrics is not None else {
+        "by_sample": {},
+        "by_workload": {w: [] for w in w_list},
+        "note": "Populated after metrics normalization (metrics_extract normalize).",
+    }
+
     return {
         "schema_version": SCHEMA_VERSION,
+        "run_id": _new_run_id(),
+        "mode": mode,
         "environment_boundary": ADR_0002_BOUNDARY_NOTE,
+        "boundary_note": BOUNDARY_NOTE,
         "runs_dir": str(runs_path),
+        "session": session,
+        "refs": refs,
+        "matrix": {
+            "workloads": w_list,
+            "policies": p_list,
+            "candidate_policies": list(c_pols) if c_pols is not None else list(p_list),
+            "baseline_policies": list(b_pols) if b_pols is not None else [OFFICIAL_BASELINE_POLICY],
+            "ranks": r_list,
+            "visible_slots": vs,
+            "oversubscribed_by_rank": {int(r): rank_oversubscribed(int(r), vs) for r in r_list},
+            "device": device,
+            "algos": a_list,
+            "order": order,
+            "repetitions": repetitions,
+            "scale": scale,
+            "base_seed": base_seed,
+            "full_matrix_both_refs": bool(full_matrix_both_refs),
+        },
+        "node_model": {
+            "virtual_node": NODE_MODEL_VIRTUAL_NODE,
+            "gpu_mode": NODE_MODEL_GPU_MODE,
+            "mps": NODE_MODEL_MPS,
+            "ranks_detected": r_list,
+            "visible_slots": vs,
+            "boundary_note": BOUNDARY_NOTE,
+        },
         "config": {
             "workloads": w_list,
             "policies": p_list,
@@ -564,13 +852,24 @@ def build_comparative_manifest(
             "profiling_file": profiling_file or "",
             "baseline_ref": baseline_ref or "",
             "candidate_ref": candidate_ref,
+            "current_ref": current_ref or "",
             "baseline_bin_dir": resolved_base_bin if baseline_ref else "",
             "baseline_examples_dir": resolved_base_examples if baseline_ref else "",
+            "mode": mode,
+            "resume": bool(resume),
         },
+        "telemetry": telemetry,
+        "network_profiles_ref": network_profiles_ref,
+        "feedback_bias_note": FEEDBACK_BIAS_NOTE,
+        "boundary_note": BOUNDARY_NOTE,
+        "missing_metrics": missing,
+        "gate_overrides": gate_overrides,
         "summary_artifacts": {
             "manifest_json": str(runs_path / MANIFEST_JSON_NAME),
             "summary_csv": str(runs_path / SUMMARY_CSV_NAME),
             "summary_json": str(runs_path / SUMMARY_JSON_NAME),
+            "samples_csv": str(runs_path / "comparative_samples.csv"),
+            "telemetry_artifact": telemetry_artifact_path,
         },
         "samples": samples,
     }
@@ -939,6 +1238,8 @@ def aggregate_comparative_results(runs_dir: Any) -> Dict[str, Any]:
             "aba_slot": sample.get("aba_slot", ""),
             "seed": sample["seed"],
             "run_index": sample["run_index"],
+            "oversubscribed": sample.get("oversubscribed"),
+            "visible_slots": sample.get("visible_slots"),
             "wall_time_s": wall_time_s,
             "migration_count": migration_count,
             "bytes_moved": bytes_moved,
@@ -954,12 +1255,35 @@ def aggregate_comparative_results(runs_dir: Any) -> Dict[str, Any]:
 
     summary_csv_path = runs_path / SUMMARY_CSV_NAME
     summary_json_path = runs_path / SUMMARY_JSON_NAME
+    samples_csv_path = runs_path / SAMPLES_CSV_NAME
     runs_path.mkdir(parents=True, exist_ok=True)
     with summary_csv_path.open("w", encoding="utf-8", newline="") as fh:
         writer = csv.DictWriter(fh, fieldnames=SUMMARY_CSV_COLUMNS)
         writer.writeheader()
         for rec in records:
             row = {col: ("" if rec[col] is None else rec[col]) for col in SUMMARY_CSV_COLUMNS}
+            writer.writerow(row)
+
+    # comparative_samples.csv: one row per real (timed) execution, measured/identity only.
+    SAMPLES_CSV_COLUMNS: Tuple[str, ...] = (
+        "sample_id", "workload", "variant", "git_ref", "policy", "algo", "ranks",
+        "device", "order_mode", "repetition", "aba_slot", "seed", "run_index",
+        "oversubscribed", "visible_slots", "wall_time_s",
+        "peak_step_time_s", "migration_count", "bytes_moved", "migration_time_s",
+        "verification_status", "verification_detail", "exit_code",
+    )
+    with samples_csv_path.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=SAMPLES_CSV_COLUMNS)
+        writer.writeheader()
+        for rec in records:
+            row = {
+                col: (
+                    "true" if rec[col] is True else
+                    "false" if rec[col] is False else
+                    ("" if rec[col] is None else rec[col])
+                )
+                for col in SAMPLES_CSV_COLUMNS
+            }
             writer.writerow(row)
 
     summary: Dict[str, Any] = {
@@ -1038,14 +1362,14 @@ def _cmd_aggregate(args: argparse.Namespace) -> int:
 def _cmd_plan(args: argparse.Namespace) -> int:
     manifest = build_comparative_manifest(
         runs_dir=args.runs_dir,
-        workloads=_split_csv_arg(args.workloads),
-        policies=_split_csv_arg(args.policies),
-        ranks=[int(r) for r in _split_csv_arg(args.ranks)],
+        workloads=_split_csv_arg(args.workloads) or None,
+        policies=_split_csv_arg(args.policies) or None,
+        ranks=([int(r) for r in _split_csv_arg(args.ranks)] or None),
         device=args.device,
         algos=_split_csv_arg(args.algos),
         order=args.order,
-        repetitions=args.repetitions,
-        scale=args.scale,
+        repetitions=(args.repetitions or None),
+        scale=(args.scale or None),
         base_seed=args.seed,
         bin_dir=args.bin_dir or None,
         examples_dir=args.examples_dir or None,
@@ -1055,19 +1379,40 @@ def _cmd_plan(args: argparse.Namespace) -> int:
         profiling_file=args.profiling_file or None,
         baseline_ref=args.baseline_ref or None,
         candidate_ref=args.candidate_ref,
+        current_ref=args.current_ref or None,
         baseline_bin_dir=args.baseline_bin_dir or None,
         baseline_examples_dir=args.baseline_examples_dir or None,
         baseline_policies=_split_csv_arg(args.baseline_policies) if args.baseline_policies else None,
         candidate_policies=_split_csv_arg(args.candidate_policies) if args.candidate_policies else None,
+        full_matrix_both_refs=args.full_matrix_both_refs,
         iterations_override=args.iterations,
         interval_override=args.interval,
         warmup_iters_override=args.warmup_iters,
         n_override=args.n,
+        mode=args.mode,
+        resume=args.resume,
+        allow_cross_session=args.allow_cross_session,
+        allow_warn=args.allow_warn,
+        session_profile_path=args.session_profile or None,
+        session_verdict=args.session_verdict or None,
+        session_compatible=(_to_bool(args.session_compatible) if args.session_compatible else None),
+        telemetry_enabled=args.telemetry,
+        telemetry_source=args.telemetry_source,
+        telemetry_interval_s=args.telemetry_interval,
+        telemetry_throttle_field=args.telemetry_throttle_field or None,
+        telemetry_artifact_path=args.telemetry_artifact or None,
+        network_profiles_ref=args.network_profiles or None,
+        visible_slots=args.visible_slots,
+        missing_metrics=None,
     )
     out_path = Path(args.output) if args.output else Path(args.runs_dir) / MANIFEST_JSON_NAME
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return 0
+
+
+def _to_bool(value: str) -> bool:
+    return str(value).strip().lower() in ("1", "true", "yes", "y", "on")
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -1079,13 +1424,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     plan_p = sub.add_parser("plan", help="Generate comparative_manifest.json.")
     plan_p.add_argument("--runs-dir", required=True)
     plan_p.add_argument("--output", default="")
+    plan_p.add_argument("--mode", default=DEFAULT_MODE, choices=(SMOKE_MODE, FULL_MODE),
+                        help="smoke: tiny fast preset; full: full study (default: full).")
     plan_p.add_argument("--workloads", default=",".join(ALL_WORKLOADS))
     plan_p.add_argument("--policies", default=",".join(ALL_POLICIES))
-    plan_p.add_argument("--ranks", default="1,2")
+    plan_p.add_argument("--ranks", default="",
+                        help="MPI rank counts (empty => dynamic: 1, 2, plus 4 when it fits).")
     plan_p.add_argument("--device", default="all")
     plan_p.add_argument("--algos", default="erad")
     plan_p.add_argument("--order", default="rotated", choices=VALID_ORDERS)
-    plan_p.add_argument("--repetitions", type=int, default=3)
+    plan_p.add_argument("--repetitions", type=int, default=0,
+                        help="Timed repetitions (0 => mode default: 2 smoke / 5 full).")
     plan_p.add_argument("--scale", default="small", choices=VALID_SCALES)
     plan_p.add_argument("--seed", type=int, default=42)
     plan_p.add_argument("--bin-dir", default="")
@@ -1096,14 +1445,44 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     plan_p.add_argument("--profiling-file", default="")
     plan_p.add_argument("--baseline-ref", default="")
     plan_p.add_argument("--candidate-ref", default="HEAD")
+    plan_p.add_argument("--current-ref", default="",
+                        help="Label for the current/master ref side (default: baseline-ref).")
     plan_p.add_argument("--baseline-bin-dir", default="")
     plan_p.add_argument("--baseline-examples-dir", default="")
     plan_p.add_argument("--baseline-policies", default="")
     plan_p.add_argument("--candidate-policies", default="")
+    plan_p.add_argument("--full-matrix-both-refs", action="store_true",
+                        help="Run the full policy matrix on both refs (opt-in).")
     plan_p.add_argument("--iterations", type=int, default=None)
     plan_p.add_argument("--interval", type=int, default=None)
     plan_p.add_argument("--warmup-iters", type=int, default=None)
     plan_p.add_argument("--n", type=int, default=None)
+    # Issue #40: resume / gate / telemetry / profiling-ref options.
+    plan_p.add_argument("--resume", action="store_true",
+                        help="Checkpoint/resume: skip completed (ref,workload,rank) units.")
+    plan_p.add_argument("--allow-cross-session", action="store_true",
+                        help="Allow resume across an incompatible session (recorded in manifest).")
+    plan_p.add_argument("--allow-warn", action="store_true",
+                        help="Allow WARN session verdict to be promoted to GO (recorded).")
+    plan_p.add_argument("--session-profile", default="", help="Path to current session_profile.json.")
+    plan_p.add_argument("--session-verdict", default="", help="Session verdict override (GO/WARN/NO-GO).")
+    plan_p.add_argument("--session-compatible", default="",
+                        help="compatible_for_relative_compare: true/false (default: not set).")
+    plan_p.add_argument("--network-profiles", default="", help="Path to cluster_profiles.json.")
+    plan_p.add_argument("--telemetry", action="store_true", default=True,
+                        help="Enable continuous GPU telemetry (default on).")
+    plan_p.add_argument("--no-telemetry", action="store_false", dest="telemetry",
+                        help="Disable continuous GPU telemetry.")
+    plan_p.add_argument("--telemetry-source", default="nvidia-smi",
+                        help="Telemetry source: nvidia-smi or pynvml (default: nvidia-smi).")
+    plan_p.add_argument("--telemetry-throttle-field", default="",
+                        help="Probed throttle field to collect (event_reasons or throttle_reasons).")
+    plan_p.add_argument("--telemetry-interval", type=int, default=1,
+                        help="Telemetry sampling interval in seconds (default: 1).")
+    plan_p.add_argument("--telemetry-artifact", default="",
+                        help="Path to the hardware telemetry artifact.")
+    plan_p.add_argument("--visible-slots", type=int, default=None,
+                        help="Visible CPU slots for dynamic rank detection (default: os.cpu_count).")
     plan_p.set_defaults(func=_cmd_plan)
 
     agg_p = sub.add_parser("aggregate", help="Aggregate sample artifacts into comparative_summary.{csv,json}.")
