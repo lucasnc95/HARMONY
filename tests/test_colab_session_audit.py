@@ -481,3 +481,75 @@ class TestReviewRegressions(unittest.TestCase):
                 "TEST_AUDIT_MARKER": "passed-env",
             })
             self.assertEqual(out["meta"].get("marker"), "passed-env")
+
+    def test_builtin_opencl_probe_compile_fallback_and_invocation(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            # Fake CC that emits an executable printing valid microbenchmark JSON.
+            fake_cc = td_path / "fake_cc.py"
+            fake_cc.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, pathlib, sys\n"
+                "args = sys.argv[1:]\n"
+                "assert '-lOpenCL' in args, args\n"
+                "out = pathlib.Path(args[args.index('-o') + 1])\n"
+                "payload = {'meta': {'probe': 'builtin:colab/opencl_microbench.c', 'warmup': 2, 'repetitions': 5}}\n"
+                "for k in " + repr(list(sa.MICROBENCH_KEYS)) + ":\n"
+                "    payload[k] = {'samples': [100.0, 101.0, 99.0, 100.5, 100.2]}\n"
+                "out.write_text('#!/usr/bin/env python3\\nimport json, sys\\nprint(json.dumps(' + repr(payload) + '))\\n')\n"
+                "out.chmod(0o755)\n",
+                encoding="utf-8",
+            )
+            fake_cc.chmod(0o755)
+            out = sa.run_opencl_microbenchmark_probe({
+                "CC": str(fake_cc),
+                "HARMONY_AUDIT_STORAGE_PATH": str(td_path),
+            })
+            self.assertNotIn("fatal_error", out.get("meta", {}))
+            self.assertEqual(out["meta"]["probe"], "builtin:colab/opencl_microbench.c")
+            for key in sa.MICROBENCH_KEYS:
+                self.assertIn(key, out)
+
+            # Failing compiler yields explicit fatal_error rather than fabricated stats.
+            fail_cc = td_path / "fail_cc.sh"
+            fail_cc.write_text("#!/bin/sh\necho 'fatal error: CL/cl.h: No such file' >&2\nexit 1\n", encoding="utf-8")
+            fail_cc.chmod(0o755)
+            err_out = sa.run_opencl_microbenchmark_probe({"CC": str(fail_cc)})
+            self.assertIn("CL/cl.h", err_out["meta"]["fatal_error"])
+
+    def test_collect_inventory_parses_space_aligned_clinfo_without_duplicates(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            fake_smi = td_path / "fake_smi"
+            fake_smi.write_text("#!/bin/sh\necho 'Tesla T4, 580.82.07, 15360, 7.5'\n", encoding="utf-8")
+            fake_smi.chmod(0o755)
+            fake_clinfo = td_path / "fake_clinfo"
+            fake_clinfo.write_text(
+                "#!/bin/sh\n"
+                "if [ \"$1\" = \"-l\" ]; then\n"
+                "  echo 'Platform #0: NVIDIA CUDA'\n"
+                "else\n"
+                "  echo '  Platform Name                                   NVIDIA CUDA'\n"
+                "  echo '  Platform Name                                   NVIDIA CUDA'\n"
+                "  echo '  Platform Version                                OpenCL 3.0 CUDA 13.0.84'\n"
+                "  echo '  Device Name                                     Tesla T4'\n"
+                "  echo '  Device Type                                     GPU'\n"
+                "fi\n",
+                encoding="utf-8",
+            )
+            fake_clinfo.chmod(0o755)
+            fake_mpi = td_path / "fake_mpi"
+            fake_mpi.write_text("#!/bin/sh\necho 'Open MPI 4.1.6'\n", encoding="utf-8")
+            fake_mpi.chmod(0o755)
+
+            inv = sa.collect_inventory({
+                sa.NVIDIA_SMI_ENV: str(fake_smi),
+                sa.CLINFO_ENV: str(fake_clinfo),
+                sa.MPICC_ENV: str(fake_mpi),
+                sa.MPIRUN_ENV: str(fake_mpi),
+            })
+            self.assertEqual(inv["opencl"]["platforms"], [{
+                "name": "NVIDIA CUDA",
+                "version": "OpenCL 3.0 CUDA 13.0.84",
+                "devices": [{"name": "Tesla T4", "type": "GPU"}],
+            }])

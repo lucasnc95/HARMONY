@@ -27,9 +27,11 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -394,9 +396,15 @@ def _safe_text(value: Any) -> str:
     return str(value).strip() if value is not None else ""
 
 
-def _safe_command(cmd: str, args: Sequence[str], env: Optional[Dict[str, str]] = None) -> str:
+def _safe_command(
+    cmd: str,
+    args: Sequence[str],
+    env: Optional[Dict[str, str]] = None,
+    timeout_s: Optional[float] = None,
+) -> str:
     """Run a probe command with a bounded timeout; return combined output."""
-    timeout = float(os.environ.get(PROBE_TIMEOUT_S_ENV, "10") or 10)
+    environ = env if env is not None else os.environ
+    timeout = timeout_s if timeout_s is not None else float(environ.get(PROBE_TIMEOUT_S_ENV, "10") or 10)
     try:
         proc = subprocess.run(
             [cmd, *args],
@@ -473,19 +481,30 @@ def collect_inventory(env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     clinfo_error = clinfo_short.startswith("__PROBE_ERROR__")
     platforms: List[Dict[str, Any]] = []
     current: Optional[Dict[str, Any]] = None
+    def _clinfo_value(raw_line: str, label: str) -> str:
+        after = raw_line[len(label):].strip()
+        if after.startswith(":"):
+            after = after[1:].strip()
+        return after
+
     for raw in clinfo_full.splitlines():
         line = raw.strip()
         low = line.lower()
         if low.startswith("platform name"):
-            current = {"name": line.split(":", 1)[-1].strip(), "version": None, "devices": []}
+            pname = _clinfo_value(line, "platform name")
+            current = {"name": pname, "version": None, "devices": []}
             platforms.append(current)
         elif current is not None and low.startswith("platform version") and not current.get("version"):
-            current["version"] = line.split(":", 1)[-1].strip()
+            current["version"] = _clinfo_value(line, "platform version")
         elif low.startswith("device name") and current is not None:
-            current["devices"].append({"name": line.split(":", 1)[-1].strip(), "type": "UNKNOWN"})
+            current["devices"].append({"name": _clinfo_value(line, "device name"), "type": "UNKNOWN"})
         elif low.startswith("device type") and current is not None and current["devices"]:
             dtype = "GPU" if "GPU" in line.upper() else ("CPU" if "CPU" in line.upper() else "UNKNOWN")
             current["devices"][-1]["type"] = dtype
+    # clinfo prints a header summary line before the detailed section; drop empty
+    # duplicate platform entries when a detailed entry with the same name exists.
+    names_with_devices = {p["name"] for p in platforms if p.get("devices")}
+    platforms = [p for p in platforms if p.get("devices") or p["name"] not in names_with_devices]
     if not platforms and not clinfo_error and "platform" in clinfo_short.lower():
         # Preserve a minimal record when clinfo -l succeeds but full details are sparse.
         platforms.append({"name": "detected", "version": None, "devices": []})
@@ -582,17 +601,15 @@ def collect_inventory(env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     }
 
 
-def run_opencl_microbenchmark_probe(env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
-    """Run an external OpenCL-only microbenchmark probe and parse its JSON.
+def _compile_and_run_builtin_opencl_probe(environ: Dict[str, str]) -> Dict[str, Any]:
+    """Compile and execute ``colab/opencl_microbench.c`` on-the-fly with OpenCL.
 
-    The probe is fully injectable: point ``HARMONY_OPENCL_PROBE`` at any script
-    that prints JSON keyed by MICROBENCH_KEYS. If no probe is configured, an
-    explicit fatal_error is returned so the verdict is NO-GO rather than a
-    silently fabricated measurement.
+    Uses the same C compiler / OpenCL ICD stack as the HARMONY workloads.
+    Returns a dict with ``meta.fatal_error`` if the helper, compiler, or OpenCL
+    headers/libraries are unavailable.
     """
-    environ = env if env is not None else os.environ
-    probe = environ.get(OPENCL_PROBE_ENV)
-    if not probe:
+    src = COLAB_DIR / "opencl_microbench.c"
+    if not src.is_file():
         return {
             "meta": {
                 "warmup": 0,
@@ -600,9 +617,90 @@ def run_opencl_microbenchmark_probe(env: Optional[Dict[str, str]] = None) -> Dic
                 "opencl_stack": None,
                 "probe": None,
                 "fatal_error": "No OpenCL microbenchmark probe configured "
+                               f"(set {OPENCL_PROBE_ENV} or pass --microbench-json; "
+                               f"missing builtin helper {src}).",
+            }
+        }
+    cc = environ.get("CC") or shutil.which("cc") or shutil.which("gcc")
+    if not cc:
+        return {
+            "meta": {
+                "warmup": 0,
+                "repetitions": 0,
+                "opencl_stack": None,
+                "probe": str(src),
+                "fatal_error": "No C compiler found to build builtin OpenCL microbenchmark helper "
                                f"(set {OPENCL_PROBE_ENV} or pass --microbench-json).",
             }
         }
+    timeout = float(environ.get(PROBE_TIMEOUT_S_ENV, "60") or 60)
+    with tempfile.TemporaryDirectory(prefix="harmony_ocl_bench_") as tmpdir:
+        binary = Path(tmpdir) / "opencl_microbench"
+        compile_cmd = [
+            cc, "-O2", "-std=c11", "-DCL_TARGET_OPENCL_VERSION=120",
+            str(src), "-o", str(binary), "-lOpenCL",
+        ]
+        try:
+            comp = subprocess.run(
+                compile_cmd,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                env=dict(environ),
+                check=False,
+            )
+        except (FileNotFoundError, subprocess.SubprocessError, OSError) as exc:
+            return {
+                "meta": {
+                    "warmup": 0,
+                    "repetitions": 0,
+                    "probe": str(src),
+                    "fatal_error": f"Failed to invoke C compiler for OpenCL helper: {exc}",
+                }
+            }
+        if comp.returncode != 0:
+            detail = (comp.stderr or comp.stdout or "").strip().splitlines()
+            summary = detail[-1] if detail else f"exit {comp.returncode}"
+            return {
+                "meta": {
+                    "warmup": 0,
+                    "repetitions": 0,
+                    "probe": str(src),
+                    "fatal_error": f"Failed to compile OpenCL helper ({summary}); "
+                                   f"install OpenCL headers/ICD or set {OPENCL_PROBE_ENV}.",
+                }
+            }
+        storage_path = environ.get("HARMONY_AUDIT_STORAGE_PATH", "/tmp")
+        output = _safe_command(
+            str(binary),
+            ["--fs-dir", storage_path],
+            env=dict(environ),
+            timeout_s=timeout,
+        )
+    if output.startswith("__PROBE_ERROR__"):
+        return {"meta": {"warmup": 0, "repetitions": 0, "probe": str(src), "fatal_error": output}}
+    try:
+        data = json.loads(output)
+    except json.JSONDecodeError as exc:
+        return {"meta": {"warmup": 0, "repetitions": 0, "probe": str(src), "fatal_error": f"Invalid builtin probe JSON: {exc}"}}
+    if not isinstance(data, dict):
+        return {"meta": {"warmup": 0, "repetitions": 0, "probe": str(src), "fatal_error": "Builtin probe JSON must be an object"}}
+    data.setdefault("meta", {})
+    return data
+
+
+def run_opencl_microbenchmark_probe(env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    """Run an OpenCL-only microbenchmark probe and parse its JSON.
+
+    Uses ``HARMONY_OPENCL_PROBE`` when set; otherwise compiles and runs the
+    built-in ``colab/opencl_microbench.c`` helper against the local OpenCL ICD.
+    If neither succeeds, returns an explicit ``meta.fatal_error`` so the
+    verdict is NO-GO rather than a silently fabricated measurement.
+    """
+    environ = env if env is not None else os.environ
+    probe = environ.get(OPENCL_PROBE_ENV)
+    if not probe:
+        return _compile_and_run_builtin_opencl_probe(environ)
     output = _safe_command(probe, [], env=dict(environ))
     if output.startswith("__PROBE_ERROR__"):
         return {"meta": {"warmup": 0, "repetitions": 0, "fatal_error": output}}
