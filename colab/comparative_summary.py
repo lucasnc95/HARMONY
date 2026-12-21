@@ -1055,6 +1055,14 @@ def _extract_verification(
         return "FAIL", "; ".join(details) if details else ver_text
     if re.search(r"verification failed|non-finite|\bnan detected\b", log_text, re.IGNORECASE):
         return "FAIL", "log reported verification failure or non-finite value"
+    has_checksum = bool(app_results.get("Checksum")) or bool(re.search(r"\bChecksum=", log_text, re.IGNORECASE))
+    has_explicit_pass = bool(re.search(r"\b(pass|passed)\b", ver_text, re.IGNORECASE)) or bool(
+        re.search(r"\bverification\s*[:=]?\s*pass(ed)?\b", log_text, re.IGNORECASE)
+    )
+    if has_checksum and not has_explicit_pass:
+        return "UNVERIFIED", "; ".join(details) if details else "checksum without verified baseline"
+    if ver_text and not has_explicit_pass:
+        return "UNVERIFIED", "; ".join(details) if details else ver_text
     if exit_code == 0:
         return "PASS", "; ".join(details) if details else "exit_code=0"
     return "UNVERIFIED", "missing exit metadata"

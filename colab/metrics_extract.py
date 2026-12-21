@@ -411,6 +411,14 @@ def _verification(
     failed_result = "failed" in verification_text.lower()
     if (exit_code is not None and exit_code != 0) or failed_result or failed_log:
         return "FAIL", "; ".join(detail_parts)
+    has_checksum = bool(results.get("Checksum")) or bool(re.search(r"\bChecksum=", log_text, re.IGNORECASE))
+    has_explicit_pass = bool(re.search(r"\b(pass|passed)\b", verification_text, re.IGNORECASE)) or bool(
+        re.search(r"\bverification\s*[:=]?\s*pass(ed)?\b", log_text, re.IGNORECASE)
+    )
+    if has_checksum and not has_explicit_pass:
+        return "UNVERIFIED", "; ".join(detail_parts)
+    if verification_text and not has_explicit_pass:
+        return "UNVERIFIED", "; ".join(detail_parts)
     if exit_code == 0:
         return "PASS", "; ".join(detail_parts)
     return "UNVERIFIED", "; ".join(detail_parts)
