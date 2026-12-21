@@ -563,6 +563,7 @@ void Runtime::Impl::maybe_balance_after_step(const ExecutionStep& step) {
 
     bool scheduled = false;
     bool probe = false;
+    bool early_skew_wakeup = false;
     std::size_t adaptive_elapsed_window = 0;
 
     if (is_adaptive) {
@@ -580,7 +581,6 @@ void Runtime::Impl::maybe_balance_after_step(const ExecutionStep& step) {
         }
         adaptive_elapsed_window = it - adaptive_last_check_iteration_;
         scheduled = (it >= adaptive_next_check_iteration_);
-        bool early_skew_wakeup = false;
         if (!scheduled && policy.enable_skew_watchdog &&
             adaptive_window_ >= kAdaptiveSkewMinWindow &&
             adaptive_elapsed_window > 0 &&
