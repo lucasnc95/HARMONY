@@ -6,6 +6,13 @@
 # (and optional baseline git ref A/B binary comparison) using untimed warm-up
 # followed by paired Unprofiled Repetitions (Rotated Matrix or policy A/B/A Test).
 #
+# Issue #40 additions: --mode smoke|full presets with --workloads/--ranks/--policies
+# filters, dynamic rank detection with per-run oversubscribed marking, A/B worktree
+# builds recording ref/commit SHA/worktree path/binary hash per side, checkpoint/
+# resume by (ref, workload, rank), continuous GPU telemetry, and an enriched
+# comparative_manifest.json (session verdict, refs, matrix, node model, telemetry,
+# network-profiles ref, feedback-bias and boundary notes, missing_metrics).
+#
 # ADR-0002 Operational Boundary & Build Scope:
 #   Executes on a single-node virtualized Colab GPU with oversubscribed MPI
 #   ranks. Results validate functional correctness, stability, and relative
@@ -23,13 +30,13 @@ BIN_DIR="${BIN_DIR:-${COLAB_BIN_DIR:-${root_dir}/bin}}"
 EXAMPLES_DIR="${EXAMPLES_DIR:-${root_dir}/examples}"
 RUNS_DIR="${RUNS_DIR:-${root_dir}/runs/colab_compare_$(date +%Y%m%d_%H%M%S)}"
 MPI_LAUNCHER="${MPI_LAUNCHER:-mpirun}"
-WORKLOADS="${WORKLOADS:-his,ocean,lu,map,cardiac,kneighbor,leanmd}"
-POLICIES="${POLICIES:-off,static_threshold,static_profiled,dynamic_threshold,dynamic_profiled,adaptive}"
-RANKS="${RANKS:-1,2}"
+WORKLOADS="${WORKLOADS:-}"
+POLICIES="${POLICIES:-}"
+RANKS="${RANKS:-}"
 DEVICE="${DEVICE:-all}"
 ALGOS="${ALGOS:-erad}"
 ORDER="${ORDER:-rotated}"
-REPETITIONS="${REPETITIONS:-3}"
+REPETITIONS="${REPETITIONS:-}"
 SCALE="${SCALE:-small}"
 SEED="${SEED:-42}"
 STATS_INTERVAL="${STATS_INTERVAL:-10}"
@@ -37,14 +44,27 @@ STENCIL_IMPL="${STENCIL_IMPL:-both}"
 PROFILING_FILE="${PROFILING_FILE:-}"
 BASELINE_REF="${BASELINE_REF:-}"
 CANDIDATE_REF="${CANDIDATE_REF:-HEAD}"
+CURRENT_REF="${CURRENT_REF:-}"
 BASELINE_POLICIES="${BASELINE_POLICIES:-}"
 CANDIDATE_POLICIES="${CANDIDATE_POLICIES:-}"
 ITERATIONS_OVERRIDE=""
 INTERVAL_OVERRIDE=""
 WARMUP_ITERS_OVERRIDE=""
 N_OVERRIDE=""
-TELEMETRY_PROBE_SCRIPT="${TELEMETRY_PROBE_SCRIPT:-${root_dir}/benchmarks/telemetry_probe.sh}"
-TELEMETRY_INTERVAL_S="${TELEMETRY_INTERVAL_S:-2}"
+MODE="${MODE:-full}"
+RESUME=0
+ALLOW_CROSS_SESSION=0
+ALLOW_WARN=0
+SESSION_PROFILE="${SESSION_PROFILE:-}"
+SESSION_VERDICT="${SESSION_VERDICT:-}"
+SESSION_COMPATIBLE="${SESSION_COMPATIBLE:-}"
+FULL_MATRIX_BOTH_REFS=0
+NETWORK_PROFILES="${NETWORK_PROFILES:-}"
+TELEMETRY_SOURCE="${TELEMETRY_SOURCE:-nvidia-smi}"
+TELEMETRY_INTERVAL="${TELEMETRY_INTERVAL:-1}"
+TELEMETRY_THROTTLE_FIELD="${TELEMETRY_THROTTLE_FIELD:-}"
+TELEMETRY_ARTIFACT="${TELEMETRY_ARTIFACT:-}"
+VISIBLE_SLOTS="${VISIBLE_SLOTS:-}"
 
 dry_run=0
 enable_telemetry=1
@@ -96,6 +116,77 @@ while [[ $# -gt 0 ]]; do
         --no-telemetry)
             enable_telemetry=0
             shift
+            ;;
+        --mode)
+            require_arg "$1" "$#"
+            MODE="$2"
+            shift 2
+            ;;
+        --resume)
+            RESUME=1
+            shift
+            ;;
+        --allow-cross-session)
+            ALLOW_CROSS_SESSION=1
+            shift
+            ;;
+        --allow-warn)
+            ALLOW_WARN=1
+            shift
+            ;;
+        --session-profile)
+            require_arg "$1" "$#"
+            SESSION_PROFILE="$2"
+            shift 2
+            ;;
+        --session-verdict)
+            require_arg "$1" "$#"
+            SESSION_VERDICT="$2"
+            shift 2
+            ;;
+        --session-compatible)
+            require_arg "$1" "$#"
+            SESSION_COMPATIBLE="$2"
+            shift 2
+            ;;
+        --current-ref)
+            require_arg "$1" "$#"
+            CURRENT_REF="$2"
+            shift 2
+            ;;
+        --full-matrix-both-refs)
+            FULL_MATRIX_BOTH_REFS=1
+            shift
+            ;;
+        --network-profiles)
+            require_arg "$1" "$#"
+            NETWORK_PROFILES="$2"
+            shift 2
+            ;;
+        --telemetry-source)
+            require_arg "$1" "$#"
+            TELEMETRY_SOURCE="$2"
+            shift 2
+            ;;
+        --telemetry-interval)
+            require_arg "$1" "$#"
+            TELEMETRY_INTERVAL="$2"
+            shift 2
+            ;;
+        --telemetry-throttle-field)
+            require_arg "$1" "$#"
+            TELEMETRY_THROTTLE_FIELD="$2"
+            shift 2
+            ;;
+        --telemetry-artifact)
+            require_arg "$1" "$#"
+            TELEMETRY_ARTIFACT="$2"
+            shift 2
+            ;;
+        --visible-slots)
+            require_arg "$1" "$#"
+            VISIBLE_SLOTS="$2"
+            shift 2
             ;;
         --workloads)
             require_arg "$1" "$#"
@@ -228,33 +319,50 @@ ADR-0002 Operational Boundary:
   functional correctness, stability, and relative policy behavior only. They
   cannot substitute multi-node PBS cluster evaluations or speedup claims.
 
+Issue #40: comparative runner + continuous telemetry. Runs are confined to colab/;
+the frozen runtime core (include/harmony/, src/) is never modified.
+
 Options:
   --dry-run                     Write comparative_manifest.json and print plan without running MPI or builds
+  --mode smoke|full             Run preset: smoke = tiny fast subset; full = full study (default: full)
   --workloads <csv>             Subset of: his,ocean,lu,map,cardiac,kneighbor,leanmd
   --policies <csv>              Subset of: off,static_threshold,static_profiled,dynamic_threshold,dynamic_profiled,adaptive
-  --ranks <csv>                 MPI rank counts to evaluate (default: 1,2)
+  --ranks <csv>                 MPI rank counts (empty => dynamic: 1, 2, plus 4 when it fits)
   --device <all|gpu|cpu>        OpenCL device selector (default: all)
   --algo <erad|hwtopolb>        Balance algorithm for kneighbor/leanmd (default: erad)
   --order <rotated|aba>         Unprofiled Repetition order: Rotated Matrix or policy A/B/A Test (default: rotated)
-  --repetitions <N>             Number of timed Unprofiled Repetitions (default: 3)
+  --repetitions <N>             Number of timed Unprofiled Repetitions (smoke=2, full=5 when not set)
   --scale <small|medium|large>  Scaled-for-Colab preset size (default: small)
+  --seed <N>                    Base deterministic seed (default: 42)
   --iterations <N>              Override workload iteration count
   --interval <N>                Override rebalance interval
   --warmup-iters <N>            Override untimed warm-up iteration count (or cardiac time)
   --n <N>                       Override element count for map/kneighbor/leanmd
   --stats-interval <N>          Interval for runtime progress stats (default: 10)
   --stencil-impl <both|harmony> stencil2d execution mode (default: both)
-  --seed <N>                    Base deterministic seed (default: 42)
   --profiling-file <PATH>       Migration profile file passed to *_profiled policies
   --baseline-ref <GIT_REF>      Optional git ref built in a temporary worktree for A/B binary comparison
-  --candidate-ref <GIT_REF>     Label for current checkout (default: HEAD)
-  --baseline-policies <csv>     Policies executed on --baseline-ref binary (default: non-adaptive policies)
+  --current-ref <GIT_REF>       Label for the current/master ref side (default: --baseline-ref)
+  --baseline-policies <csv>     Policies executed on --baseline-ref binary (default: dynamic_threshold only)
   --candidate-policies <csv>    Policies executed on current binary (default: all --policies)
+  --full-matrix-both-refs       Run the full policy matrix on both refs (opt-in)
+  --resume                      Checkpoint/resume: skip completed (ref,workload,rank) units
+  --allow-cross-session         Allow resume across an incompatible session (recorded in manifest)
+  --allow-warn                  Allow WARN session verdict to be promoted to GO (recorded)
+  --session-profile <PATH>      Path to current session_profile.json (for --resume)
+  --session-verdict <VERDICT>   Session verdict override (GO/WARN/NO-GO)
+  --session-compatible <bool>   compatible_for_relative_compare: true/false
+  --network-profiles <PATH>     Path to cluster_profiles.json (default: colab/cluster_profiles.json)
+  --telemetry / --no-telemetry  Enable or disable continuous GPU telemetry (default: on)
+  --telemetry-source <src>      Telemetry source: nvidia-smi (pynvml not yet implemented; default: nvidia-smi)
+  --telemetry-interval <N>      Telemetry sampling interval in seconds (default: 1)
+  --telemetry-throttle-field <field>  Probed throttle field (overrides auto-probe)
+  --telemetry-artifact <PATH>   Path to the hardware telemetry artifact
+  --visible-slots <N>           Visible CPU slots for dynamic rank detection (default: os.cpu_count)
   --bin-dir <DIR>               Directory containing benchmark binaries (default: bin/)
   --examples-dir <DIR>          Directory containing example binaries (default: examples/)
   --runs-dir <DIR>              Output directory for logs and summary artifacts
   --launcher <CMD>              MPI launcher command (default: mpirun)
-  --telemetry / --no-telemetry  Enable or disable optional GPU telemetry sampler
   -h, --help                    Show this help message and exit
 EOF
             exit 0
@@ -266,38 +374,176 @@ EOF
     esac
 done
 
+# ==============================================================================
+# Issue #40 mode presets: smoke = tiny fast subset; full = full study.
+# ==============================================================================
+if [[ "${MODE}" == "smoke" ]]; then
+    WORKLOADS="${WORKLOADS:-kneighbor,ocean}"
+    POLICIES="${POLICIES:-off,dynamic_threshold,adaptive}"
+    CANDIDATE_POLICIES="${CANDIDATE_POLICIES:-${POLICIES}}"
+    BASELINE_POLICIES="${BASELINE_POLICIES:-dynamic_threshold}"
+    REPETITIONS="${REPETITIONS:-2}"
+    SCALE="${SCALE:-small}"
+elif [[ "${MODE}" == "full" ]]; then
+    WORKLOADS="${WORKLOADS:-his,ocean,lu,map,cardiac,kneighbor,leanmd}"
+    POLICIES="${POLICIES:-off,static_threshold,static_profiled,dynamic_threshold,dynamic_profiled,adaptive}"
+    CANDIDATE_POLICIES="${CANDIDATE_POLICIES:-${POLICIES}}"
+    BASELINE_POLICIES="${BASELINE_POLICIES:-dynamic_threshold}"
+    REPETITIONS="${REPETITIONS:-5}"
+    SCALE="${SCALE:-small}"
+else
+    echo "ERROR: Unknown --mode ${MODE} (expected smoke|full)" >&2
+    exit 1
+fi
+
+# --full-matrix-both-refs opt-in: baseline runs the same full matrix as candidate.
+if [[ "${FULL_MATRIX_BOTH_REFS}" -eq 1 ]]; then
+    BASELINE_POLICIES="${CANDIDATE_POLICIES}"
+fi
+
+# ==============================================================================
+# Issue #40 dynamic rank detection from visible vCPUs/slots.
+# Default set: 1 (policy-overhead check, non-balancing), 2 (small/degenerate),
+# and 4 when it fits without oversubscription. oversubscribed is recorded per run.
+# ==============================================================================
+if [[ -z "${RANKS}" ]]; then
+    if [[ -z "${VISIBLE_SLOTS}" ]]; then
+        VISIBLE_SLOTS="$(nproc 2>/dev/null || echo 0)"
+    fi
+    RANKS="$(python3 - "${script_dir}" "${VISIBLE_SLOTS}" << 'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import comparative_summary as cs
+print(",".join(map(str, cs.detect_default_ranks(int(sys.argv[2])))))
+PY
+)"
+fi
+
 mkdir -p "${RUNS_DIR}"
 SUMMARY_HELPER="${script_dir}/comparative_summary.py"
 MANIFEST_PATH="${RUNS_DIR}/comparative_manifest.json"
+TEL_LOG="${RUNS_DIR}/hardware_telemetry.log"
 
+# ==============================================================================
+# Issue #40 resume P0 revalidation: compare current session to the prior run's
+# session_profile.json; block on incompatible unless --allow-cross-session.
+# ==============================================================================
+SESSION_COMPATIBLE_RESOLVED="${SESSION_COMPATIBLE}"
+if [[ "${RESUME}" -eq 1 ]]; then
+    PRIOR_PROFILE="${RUNS_DIR}/session_profile.json"
+    CURRENT_PROFILE="${SESSION_PROFILE:-${PRIOR_PROFILE}}"
+    if [[ -f "${PRIOR_PROFILE}" && -f "${CURRENT_PROFILE}" ]]; then
+        COMPAT="$(python3 - "${script_dir}" "${PRIOR_PROFILE}" "${CURRENT_PROFILE}" << 'PY'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import session_audit as sa
+prev = json.loads(open(sys.argv[2], encoding="utf-8").read())
+curr = json.loads(open(sys.argv[3], encoding="utf-8").read())
+print("true" if sa.diff_profiles(prev, curr).get("compatible_for_relative_compare") is True else "false")
+PY
+)"
+        SESSION_COMPATIBLE_RESOLVED="${COMPAT}"
+        if [[ "${SESSION_COMPATIBLE_RESOLVED}" == "false" && "${ALLOW_CROSS_SESSION}" -eq 0 ]]; then
+            echo "ERROR: --resume blocked: current session is not compatible for relative comparison." >&2
+            echo "       Re-run with --allow-cross-session to override (recorded in manifest)." >&2
+            exit 1
+        fi
+    fi
+fi
+
+# ==============================================================================
+# Issue #36 / #40 P0 session gate enforcement: block NO-GO always, and block
+# WARN unless --allow-warn is explicitly supplied.
+# ==============================================================================
+EFFECTIVE_GATE_VERDICT="${SESSION_VERDICT}"
+if [[ -z "${EFFECTIVE_GATE_VERDICT}" ]]; then
+    GATE_PROFILE_PATH="${SESSION_PROFILE:-${RUNS_DIR}/session_profile.json}"
+    if [[ -f "${GATE_PROFILE_PATH}" ]]; then
+        EFFECTIVE_GATE_VERDICT="$(python3 - "${GATE_PROFILE_PATH}" << 'PY'
+import json, sys
+from pathlib import Path
+try:
+    data = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+except (OSError, json.JSONDecodeError):
+    print("")
+    raise SystemExit(0)
+verdict = data.get("verdict") or {}
+print(verdict.get("effective_verdict") or verdict.get("raw_verdict") or "")
+PY
+)"
+    fi
+fi
+if [[ "${EFFECTIVE_GATE_VERDICT}" == "NO-GO" ]]; then
+    echo "ERROR: P0 session audit gate verdict is NO-GO; refusing to run comparative benchmarks." >&2
+    exit 1
+elif [[ "${EFFECTIVE_GATE_VERDICT}" == "WARN" && "${ALLOW_WARN}" -eq 0 ]]; then
+    echo "ERROR: P0 session audit gate verdict is WARN; re-run with --allow-warn to override (recorded in manifest)." >&2
+    exit 1
+fi
+
+# ==============================================================================
+# Issue #40 telemetry: probe the supported throttle-reason field first, then the
+# single long-running collector is started after planning (see below).
+# ==============================================================================
+if [[ "${enable_telemetry}" -eq 1 && -n "${TELEMETRY_SOURCE}" && "${TELEMETRY_SOURCE}" != "nvidia-smi" ]]; then
+    echo "ERROR: Unsupported --telemetry-source '${TELEMETRY_SOURCE}'. Only 'nvidia-smi' is implemented (or pass --no-telemetry)." >&2
+    exit 1
+fi
+
+PROBED_FIELD=""
+if [[ "${enable_telemetry}" -eq 1 ]]; then
+    PROBED_FIELD="$(python3 - "${script_dir}" "${TELEMETRY_SOURCE}" << 'PY'
+import shutil, sys
+sys.path.insert(0, sys.argv[1])
+import telemetry_collector as tc
+smi = sys.argv[2]
+if smi != "nvidia-smi" or not shutil.which(smi):
+    print("")
+else:
+    print(tc.probe_supported_throttle_field(nvidia_smi=smi) or "")
+PY
+)"
+    TELEMETRY_THROTTLE_FIELD="${TELEMETRY_THROTTLE_FIELD:-${PROBED_FIELD}}"
+fi
+
+# ==============================================================================
+# Plan: generate the enriched comparative_manifest.json.
+# ==============================================================================
 plan_cmd=(
     python3 "${SUMMARY_HELPER}" plan
-    --runs-dir "${RUNS_DIR}"
-    --output "${MANIFEST_PATH}"
-    --workloads "${WORKLOADS}"
-    --policies "${POLICIES}"
-    --ranks "${RANKS}"
-    --device "${DEVICE}"
-    --algos "${ALGOS}"
-    --order "${ORDER}"
-    --repetitions "${REPETITIONS}"
-    --scale "${SCALE}"
-    --seed "${SEED}"
-    --bin-dir "${BIN_DIR}"
-    --examples-dir "${EXAMPLES_DIR}"
+    --runs-dir "${RUNS_DIR}" --output "${MANIFEST_PATH}"
+    --mode "${MODE}"
+    --workloads "${WORKLOADS}" --policies "${POLICIES}" --ranks "${RANKS}"
+    --device "${DEVICE}" --algos "${ALGOS}" --order "${ORDER}"
+    --repetitions "${REPETITIONS}" --scale "${SCALE}" --seed "${SEED}"
+    --stats-interval "${STATS_INTERVAL}" --stencil-impl "${STENCIL_IMPL}"
     --launcher "${MPI_LAUNCHER}"
-    --stats-interval "${STATS_INTERVAL}"
-    --stencil-impl "${STENCIL_IMPL}"
+    --bin-dir "${BIN_DIR}" --examples-dir "${EXAMPLES_DIR}"
     --candidate-ref "${CANDIDATE_REF}"
+    --telemetry-source "${TELEMETRY_SOURCE}"
+    --telemetry-interval "${TELEMETRY_INTERVAL}"
+    --telemetry-artifact "${TEL_LOG}"
 )
+[[ "${enable_telemetry}" -eq 0 ]] && plan_cmd+=(--no-telemetry)
 [[ -n "${PROFILING_FILE}" ]] && plan_cmd+=(--profiling-file "${PROFILING_FILE}")
 [[ -n "${BASELINE_REF}" ]] && plan_cmd+=(--baseline-ref "${BASELINE_REF}")
+[[ -n "${CURRENT_REF}" ]] && plan_cmd+=(--current-ref "${CURRENT_REF}")
 [[ -n "${BASELINE_POLICIES}" ]] && plan_cmd+=(--baseline-policies "${BASELINE_POLICIES}")
 [[ -n "${CANDIDATE_POLICIES}" ]] && plan_cmd+=(--candidate-policies "${CANDIDATE_POLICIES}")
 [[ -n "${ITERATIONS_OVERRIDE}" ]] && plan_cmd+=(--iterations "${ITERATIONS_OVERRIDE}")
 [[ -n "${INTERVAL_OVERRIDE}" ]] && plan_cmd+=(--interval "${INTERVAL_OVERRIDE}")
 [[ -n "${WARMUP_ITERS_OVERRIDE}" ]] && plan_cmd+=(--warmup-iters "${WARMUP_ITERS_OVERRIDE}")
 [[ -n "${N_OVERRIDE}" ]] && plan_cmd+=(--n "${N_OVERRIDE}")
+[[ -n "${TELEMETRY_THROTTLE_FIELD}" ]] && plan_cmd+=(--telemetry-throttle-field "${TELEMETRY_THROTTLE_FIELD}")
+[[ -n "${NETWORK_PROFILES}" ]] && plan_cmd+=(--network-profiles "${NETWORK_PROFILES}")
+[[ -n "${VISIBLE_SLOTS}" ]] && plan_cmd+=(--visible-slots "${VISIBLE_SLOTS}")
+[[ "${RESUME}" -eq 1 ]] && plan_cmd+=(--resume)
+[[ "${ALLOW_CROSS_SESSION}" -eq 1 ]] && plan_cmd+=(--allow-cross-session)
+[[ "${ALLOW_WARN}" -eq 1 ]] && plan_cmd+=(--allow-warn)
+[[ -n "${SESSION_PROFILE}" ]] && plan_cmd+=(--session-profile "${SESSION_PROFILE}")
+[[ -n "${SESSION_VERDICT}" ]] && plan_cmd+=(--session-verdict "${SESSION_VERDICT}")
+[[ -n "${SESSION_COMPATIBLE_RESOLVED}" ]] && plan_cmd+=(--session-compatible "${SESSION_COMPATIBLE_RESOLVED}")
+[[ "${FULL_MATRIX_BOTH_REFS}" -eq 1 ]] && plan_cmd+=(--full-matrix-both-refs)
 
 "${plan_cmd[@]}"
 
@@ -305,11 +551,15 @@ echo "=== [Pre-Cluster Validation] Comparative Runner ==="
 echo "ADR-0002 Boundary: Single-node Colab GPU runs cannot substitute multi-node PBS cluster speedup claims."
 echo "Runs Dir:    ${RUNS_DIR}"
 echo "Manifest:    ${MANIFEST_PATH}"
-echo "Workloads:   ${WORKLOADS}"
-echo "Policies:    ${POLICIES}"
-echo "Ranks:       ${RANKS} | Device: ${DEVICE} | Order: ${ORDER} | Repetitions: ${REPETITIONS} | Scale: ${SCALE}"
+echo "Mode:        ${MODE} | Workloads: ${WORKLOADS}"
+echo "Policies:    ${POLICIES} | Ranks: ${RANKS} | Device: ${DEVICE} | Order: ${ORDER} | Repetitions: ${REPETITIONS} | Scale: ${SCALE}"
 if [[ -n "${BASELINE_REF}" ]]; then
     echo "Baseline Ref: ${BASELINE_REF} (temporary git worktree A/B binary comparison)"
+fi
+if [[ -n "${TELEMETRY_THROTTLE_FIELD}" ]]; then
+    echo "Telemetry:   ${TELEMETRY_SOURCE} interval=${TELEMETRY_INTERVAL}s throttle_field=${TELEMETRY_THROTTLE_FIELD}"
+else
+    echo "Telemetry:   ${TELEMETRY_SOURCE} interval=${TELEMETRY_INTERVAL}s throttle_field=<none supported>"
 fi
 
 if [[ "${dry_run}" -eq 1 ]]; then
@@ -351,6 +601,36 @@ if [[ -n "${BASELINE_REF}" ]]; then
     worktree_created=1
     echo "--> Building baseline ref with ./build.sh all..."
     (cd "${baseline_worktree}" && bash ./build.sh all)
+    # Record baseline ref traceability (commit SHA, worktree path, binary hash) in the manifest.
+    python3 - "${script_dir}" "${MANIFEST_PATH}" "${baseline_worktree}" "${BASELINE_REF}" "${root_dir}" << 'PY'
+import hashlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+import comparative_summary as cs
+
+manifest_path, worktree, ref, root = sys.argv[2:6]
+manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+workloads = manifest.get("matrix", {}).get("workloads", [])
+
+sha = subprocess.check_output(
+    ["git", "-C", root, "rev-parse", "--verify", f"{ref}^{{commit}}"], text=True
+).strip()
+
+bin_dir = str(Path(worktree) / "bin")
+examples_dir = str(Path(worktree) / "examples")
+hashes = cs._side_binary_hashes(workloads, bin_dir, examples_dir)
+
+refs = manifest.setdefault("refs", {})
+base = refs.setdefault("baseline", {})
+base["commit_sha"] = sha
+base["worktree_path"] = worktree
+base["binary_hash"] = hashes
+Path(manifest_path).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+PY
 fi
 
 # Verify all required binaries exist before executing any sample.
@@ -369,20 +649,39 @@ if missing:
     sys.exit(1)
 PY
 
-if [[ "${enable_telemetry}" -eq 1 && -x "${TELEMETRY_PROBE_SCRIPT}" ]] && command -v nvidia-smi >/dev/null 2>&1; then
-    tel_log="${RUNS_DIR}/hardware_telemetry.log"
-    echo "--> Starting optional GPU telemetry sampler -> ${tel_log}"
-    (
-        while true; do
-            "${TELEMETRY_PROBE_SCRIPT}" >> "${tel_log}" 2>&1 || true
-            sleep "${TELEMETRY_INTERVAL_S}"
-        done
-    ) &
-    telemetry_pid="$!"
+# Start continuous GPU telemetry (single long-running collector; no per-sample spawning).
+if [[ "${enable_telemetry}" -eq 1 && -n "${TELEMETRY_SOURCE}" ]]; then
+    if [[ "${TELEMETRY_SOURCE}" != "nvidia-smi" ]]; then
+        echo "ERROR: Unsupported --telemetry-source '${TELEMETRY_SOURCE}'. Only 'nvidia-smi' is implemented (or pass --no-telemetry)." >&2
+        exit 1
+    fi
+    if [[ -n "$(command -v nvidia-smi 2>/dev/null)" ]]; then
+        tel_cmd=()
+        while IFS= read -r -d '' arg; do
+            tel_cmd+=("${arg}")
+        done < <(python3 - "${script_dir}" "${TEL_LOG}" "${TELEMETRY_INTERVAL}" "${TELEMETRY_THROTTLE_FIELD}" << 'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import telemetry_collector as tc
+output_path, interval_s, throttle_field = sys.argv[2], int(sys.argv[3]), (sys.argv[4] or None)
+cmd = tc.build_nvidia_smi_telemetry_cmd(
+    "nvidia-smi", output_path, interval_s=interval_s, throttle_field=throttle_field,
+)
+sys.stdout.buffer.write(b"\0".join(str(a).encode("utf-8") for a in cmd) + b"\0")
+PY
+)
+        if [[ "${#tel_cmd[@]}" -eq 0 ]]; then
+            echo "ERROR: Failed to construct nvidia-smi telemetry command." >&2
+            exit 1
+        fi
+        echo "--> Starting GPU telemetry sampler -> ${TEL_LOG} (field=${TELEMETRY_THROTTLE_FIELD:-none}, interval=${TELEMETRY_INTERVAL}s)"
+        "${tel_cmd[@]}" >/dev/null 2>&1 &
+        telemetry_pid="$!"
+    fi
 fi
 
 sample_rc=0
-python3 - "${MANIFEST_PATH}" << 'PY' || sample_rc=$?
+python3 - "${MANIFEST_PATH}" "${RESUME}" << 'PY' || sample_rc=$?
 import json
 import subprocess
 import sys
@@ -391,7 +690,30 @@ from pathlib import Path
 
 manifest = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 samples = manifest["samples"]
+resume = sys.argv[2] == "1"
 failures = 0
+
+# Checkpoint/resume: skip (ref, workload, rank) units whose timed samples are all complete.
+completed_units = set()
+if resume:
+    from collections import defaultdict
+    unit_samples = defaultdict(list)
+    for s in samples:
+        if s.get("timed"):
+            unit_samples[(s.get("git_ref"), s.get("workload"), s.get("ranks"))].append(s)
+    def _sample_succeeded(sample):
+        mp = Path(sample.get("artifacts", {}).get("meta_json", ""))
+        if not mp.is_file():
+            return False
+        try:
+            meta = json.loads(mp.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return False
+        return meta.get("exit_code") == 0
+
+    for key, group in unit_samples.items():
+        if all(_sample_succeeded(s) for s in group):
+            completed_units.add(key)
 
 for s in samples:
     s_dir = Path(s["sample_dir"])
@@ -400,7 +722,11 @@ for s in samples:
     log_path = Path(arts["log"])
     meta_path = Path(arts["meta_json"])
     phase_label = "WARMUP" if not s["timed"] else f"TIMED r={s['repetition']}"
-    print(f"--> [{s['run_index']:03d}] {phase_label} {s['workload']} np={s['ranks']} {s['variant']}/{s['policy']} seed={s['seed']}...")
+    unit_key = (s.get("git_ref"), s.get("workload"), s.get("ranks"))
+    if resume and unit_key in completed_units:
+        print(f"--> [{s['run_index']:03d}] SKIP (unit complete) {s['workload']} np={s['ranks']} {s['variant']}/{s['policy']}...")
+        continue
+    print(f"--> [{s['run_index']:03d}] {phase_label} {s['workload']} np={s['ranks']} {s['variant']}/{s['policy']} seed={s['seed']} oversubscribed={s.get('oversubscribed')}...")
 
     t0 = time.monotonic()
     with log_path.open("w", encoding="utf-8") as log_fh:
@@ -413,6 +739,7 @@ for s in samples:
         "elapsed_s": round(elapsed_s, 6),
         "timed": s["timed"],
         "phase": s["phase"],
+        "oversubscribed": s.get("oversubscribed"),
     }
     meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     if proc.returncode != 0:
@@ -429,7 +756,36 @@ PY
 stop_telemetry
 
 python3 "${SUMMARY_HELPER}" aggregate --runs-dir "${RUNS_DIR}"
+
+# Normalize measured outputs into comparative_samples.csv and record missing_metrics
+# in the comparative manifest (metrics_extract discover-first seam).
+if [[ -f "${script_dir}/metrics_extract.py" ]]; then
+    METRICS_MANIFEST="${RUNS_DIR}/metrics_manifest.json"
+    if python3 "${script_dir}/metrics_extract.py" normalize \
+            --manifest "${MANIFEST_PATH}" \
+            --csv "${RUNS_DIR}/comparative_samples.csv" \
+            --manifest-out "${METRICS_MANIFEST}" \
+            --inputs-root "${RUNS_DIR}" >/dev/null; then
+        python3 - "${MANIFEST_PATH}" "${METRICS_MANIFEST}" << 'PY'
+import json
+import sys
+from pathlib import Path
+manifest_path, metrics_manifest_path = sys.argv[1], sys.argv[2]
+manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+metrics_manifest = json.loads(Path(metrics_manifest_path).read_text(encoding="utf-8"))
+manifest["missing_metrics"] = metrics_manifest.get("missing_metrics", manifest.get("missing_metrics", {}))
+Path(manifest_path).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+PY
+    else
+        echo "WARNING: metrics_extract.py normalize failed; keeping existing comparative_samples.csv." >&2
+    fi
+fi
+
 echo "=== [Pre-Cluster Validation] Comparative run complete ==="
 echo "CSV Summary:  ${RUNS_DIR}/comparative_summary.csv"
 echo "JSON Summary: ${RUNS_DIR}/comparative_summary.json"
+echo "Samples CSV:  ${RUNS_DIR}/comparative_samples.csv"
+if [[ -n "${telemetry_pid}" || -f "${TEL_LOG}" ]]; then
+    echo "Telemetry:    ${TEL_LOG}"
+fi
 exit "${sample_rc}"
