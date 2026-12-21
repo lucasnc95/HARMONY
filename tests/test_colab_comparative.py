@@ -264,6 +264,80 @@ class TestComparativeScheduleGeneration(unittest.TestCase):
                 )
         self.assertIn("Duplicate sample_id detected in planned execution specs", str(ctx.exception))
 
+    def test_aba_multi_baseline_aggregation_preserves_distinct_b_samples(self):
+        """Issue #46 AC4: Aggregation keeps every disambiguated B sample without overwrite."""
+        import comparative_summary as cs
+
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_dir = Path(tmp) / "runs"
+            manifest = cs.build_comparative_manifest(
+                runs_dir=str(runs_dir),
+                workloads=["cardiac"],
+                policies=["dynamic_threshold", "dynamic_profiled", "adaptive"],
+                ranks=[2],
+                device="all",
+                algos=["erad"],
+                order="aba",
+                repetitions=1,
+                scale="small",
+                base_seed=42,
+            )
+            timed = [s for s in manifest["samples"] if s["phase"] == "timed"]
+            b_samples = [s for s in timed if s["aba_slot"] == "B"]
+            self.assertEqual(len(b_samples), 2)
+            for idx, sample in enumerate(timed):
+                arts = sample["artifacts"]
+                wall = 1.0 + 0.25 * idx
+                Path(arts["log"]).parent.mkdir(parents=True, exist_ok=True)
+                Path(arts["log"]).write_text("ok\n", encoding="utf-8")
+                Path(arts["meta_json"]).write_text(json.dumps({"exit_code": 0}) + "\n", encoding="utf-8")
+                Path(arts["execution_report"]).write_text(
+                    json.dumps({
+                        "run": {"wall_s": wall, "balancing_applied": 1, "bytes_migrated": 100, "migration_s": 0.01},
+                        "application": {"results": {"Verification": "passed"}},
+                    }) + "\n",
+                    encoding="utf-8",
+                )
+            (runs_dir / cs.MANIFEST_JSON_NAME).write_text(json.dumps(manifest) + "\n", encoding="utf-8")
+            summary = cs.aggregate_comparative_results(runs_dir)
+            self.assertEqual(len(summary["samples"]), 6)
+            agg_b = [r for r in summary["samples"] if r["aba_slot"] == "B"]
+            self.assertEqual(len(agg_b), 2)
+            self.assertNotEqual(agg_b[0]["sample_id"], agg_b[1]["sample_id"])
+            self.assertEqual(agg_b[0]["verification_status"], "PASS")
+            self.assertEqual(agg_b[1]["verification_status"], "PASS")
+            self.assertNotAlmostEqual(agg_b[0]["wall_time_s"], agg_b[1]["wall_time_s"], places=4)
+
+    def test_aba_does_not_drop_multiple_adaptive_or_non_adaptive_arms(self):
+        import comparative_summary as cs
+
+        seq_multi_adapt = cs._order_arms_for_repetition(
+            [
+                ("baseline", "refA", "dynamic_threshold"),
+                ("baseline", "refA", "adaptive"),
+                ("candidate", "refB", "adaptive"),
+            ],
+            "aba",
+            0,
+        )
+        # 1 baseline x 2 adaptive arms x 3 slots (A1, B, A2) = 6 slots, none dropped.
+        self.assertEqual(len(seq_multi_adapt), 6)
+        self.assertEqual({a.variant for a in seq_multi_adapt if a.aba_slot == "B"}, {"baseline", "candidate"})
+        self.assertEqual(len({a.pair_name for a in seq_multi_adapt}), 2)
+
+        seq_non_adapt = cs._order_arms_for_repetition(
+            [
+                ("current", "HEAD", "off"),
+                ("current", "HEAD", "dynamic_threshold"),
+                ("current", "HEAD", "dynamic_profiled"),
+            ],
+            "aba",
+            0,
+        )
+        # 1 anchor x 2 target arms x 3 slots = 6 slots, none dropped.
+        self.assertEqual(len(seq_non_adapt), 6)
+        self.assertEqual({a.policy for a in seq_non_adapt if a.aba_slot == "B"}, {"dynamic_threshold", "dynamic_profiled"})
+
 
 
 class TestComparativeAggregation(unittest.TestCase):

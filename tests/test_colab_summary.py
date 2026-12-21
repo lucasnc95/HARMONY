@@ -73,6 +73,7 @@ class TestColabSummaryStats(unittest.TestCase):
         )
         self.assertEqual(status, "UNVERIFIED")
         self.assertIn("Checksum=4960414f60b28783", detail)
+        self.assertIn("exit_code=0", detail)
 
     def test_extract_verification_checksum_in_log_only_is_unverified(self):
         import comparative_summary as cs
@@ -81,6 +82,8 @@ class TestColabSummaryStats(unittest.TestCase):
             0, "Completed. Checksum=f19aa7c0dbe33463", {}
         )
         self.assertEqual(status, "UNVERIFIED")
+        self.assertIn("Checksum=f19aa7c0dbe33463", detail)
+        self.assertIn("exit_code=0", detail)
 
     def test_extract_verification_explicit_pass_is_pass(self):
         import comparative_summary as cs

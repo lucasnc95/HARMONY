@@ -544,6 +544,7 @@ class TestShellRunnerIssue40(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             manifest = json.loads((runs_dir / "comparative_manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["session"]["verdict"], "GO")
+            self.assertEqual(manifest["session"]["profile_path"], str(runs_dir / "session_profile.json"))
 
     def test_session_verdict_forwarded_from_cli_into_manifest(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -559,7 +560,7 @@ class TestShellRunnerIssue40(unittest.TestCase):
             manifest = json.loads((runs_dir / "comparative_manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["session"]["verdict"], "WARN")
 
-    def test_session_verdict_fallback_unknown_when_unset(self):
+    def test_session_verdict_remains_null_when_unset(self):
         with tempfile.TemporaryDirectory() as tmp:
             runs_dir = Path(tmp) / "runs"
             res = self._run_shell(tmp, [
@@ -569,7 +570,8 @@ class TestShellRunnerIssue40(unittest.TestCase):
             ])
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             manifest = json.loads((runs_dir / "comparative_manifest.json").read_text(encoding="utf-8"))
-            self.assertEqual(manifest["session"]["verdict"], "UNKNOWN")
+            self.assertIsNone(manifest["session"]["verdict"])
+            self.assertIsNone(manifest["session"]["profile_path"])
 
 
 class TestShellRunnerExecution(unittest.TestCase):

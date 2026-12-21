@@ -475,12 +475,15 @@ class TestMetricsVerification(unittest.TestCase):
         status, detail = me._verification(exec_report, "", 0)
         self.assertEqual(status, "UNVERIFIED")
         self.assertIn("Checksum=4960414f60b28783", detail)
+        self.assertIn("exit_code=0", detail)
 
     def test_checksum_in_log_only_is_unverified(self):
         import metrics_extract as me
 
         status, detail = me._verification({}, "Run finished. Checksum=707278a6b26de0e3\n", 0)
         self.assertEqual(status, "UNVERIFIED")
+        self.assertIn("Checksum=707278a6b26de0e3", detail)
+        self.assertIn("exit_code=0", detail)
 
     def test_explicit_pass_is_pass(self):
         import metrics_extract as me

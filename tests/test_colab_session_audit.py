@@ -793,3 +793,69 @@ class TestReviewRegressions(unittest.TestCase):
                 sa.OPENCL_DEVICE_TYPE_ENV: "gpu",
             })
             self.assertEqual(out_env["meta"]["device_type"], "gpu")
+
+    def test_warn_on_throughput_collapse_to_zero_and_p05_zero(self):
+        """Issue #48: Collapse to zero in second half or lower tail must trigger WARN."""
+        inv = _base_inventory()
+        micro_collapse = _microbench_result(n=8, noisy=False)
+        for i in range(4, 8):
+            micro_collapse["h2d_common_bytes_per_s"]["samples"][i] = 0.0
+        heur, verdict, reasons = sa.evaluate_profile(inv, micro_collapse)
+        self.assertEqual(verdict, "WARN")
+        self.assertIn("HEURISTIC_METRIC_POLARITY", heur)
+        self.assertEqual(heur["HEURISTIC_METRIC_POLARITY"]["h2d_common_bytes_per_s"], "higher_is_better")
+        self.assertEqual(heur["HEURISTIC_METRIC_POLARITY"]["kernel_launch_us"], "lower_is_better")
+        self.assertTrue(any("collapsed_to_zero" in r or "inf" in r for r in reasons), reasons)
+
+        micro_p05_zero = _microbench_result(n=10, noisy=False)
+        micro_p05_zero["d2h_common_bytes_per_s"]["samples"][0] = 0.0
+        _, verdict_p05, reasons_p05 = sa.evaluate_profile(inv, micro_p05_zero)
+        self.assertEqual(verdict_p05, "WARN")
+        self.assertTrue(any("median/p05" in r for r in reasons_p05), reasons_p05)
+
+    def test_gpu_and_cpu_dual_probe_ingestion_and_warn(self):
+        """Issue #51: Dual GPU+CPU microbenchmark records CPU stats and checks CPU stability."""
+        inv = _base_inventory()
+        inv["opencl"]["platforms"].append({
+            "name": "Portable Computing Language",
+            "version": "OpenCL 3.0 PoCL",
+            "devices": [{"name": "pthread-Intel(R) Xeon(R)", "type": "CPU"}],
+        })
+        micro_ok = _microbench_result(n=8, noisy=False)
+        micro_ok["cpu"] = {
+            "available": True,
+            "meta": {"device_type": "CPU", "device_name": "pthread-CPU", "warmup": 1, "repetitions": 8},
+            "h2d_common_bytes_per_s": {"samples": _bench_samples(8, base=500.0, spread=2.0)},
+            "d2h_common_bytes_per_s": {"samples": _bench_samples(8, base=510.0, spread=2.0)},
+            "h2d_pinned_bytes_per_s": {"samples": _bench_samples(8, base=520.0, spread=2.0)},
+            "d2h_pinned_bytes_per_s": {"samples": _bench_samples(8, base=530.0, spread=2.0)},
+            "kernel_launch_us": {"samples": _bench_samples(8, base=30.0, spread=0.5)},
+            "kernel_sync_us": {"samples": _bench_samples(8, base=60.0, spread=0.5)},
+        }
+        profile_ok = sa.build_profile(inventory=inv, microbenchmarks=micro_ok)
+        self.assertEqual(profile_ok["verdict"]["raw_verdict"], "GO")
+        self.assertTrue(profile_ok["heuristics"]["HEURISTIC_CPU_PROBE_AVAILABLE"])
+        self.assertIn("stats", profile_ok["microbenchmarks"]["cpu"]["h2d_common_bytes_per_s"])
+        self.assertIn("HEURISTIC_H2D_COMMON_MEDIAN_BYTES_PER_S", profile_ok["heuristics"])
+
+        # Degrade CPU throughput by 50% in second half -> must trigger WARN tagged cpu.*
+        micro_bad_cpu = json.loads(json.dumps(micro_ok))
+        for i in range(4, 8):
+            micro_bad_cpu["cpu"]["h2d_common_bytes_per_s"]["samples"][i] *= 0.5
+        profile_bad = sa.build_profile(inventory=inv, microbenchmarks=micro_bad_cpu)
+        self.assertEqual(profile_bad["verdict"]["raw_verdict"], "WARN")
+        self.assertTrue(
+            any("cpu.h2d_common_bytes_per_s" in r and "drift" in r for r in profile_bad["verdict"]["reasons"]),
+            profile_bad["verdict"]["reasons"],
+        )
+
+    def test_gpu_only_host_marks_cpu_unavailable_without_nogo(self):
+        """Issue #51: GPU-only hosts mark CPU probe unavailable without emitting NO-GO."""
+        inv = _base_inventory()
+        micro = _microbench_result(n=5, noisy=False)
+        micro["cpu"] = {"available": False, "reason": "no OpenCL CPU device detected"}
+        profile = sa.build_profile(inventory=inv, microbenchmarks=micro)
+        self.assertEqual(profile["verdict"]["raw_verdict"], "GO")
+        self.assertFalse(profile["heuristics"]["HEURISTIC_CPU_PROBE_AVAILABLE"])
+        self.assertFalse(profile["microbenchmarks"]["cpu"]["available"])
+        self.assertIn("no OpenCL CPU", profile["microbenchmarks"]["cpu"]["reason"])

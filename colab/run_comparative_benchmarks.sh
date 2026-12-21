@@ -456,10 +456,13 @@ fi
 # WARN unless --allow-warn is explicitly supplied.
 # ==============================================================================
 EFFECTIVE_GATE_VERDICT="${SESSION_VERDICT}"
-if [[ -z "${EFFECTIVE_GATE_VERDICT}" ]]; then
+SESSION_PROFILE_RESOLVED="${SESSION_PROFILE}"
+if [[ -z "${EFFECTIVE_GATE_VERDICT}" || -z "${SESSION_PROFILE_RESOLVED}" ]]; then
     GATE_PROFILE_PATH="${SESSION_PROFILE:-${RUNS_DIR}/session_profile.json}"
     if [[ -f "${GATE_PROFILE_PATH}" ]]; then
-        EFFECTIVE_GATE_VERDICT="$(python3 - "${GATE_PROFILE_PATH}" << 'PY'
+        [[ -z "${SESSION_PROFILE_RESOLVED}" ]] && SESSION_PROFILE_RESOLVED="${GATE_PROFILE_PATH}"
+        if [[ -z "${EFFECTIVE_GATE_VERDICT}" ]]; then
+            EFFECTIVE_GATE_VERDICT="$(python3 - "${GATE_PROFILE_PATH}" << 'PY'
 import json, sys
 from pathlib import Path
 try:
@@ -471,6 +474,7 @@ verdict = data.get("verdict") or {}
 print(verdict.get("effective_verdict") or verdict.get("raw_verdict") or "")
 PY
 )"
+        fi
     fi
 fi
 if [[ "${EFFECTIVE_GATE_VERDICT}" == "NO-GO" ]]; then
@@ -540,8 +544,8 @@ plan_cmd=(
 [[ "${RESUME}" -eq 1 ]] && plan_cmd+=(--resume)
 [[ "${ALLOW_CROSS_SESSION}" -eq 1 ]] && plan_cmd+=(--allow-cross-session)
 [[ "${ALLOW_WARN}" -eq 1 ]] && plan_cmd+=(--allow-warn)
-[[ -n "${SESSION_PROFILE}" ]] && plan_cmd+=(--session-profile "${SESSION_PROFILE}")
-plan_cmd+=(--session-verdict "${EFFECTIVE_GATE_VERDICT:-UNKNOWN}")
+[[ -n "${SESSION_PROFILE_RESOLVED}" ]] && plan_cmd+=(--session-profile "${SESSION_PROFILE_RESOLVED}")
+[[ -n "${EFFECTIVE_GATE_VERDICT}" ]] && plan_cmd+=(--session-verdict "${EFFECTIVE_GATE_VERDICT}")
 [[ -n "${SESSION_COMPATIBLE_RESOLVED}" ]] && plan_cmd+=(--session-compatible "${SESSION_COMPATIBLE_RESOLVED}")
 [[ "${FULL_MATRIX_BOTH_REFS}" -eq 1 ]] && plan_cmd+=(--full-matrix-both-refs)
 

@@ -51,9 +51,23 @@ PREVIOUS_PROFILE_NAME = "previous_session_profile.json"
 HEURISTIC_WARN_CV = 0.10
 HEURISTIC_WARN_DRIFT_RATIO = 1.30
 HEURISTIC_WARN_P95_MEDIAN_RATIO = 1.50
+HEURISTIC_WARN_MEDIAN_P05_RATIO = HEURISTIC_WARN_P95_MEDIAN_RATIO
 HEURISTIC_WARN_MAD_MEDIAN_RATIO = 0.25
 HEURISTIC_MIN_SAMPLES = 5
 HEURISTIC_MIN_DRIFT_SAMPLES = 6
+
+# Explicit metric polarity for unambiguous interpretation (non-causal).
+HEURISTIC_METRIC_POLARITY: Dict[str, str] = {
+    "h2d_common_bytes_per_s": "higher_is_better",
+    "d2h_common_bytes_per_s": "higher_is_better",
+    "h2d_pinned_bytes_per_s": "higher_is_better",
+    "d2h_pinned_bytes_per_s": "higher_is_better",
+    "kernel_launch_us": "lower_is_better",
+    "kernel_sync_us": "lower_is_better",
+    "host_memcpy_bytes_per_s": "higher_is_better",
+    "local_fs_write_bytes_per_s": "higher_is_better",
+    "local_fs_read_bytes_per_s": "higher_is_better",
+}
 
 # Injectable probe commands (env vars override defaults; CLI JSON bypasses probes).
 NVIDIA_SMI_ENV = "HARMONY_NVIDIA_SMI"
@@ -149,16 +163,56 @@ def _micro_stats(microbenchmarks: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
 
 
 def _drift_ratio(samples: Sequence[float]) -> Optional[float]:
-    """Bidirectional drift ratio between first-half and second-half medians (>= 1.0)."""
+    """Bidirectional drift ratio between first-half and second-half medians (>= 1.0).
+
+    Returns math.inf when one half collapses to <= 0.0 while the other is > 0.0
+    so severe throughput collapse is surfaced rather than silently ignored.
+    """
     values = [float(v) for v in samples if v is not None]
     if len(values) < HEURISTIC_MIN_DRIFT_SAMPLES:
         return None
     mid = len(values) // 2
     first = statistics.median(values[:mid])
     second = statistics.median(values[mid:])
-    if first <= 0.0 or second <= 0.0:
+    if first <= 0.0 and second <= 0.0:
         return None
+    if first <= 0.0 or second <= 0.0:
+        return math.inf
     return float(max(second / first, first / second))
+
+
+def _cpu_probe_block(microbenchmarks: Dict[str, Any]) -> Tuple[bool, Optional[Dict[str, Any]], str]:
+    """Return (available, block_or_none, reason) for optional nested OpenCL CPU probe."""
+    cpu = microbenchmarks.get("cpu")
+    if not isinstance(cpu, dict):
+        return False, None, "no OpenCL CPU probe data present"
+    if cpu.get("available") is False:
+        return False, None, str(cpu.get("reason") or "no OpenCL CPU device detected")
+    if cpu.get("primary") is True:
+        return True, None, "probed as primary device"
+    has_samples = any(
+        isinstance(cpu.get(k), dict) and ("samples" in cpu[k] or "stats" in cpu[k])
+        for k in MICROBENCH_KEYS
+    )
+    if has_samples or cpu.get("available") is True:
+        return True, cpu, ""
+    return False, None, str(cpu.get("reason") or "no OpenCL CPU device detected")
+
+
+def _drift_direction(samples: Sequence[float]) -> Optional[str]:
+    values = [float(v) for v in samples if v is not None]
+    if len(values) < HEURISTIC_MIN_DRIFT_SAMPLES:
+        return None
+    mid = len(values) // 2
+    first = statistics.median(values[:mid])
+    second = statistics.median(values[mid:])
+    if first <= 0.0 and second <= 0.0:
+        return None
+    if second <= 0.0:
+        return "collapsed_to_zero"
+    if first <= 0.0:
+        return "from_zero"
+    return "upward" if second >= first else "downward"
 
 
 def _hard_failures(inventory: Dict[str, Any], microbenchmarks: Dict[str, Any]) -> List[str]:
@@ -216,7 +270,7 @@ def _named_heuristics(
     heuristics["HEURISTIC_OBSERVED_MAX_CV"] = float(max_cv)
     drift_values: List[float] = []
     for key, entry in microbenchmarks.items():
-        if key == "meta" or not isinstance(entry, dict):
+        if key in ("meta", "cpu") or not isinstance(entry, dict):
             continue
         samples = entry.get("samples")
         if isinstance(samples, list):
@@ -224,13 +278,96 @@ def _named_heuristics(
             if ratio is not None:
                 drift_values.append(ratio)
     heuristics["HEURISTIC_OBSERVED_MAX_DRIFT_RATIO"] = float(max(drift_values, default=1.0))
+
+    cpu_avail, cpu_block, _ = _cpu_probe_block(microbenchmarks)
+    heuristics["HEURISTIC_CPU_PROBE_AVAILABLE"] = bool(cpu_avail)
+    if cpu_avail and cpu_block is not None:
+        cpu_stats = _micro_stats(cpu_block)
+        cpu_max_cv = max(
+            (float(s["cv"]) for s in cpu_stats.values() if s.get("cv") is not None),
+            default=0.0,
+        )
+        cpu_drifts: List[float] = []
+        for key, entry in cpu_block.items():
+            if key in ("meta", "available") or not isinstance(entry, dict):
+                continue
+            samples = entry.get("samples")
+            if isinstance(samples, list):
+                ratio = _drift_ratio(samples)
+                if ratio is not None:
+                    cpu_drifts.append(ratio)
+        heuristics["HEURISTIC_CPU_OBSERVED_MAX_CV"] = float(cpu_max_cv)
+        heuristics["HEURISTIC_CPU_OBSERVED_MAX_DRIFT_RATIO"] = float(max(cpu_drifts, default=1.0))
+
     heuristics["HEURISTIC_WARN_CV"] = HEURISTIC_WARN_CV
     heuristics["HEURISTIC_WARN_DRIFT_RATIO"] = HEURISTIC_WARN_DRIFT_RATIO
     heuristics["HEURISTIC_WARN_P95_MEDIAN_RATIO"] = HEURISTIC_WARN_P95_MEDIAN_RATIO
+    heuristics["HEURISTIC_WARN_MEDIAN_P05_RATIO"] = HEURISTIC_WARN_MEDIAN_P05_RATIO
     heuristics["HEURISTIC_WARN_MAD_MEDIAN_RATIO"] = HEURISTIC_WARN_MAD_MEDIAN_RATIO
     heuristics["HEURISTIC_MIN_SAMPLES"] = HEURISTIC_MIN_SAMPLES
+    heuristics["HEURISTIC_METRIC_POLARITY"] = dict(HEURISTIC_METRIC_POLARITY)
     heuristics["HEURISTIC_NOTE"] = "Non-causal classification thresholds; no causal claim is made."
     return heuristics
+
+
+def _check_block_quality(
+    label_prefix: str,
+    block: Dict[str, Any],
+    stats: Dict[str, Dict[str, Any]],
+) -> List[str]:
+    """Check CV, bidirectional drift, and bidirectional tail/MAD dispersion (non-causal)."""
+    quality: List[str] = []
+    for key, stat in stats.items():
+        label = f"{label_prefix}{key}"
+        cv = stat.get("cv")
+        if cv is not None and float(cv) > HEURISTIC_WARN_CV:
+            quality.append(
+                f"WARN: {label} cv={float(cv):.3f} exceeds "
+                f"HEURISTIC_WARN_CV={HEURISTIC_WARN_CV}; statistics only, no cause inferred"
+            )
+        entry = block.get(key)
+        if isinstance(entry, dict) and isinstance(entry.get("samples"), list):
+            ratio = _drift_ratio(entry["samples"])
+            if ratio is not None and ratio > HEURISTIC_WARN_DRIFT_RATIO:
+                direction = _drift_direction(entry["samples"]) or "changed"
+                ratio_txt = "inf" if math.isinf(ratio) else f"{ratio:.3f}"
+                quality.append(
+                    f"WARN: {label} observed drift ratio={ratio_txt} ({direction}) exceeds "
+                    f"HEURISTIC_WARN_DRIFT_RATIO={HEURISTIC_WARN_DRIFT_RATIO}; no cause inferred"
+                )
+        median = stat.get("median")
+        p95 = stat.get("p95")
+        p05 = stat.get("p05")
+        if median is not None and p95 is not None:
+            if median > 0 and (p95 / median) > HEURISTIC_WARN_P95_MEDIAN_RATIO:
+                quality.append(
+                    f"WARN: {label} p95/median={p95 / median:.3f} exceeds "
+                    f"HEURISTIC_WARN_P95_MEDIAN_RATIO={HEURISTIC_WARN_P95_MEDIAN_RATIO}; no cause inferred"
+                )
+            elif median <= 0 and p95 > 0:
+                quality.append(
+                    f"WARN: {label} p95/median=inf exceeds "
+                    f"HEURISTIC_WARN_P95_MEDIAN_RATIO={HEURISTIC_WARN_P95_MEDIAN_RATIO}; no cause inferred"
+                )
+        if median is not None and median > 0 and p05 is not None:
+            if p05 > 0 and (median / p05) > HEURISTIC_WARN_MEDIAN_P05_RATIO:
+                quality.append(
+                    f"WARN: {label} median/p05={median / p05:.3f} exceeds "
+                    f"HEURISTIC_WARN_MEDIAN_P05_RATIO={HEURISTIC_WARN_MEDIAN_P05_RATIO}; no cause inferred"
+                )
+            elif p05 <= 0:
+                quality.append(
+                    f"WARN: {label} median/p05=inf exceeds "
+                    f"HEURISTIC_WARN_MEDIAN_P05_RATIO={HEURISTIC_WARN_MEDIAN_P05_RATIO}; no cause inferred"
+                )
+        if median and stat.get("mad") is not None and median > 0:
+            mad_ratio = stat["mad"] / median
+            if mad_ratio > HEURISTIC_WARN_MAD_MEDIAN_RATIO:
+                quality.append(
+                    f"WARN: {label} MAD/median={mad_ratio:.3f} exceeds "
+                    f"HEURISTIC_WARN_MAD_MEDIAN_RATIO={HEURISTIC_WARN_MAD_MEDIAN_RATIO}; no cause inferred"
+                )
+    return quality
 
 
 def evaluate_profile(
@@ -248,36 +385,11 @@ def evaluate_profile(
     if reasons:
         return heuristics, "NO-GO", reasons
 
-    quality: List[str] = []
-    max_cv = float(heuristics["HEURISTIC_OBSERVED_MAX_CV"])
-    if max_cv > HEURISTIC_WARN_CV:
-        quality.append(
-            f"WARN: observed max_cv={max_cv:.3f} exceeds "
-            f"HEURISTIC_WARN_CV={HEURISTIC_WARN_CV}; statistics only, no cause inferred"
-        )
-    drift = float(heuristics["HEURISTIC_OBSERVED_MAX_DRIFT_RATIO"])
-    if drift > HEURISTIC_WARN_DRIFT_RATIO:
-        quality.append(
-            f"WARN: observed drift ratio={drift:.3f} exceeds "
-            f"HEURISTIC_WARN_DRIFT_RATIO={HEURISTIC_WARN_DRIFT_RATIO}; no cause inferred"
-        )
-    for key, stat in stats.items():
-        median = stat.get("median")
-        p95 = stat.get("p95")
-        p05 = stat.get("p05")
-        if median and p95 and p95 > 0 and (p95 / median) > HEURISTIC_WARN_P95_MEDIAN_RATIO:
-            quality.append(
-                f"WARN: {key} p95/median exceeds HEURISTIC_WARN_P95_MEDIAN_RATIO; no cause inferred"
-            )
-        if median and p05 and p05 > 0 and (median / p05) > HEURISTIC_WARN_P95_MEDIAN_RATIO:
-            quality.append(
-                f"WARN: {key} median/p05 exceeds HEURISTIC_WARN_P95_MEDIAN_RATIO; no cause inferred"
-            )
-        if median and stat.get("mad") is not None and median > 0:
-            if (stat["mad"] / median) > HEURISTIC_WARN_MAD_MEDIAN_RATIO:
-                quality.append(
-                    f"WARN: {key} MAD/median exceeds HEURISTIC_WARN_MAD_MEDIAN_RATIO; no cause inferred"
-                )
+    quality = _check_block_quality("", microbenchmarks, stats)
+    cpu_avail, cpu_block, _ = _cpu_probe_block(microbenchmarks)
+    if cpu_avail and cpu_block is not None:
+        cpu_stats = _micro_stats(cpu_block)
+        quality.extend(_check_block_quality("cpu.", cpu_block, cpu_stats))
     if quality:
         return heuristics, "WARN", quality
     return heuristics, "GO", []
@@ -385,12 +497,32 @@ def build_profile(
     stats = _micro_stats(microbenchmarks)
     micro_with_stats: Dict[str, Any] = {}
     for key, entry in microbenchmarks.items():
-        if isinstance(entry, dict) and key in stats:
+        if key == "cpu" and isinstance(entry, dict):
+            cpu_avail, cpu_block, cpu_reason = _cpu_probe_block(microbenchmarks)
+            if cpu_avail and cpu_block is not None:
+                cpu_stats = _micro_stats(cpu_block)
+                cpu_merged: Dict[str, Any] = {}
+                for ck, ce in cpu_block.items():
+                    if isinstance(ce, dict) and ck in cpu_stats:
+                        cm = dict(ce)
+                        cm["stats"] = cpu_stats[ck]
+                        cpu_merged[ck] = cm
+                    else:
+                        cpu_merged[ck] = ce
+                cpu_merged["available"] = True
+                micro_with_stats["cpu"] = cpu_merged
+            elif cpu_avail and entry.get("primary") is True:
+                micro_with_stats["cpu"] = dict(entry)
+            else:
+                micro_with_stats["cpu"] = {"available": False, "reason": cpu_reason}
+        elif isinstance(entry, dict) and key in stats:
             merged = dict(entry)
             merged["stats"] = stats[key]
             micro_with_stats[key] = merged
         else:
             micro_with_stats[key] = entry
+    if "cpu" not in micro_with_stats:
+        micro_with_stats["cpu"] = {"available": False, "reason": "no OpenCL CPU probe data present"}
     profile: Dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),

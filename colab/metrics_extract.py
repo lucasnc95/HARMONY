@@ -395,33 +395,54 @@ def _migration_time(
     return None
 
 
-def _verification(
-    execution_report: Dict[str, Any], log_text: str, exit_code: Optional[int]
+def classify_verification(
+    exit_code: Optional[int],
+    log_text: str,
+    results: Dict[str, Any],
+    *,
+    missing_exit_detail: Optional[str] = None,
 ) -> Tuple[str, str]:
-    results = (execution_report.get("application") or {}).get("results") or {}
+    """Classify numerical verification status as PASS, FAIL, or UNVERIFIED.
+
+    Shared by metrics_extract and comparative_summary so rules and detail formatting
+    cannot diverge. Reserves PASS for explicit quantitative passes (or clean
+    exit_code=0 without checksum-only/non-pass Verification markers).
+    """
     detail_parts = [
         f"{key}={results[key]}"
         for key in ("Verification", "Checksum", "Conduction velocity", "Activated cells")
         if results.get(key) not in (None, "")
     ]
+    log_checksum_match = re.search(r"\bChecksum=([0-9a-zA-Z._+-]+)", log_text, re.IGNORECASE)
+    if not results.get("Checksum") and log_checksum_match:
+        detail_parts.append(f"Checksum={log_checksum_match.group(1)}")
     if exit_code is not None:
         detail_parts.append(f"exit_code={exit_code}")
     verification_text = str(results.get("Verification", ""))
     failed_log = bool(re.search(r"verification failed|non-finite|\bnan detected\b", log_text, re.IGNORECASE))
     failed_result = "failed" in verification_text.lower()
     if (exit_code is not None and exit_code != 0) or failed_result or failed_log:
-        return "FAIL", "; ".join(detail_parts)
-    has_checksum = bool(results.get("Checksum")) or bool(re.search(r"\bChecksum=", log_text, re.IGNORECASE))
+        return "FAIL", "; ".join(detail_parts) if detail_parts else "log reported verification failure or non-finite value"
+    has_checksum = bool(results.get("Checksum")) or bool(log_checksum_match)
     has_explicit_pass = bool(re.search(r"\b(pass|passed)\b", verification_text, re.IGNORECASE)) or bool(
         re.search(r"\bverification\s*[:=]?\s*pass(ed)?\b", log_text, re.IGNORECASE)
     )
     if has_checksum and not has_explicit_pass:
-        return "UNVERIFIED", "; ".join(detail_parts)
+        return "UNVERIFIED", "; ".join(detail_parts) if detail_parts else "checksum without verified baseline"
     if verification_text and not has_explicit_pass:
-        return "UNVERIFIED", "; ".join(detail_parts)
+        return "UNVERIFIED", "; ".join(detail_parts) if detail_parts else verification_text
     if exit_code == 0:
-        return "PASS", "; ".join(detail_parts)
-    return "UNVERIFIED", "; ".join(detail_parts)
+        return "PASS", "; ".join(detail_parts) if detail_parts else "exit_code=0"
+    if detail_parts:
+        return "UNVERIFIED", "; ".join(detail_parts)
+    return "UNVERIFIED", missing_exit_detail or ""
+
+
+def _verification(
+    execution_report: Dict[str, Any], log_text: str, exit_code: Optional[int]
+) -> Tuple[str, str]:
+    results = (execution_report.get("application") or {}).get("results") or {}
+    return classify_verification(exit_code, log_text, results)
 
 
 def _normalize_sample(
