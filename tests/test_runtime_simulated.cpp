@@ -315,13 +315,17 @@ void test_simulated_times_and_auto_rebalance(int argc, char** argv) {
         rt.execute(step);  // iter 2: triggers rebalance (3x throughput on dev 0 -> 7680 / 2560)
         assert(rt.partitions()[0].element_count == 7680);
         assert(rt.partitions()[1].element_count == 2560);
-        assert(!rt.device_timings().empty());
+        assert(rt.device_timings().size() == rt.devices().size());
         if (comm_size == 1) {
+            assert(rt.device_timings().size() == 2);
             assert(std::fabs(rt.device_timings()[0].kernel_seconds_last - 0.01) < 1e-12);
             assert(std::fabs(rt.device_timings()[1].kernel_seconds_last - 0.03) < 1e-12);
-        } else if (comm_size == 2) {
+        } else if (rank < 2) {
+            assert(rt.device_timings().size() == 1);
             const double expected = (rank == 0) ? 0.01 : 0.03;
             assert(std::fabs(rt.device_timings()[0].kernel_seconds_last - expected) < 1e-12);
+        } else {
+            assert(rt.device_timings().empty());
         }
 
         // Iter 4 with {0.01, 0.01}: throughputs are 7680/0.01 vs 2560/0.01, so layout stays {7680, 2560}.
