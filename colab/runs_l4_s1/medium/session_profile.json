@@ -1,0 +1,377 @@
+{
+  "diff_against_previous": {
+    "compatible_for_relative_compare": null,
+    "notes": [
+      "No previous profile available; relative comparison not assessed."
+    ],
+    "previous_profile": null
+  },
+  "generated_at": "2026-12-21T17:11:03Z",
+  "heuristics": {
+    "HEURISTIC_D2H_COMMON_BYTES_PER_S_CV": 0.003726351740086513,
+    "HEURISTIC_D2H_COMMON_BYTES_PER_S_MAD": 11721253.109835625,
+    "HEURISTIC_D2H_COMMON_BYTES_PER_S_MEDIAN": 4597234351.279261,
+    "HEURISTIC_D2H_COMMON_BYTES_PER_S_STATS_LIMITED": false,
+    "HEURISTIC_D2H_COMMON_MEDIAN_BYTES_PER_S": 4597234351.279261,
+    "HEURISTIC_D2H_PINNED_BYTES_PER_S_CV": 0.003779109966674265,
+    "HEURISTIC_D2H_PINNED_BYTES_PER_S_MAD": 1195121.027021408,
+    "HEURISTIC_D2H_PINNED_BYTES_PER_S_MEDIAN": 13090407461.58367,
+    "HEURISTIC_D2H_PINNED_BYTES_PER_S_STATS_LIMITED": false,
+    "HEURISTIC_DRIFT_RATIO_MAX": 1.0311624543920686,
+    "HEURISTIC_H2D_COMMON_BYTES_PER_S_CV": 0.009197988458619553,
+    "HEURISTIC_H2D_COMMON_BYTES_PER_S_MAD": 14524106.859021187,
+    "HEURISTIC_H2D_COMMON_BYTES_PER_S_MEDIAN": 4761537647.229003,
+    "HEURISTIC_H2D_COMMON_BYTES_PER_S_STATS_LIMITED": false,
+    "HEURISTIC_H2D_COMMON_MEDIAN_BYTES_PER_S": 4761537647.229003,
+    "HEURISTIC_H2D_PINNED_BYTES_PER_S_CV": 0.0007942655078063184,
+    "HEURISTIC_H2D_PINNED_BYTES_PER_S_MAD": 950093.9096374512,
+    "HEURISTIC_H2D_PINNED_BYTES_PER_S_MEDIAN": 12262343680.392595,
+    "HEURISTIC_H2D_PINNED_BYTES_PER_S_STATS_LIMITED": false,
+    "HEURISTIC_H2D_PINNED_MEDIAN_BYTES_PER_S": 12262343680.392595,
+    "HEURISTIC_HOST_MEMCPY_BYTES_PER_S_CV": 0.05502796830470956,
+    "HEURISTIC_HOST_MEMCPY_BYTES_PER_S_MAD": 256803843.12117386,
+    "HEURISTIC_HOST_MEMCPY_BYTES_PER_S_MEDIAN": 7161297647.869175,
+    "HEURISTIC_HOST_MEMCPY_BYTES_PER_S_STATS_LIMITED": false,
+    "HEURISTIC_KERNEL_LAUNCH_MEDIAN_US": 14.49219,
+    "HEURISTIC_KERNEL_LAUNCH_US_CV": 0.014423631139671433,
+    "HEURISTIC_KERNEL_LAUNCH_US_MAD": 0.09535999999999945,
+    "HEURISTIC_KERNEL_LAUNCH_US_MEDIAN": 14.49219,
+    "HEURISTIC_KERNEL_LAUNCH_US_STATS_LIMITED": false,
+    "HEURISTIC_KERNEL_SYNC_US_CV": 0.01635064328705216,
+    "HEURISTIC_KERNEL_SYNC_US_MAD": 0.19399999999999906,
+    "HEURISTIC_KERNEL_SYNC_US_MEDIAN": 18.767,
+    "HEURISTIC_KERNEL_SYNC_US_STATS_LIMITED": false,
+    "HEURISTIC_LOCAL_FS_READ_BYTES_PER_S_CV": 0.031771389183715366,
+    "HEURISTIC_LOCAL_FS_READ_BYTES_PER_S_MAD": 36067003.62379646,
+    "HEURISTIC_LOCAL_FS_READ_BYTES_PER_S_MEDIAN": 4789465766.060765,
+    "HEURISTIC_LOCAL_FS_READ_BYTES_PER_S_STATS_LIMITED": false,
+    "HEURISTIC_LOCAL_FS_WRITE_BYTES_PER_S_CV": 0.035787548033602935,
+    "HEURISTIC_LOCAL_FS_WRITE_BYTES_PER_S_MAD": 9804829.39913696,
+    "HEURISTIC_LOCAL_FS_WRITE_BYTES_PER_S_MEDIAN": 412835385.676451,
+    "HEURISTIC_LOCAL_FS_WRITE_BYTES_PER_S_STATS_LIMITED": false,
+    "HEURISTIC_MAX_CV": 0.05502796830470956,
+    "HEURISTIC_MIN_SAMPLES": 5,
+    "HEURISTIC_NOTE": "Non-causal classification thresholds; no causal claim is made.",
+    "HEURISTIC_WARN_CV": 0.1,
+    "HEURISTIC_WARN_DRIFT_RATIO": 1.3,
+    "HEURISTIC_WARN_MAD_MEDIAN_RATIO": 0.25,
+    "HEURISTIC_WARN_P95_MEDIAN_RATIO": 1.5
+  },
+  "inventory": {
+    "cgroup": {
+      "cpu_max": "max 100000",
+      "memory_max": "max"
+    },
+    "cpu": {
+      "affinity_count": 12,
+      "governor": null,
+      "logical_cores": 12,
+      "model": "Intel(R) Xeon(R) CPU @ 2.20GHz"
+    },
+    "gpu": {
+      "count": 1,
+      "devices": [
+        {
+          "compute_cap": "8.9",
+          "cuda_version": "13.0",
+          "driver_version": "580.82.07",
+          "memory_mib": 23034.0,
+          "name": "NVIDIA L4"
+        }
+      ],
+      "probe_error": false
+    },
+    "memory": {
+      "mem_available_kib": 53899368,
+      "mem_total_kib": 55530568
+    },
+    "mpi": {
+      "available": true,
+      "mpicc_version": "gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0\nCopyright (C) 2023 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.",
+      "mpirun_version": "mpirun (Open MPI) 4.1.6\n\nReport bugs to http://www.open-mpi.org/community/help/"
+    },
+    "mps": {
+      "detected": false,
+      "enabled": false,
+      "hints": [],
+      "note": "Detected/recorded only. MPS is never enabled or required by this audit."
+    },
+    "opencl": {
+      "available": true,
+      "clinfo_summary": "Platform #0: NVIDIA CUDA\n `-- Device #0: NVIDIA L4\nPlatform #1: Portable Computing Language\n `-- Device #0: cpu-skylake-avx512-Intel(R) Xeon(R) CPU @ 2.20GHz",
+      "platforms": [
+        {
+          "devices": [
+            {
+              "name": "NVIDIA L4",
+              "type": "GPU"
+            }
+          ],
+          "name": "NVIDIA CUDA",
+          "version": null
+        },
+        {
+          "devices": [
+            {
+              "name": "cpu-skylake-avx512-Intel(R) Xeon(R) CPU @ 2.20GHz",
+              "type": "CPU"
+            }
+          ],
+          "name": "Portable Computing Language",
+          "version": null
+        }
+      ]
+    },
+    "storage": {
+      "fstype": null,
+      "mount_source": null,
+      "path": "/tmp"
+    },
+    "tooling": {
+      "clinfo": true,
+      "nvidia_smi": true,
+      "python": true,
+      "python_version": "3.13.18"
+    },
+    "virtualization": {
+      "hypervisor": "docker",
+      "systemd_detect_virt": "docker"
+    }
+  },
+  "microbenchmarks": {
+    "d2h_common_bytes_per_s": {
+      "samples": [
+        4595870481.216406,
+        4597234351.279261,
+        4582801862.269587,
+        4608955604.389096,
+        4628054526.34036,
+        4589960926.854249,
+        4624112990.381182
+      ],
+      "stats": {
+        "cv": 0.003726351740086513,
+        "iqr": 23618593.349811554,
+        "mad": 11721253.109835625,
+        "max": 4628054526.34036,
+        "median": 4597234351.279261,
+        "min": 4582801862.269587,
+        "n": 7,
+        "p95": 4626872065.552607,
+        "stats_limited": false
+      },
+      "unit": "bytes_per_s"
+    },
+    "d2h_pinned_bytes_per_s": {
+      "samples": [
+        13090530028.228148,
+        13090407461.58367,
+        13094013918.890951,
+        13089263618.549074,
+        12959902606.891333,
+        13087078616.61991,
+        13091602582.610691
+      ],
+      "stats": {
+        "cv": 0.003779109966674265,
+        "iqr": 2895187.834926605,
+        "mad": 1195121.027021408,
+        "max": 13094013918.890951,
+        "median": 13090407461.58367,
+        "min": 12959902606.891333,
+        "n": 7,
+        "p95": 13093290518.006872,
+        "stats_limited": false
+      },
+      "unit": "bytes_per_s"
+    },
+    "h2d_common_bytes_per_s": {
+      "samples": [
+        4750908570.869294,
+        4776061754.088024,
+        4761537647.229003,
+        4724741250.724676,
+        4708676263.538783,
+        4775576416.35391,
+        4844392392.752042
+      ],
+      "stats": {
+        "cv": 0.009197988458619553,
+        "iqr": 37994174.42398167,
+        "mad": 14524106.859021187,
+        "max": 4844392392.752042,
+        "median": 4761537647.229003,
+        "min": 4708676263.538783,
+        "n": 7,
+        "p95": 4823893201.152837,
+        "stats_limited": false
+      },
+      "unit": "bytes_per_s"
+    },
+    "h2d_pinned_bytes_per_s": {
+      "samples": [
+        12263293774.302233,
+        12262989011.290987,
+        12266602325.898489,
+        12262343680.392595,
+        12261779071.728867,
+        12237844556.595432,
+        12255670283.941984
+      ],
+      "stats": {
+        "cv": 0.0007942655078063184,
+        "iqr": 4416714.961183548,
+        "mad": 950093.9096374512,
+        "max": 12266602325.898489,
+        "median": 12262343680.392595,
+        "min": 12237844556.595432,
+        "n": 7,
+        "p95": 12265609760.419613,
+        "stats_limited": false
+      },
+      "unit": "bytes_per_s"
+    },
+    "host_memcpy_bytes_per_s": {
+      "samples": [
+        6715909900.550172,
+        7161297647.869175,
+        7418101490.990349,
+        7910531097.774487,
+        7621424025.431918,
+        6996640388.01731,
+        7147498492.985932
+      ],
+      "stats": {
+        "cv": 0.05502796830470956,
+        "iqr": 447693317.7095127,
+        "mad": 256803843.12117386,
+        "max": 7910531097.774487,
+        "median": 7161297647.869175,
+        "min": 6715909900.550172,
+        "n": 7,
+        "p95": 7823798976.071716,
+        "stats_limited": false
+      },
+      "unit": "bytes_per_s"
+    },
+    "kernel_launch_us": {
+      "samples": [
+        14.42384,
+        14.49219,
+        14.58755,
+        15.002,
+        14.36863,
+        14.58784,
+        14.47029
+      ],
+      "stats": {
+        "cv": 0.014423631139671433,
+        "iqr": 0.1406299999999998,
+        "mad": 0.09535999999999945,
+        "max": 15.002,
+        "median": 14.49219,
+        "min": 14.36863,
+        "n": 7,
+        "p95": 14.877752000000001,
+        "stats_limited": false
+      },
+      "unit": "us"
+    },
+    "kernel_sync_us": {
+      "samples": [
+        18.346,
+        18.747,
+        19.269,
+        18.767,
+        18.573,
+        19.091,
+        18.775
+      ],
+      "stats": {
+        "cv": 0.01635064328705216,
+        "iqr": 0.2729999999999997,
+        "mad": 0.19399999999999906,
+        "max": 19.269,
+        "median": 18.767,
+        "min": 18.346,
+        "n": 7,
+        "p95": 19.2156,
+        "stats_limited": false
+      },
+      "unit": "us"
+    },
+    "local_fs_read_bytes_per_s": {
+      "samples": [
+        4426967715.219875,
+        4884220969.936084,
+        4792559159.932012,
+        4789465766.060765,
+        4849881941.585086,
+        4753398762.436969,
+        4786914432.969923
+      ],
+      "stats": {
+        "cv": 0.031771389183715366,
+        "iqr": 51063953.0551033,
+        "mad": 36067003.62379646,
+        "max": 4884220969.936084,
+        "median": 4789465766.060765,
+        "min": 4426967715.219875,
+        "n": 7,
+        "p95": 4873919261.430784,
+        "stats_limited": false
+      },
+      "unit": "bytes_per_s"
+    },
+    "local_fs_write_bytes_per_s": {
+      "samples": [
+        428401928.935521,
+        405919648.638792,
+        412835385.676451,
+        409100539.777899,
+        385617793.031258,
+        425841713.142148,
+        422640215.075588
+      ],
+      "stats": {
+        "cv": 0.035787548033602935,
+        "iqr": 16730869.90052247,
+        "mad": 9804829.39913696,
+        "max": 428401928.935521,
+        "median": 412835385.676451,
+        "min": 385617793.031258,
+        "n": 7,
+        "p95": 427633864.1975091,
+        "stats_limited": false
+      },
+      "unit": "bytes_per_s"
+    },
+    "meta": {
+      "device_name": "NVIDIA L4",
+      "device_type": "GPU",
+      "fs_bytes": 16777216,
+      "fs_dir": "/tmp",
+      "launch_iters": 100,
+      "opencl_stack": "NVIDIA CUDA",
+      "platform_version": "OpenCL 3.0 CUDA 13.0.84",
+      "probe": "builtin:colab/opencl_microbench.c",
+      "repetitions": 7,
+      "transfer_bytes": 16777216,
+      "warmup": 2
+    }
+  },
+  "output_path": "/content/runs_hetero_s1/session_profile.json",
+  "schema_version": "1.0",
+  "stats_limited_any": false,
+  "verdict": {
+    "effective_verdict": "GO",
+    "override": {
+      "action": "none",
+      "allow_warn": false,
+      "applied": false,
+      "strict": false
+    },
+    "raw_verdict": "GO",
+    "reasons": []
+  }
+}
