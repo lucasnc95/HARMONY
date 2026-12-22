@@ -162,23 +162,46 @@ def _micro_stats(microbenchmarks: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     return stats
 
 
-def _drift_ratio(samples: Sequence[float]) -> Optional[float]:
-    """Bidirectional drift ratio between first-half and second-half medians (>= 1.0).
+def _drift_summary(samples: Sequence[float]) -> Tuple[Optional[float], Optional[str]]:
+    """Return bidirectional (drift_ratio, direction) between first and second halves.
 
-    Returns math.inf when one half collapses to <= 0.0 while the other is > 0.0
-    so severe throughput collapse is surfaced rather than silently ignored.
+    drift_ratio is >= 1.0, or math.inf when one half collapses to <= 0.0 while
+    the other is > 0.0 so severe throughput collapse is surfaced.
     """
     values = [float(v) for v in samples if v is not None]
     if len(values) < HEURISTIC_MIN_DRIFT_SAMPLES:
-        return None
+        return None, None
     mid = len(values) // 2
     first = statistics.median(values[:mid])
     second = statistics.median(values[mid:])
     if first <= 0.0 and second <= 0.0:
-        return None
-    if first <= 0.0 or second <= 0.0:
-        return math.inf
-    return float(max(second / first, first / second))
+        return None, None
+    if second <= 0.0:
+        return math.inf, "collapsed_to_zero"
+    if first <= 0.0:
+        return math.inf, "from_zero"
+    direction = "upward" if second >= first else "downward"
+    return float(max(second / first, first / second)), direction
+
+
+def _drift_ratio(samples: Sequence[float]) -> Optional[float]:
+    """Bidirectional drift ratio between first-half and second-half medians (>= 1.0)."""
+    return _drift_summary(samples)[0]
+
+
+def _max_drift_ratio(block: Dict[str, Any], skip_keys: Sequence[str]) -> Optional[float]:
+    """Return finite max bidirectional drift ratio across a probe block (or None on inf)."""
+    drift_values: List[float] = []
+    for key, entry in block.items():
+        if key in skip_keys or not isinstance(entry, dict):
+            continue
+        samples = entry.get("samples")
+        if isinstance(samples, list):
+            ratio, _ = _drift_summary(samples)
+            if ratio is not None:
+                drift_values.append(ratio)
+    max_drift = max(drift_values, default=1.0)
+    return float(max_drift) if math.isfinite(max_drift) else None
 
 
 def _cpu_probe_block(microbenchmarks: Dict[str, Any]) -> Tuple[bool, Optional[Dict[str, Any]], str]:
@@ -199,20 +222,7 @@ def _cpu_probe_block(microbenchmarks: Dict[str, Any]) -> Tuple[bool, Optional[Di
     return False, None, str(cpu.get("reason") or "no OpenCL CPU device detected")
 
 
-def _drift_direction(samples: Sequence[float]) -> Optional[str]:
-    values = [float(v) for v in samples if v is not None]
-    if len(values) < HEURISTIC_MIN_DRIFT_SAMPLES:
-        return None
-    mid = len(values) // 2
-    first = statistics.median(values[:mid])
-    second = statistics.median(values[mid:])
-    if first <= 0.0 and second <= 0.0:
-        return None
-    if second <= 0.0:
-        return "collapsed_to_zero"
-    if first <= 0.0:
-        return "from_zero"
-    return "upward" if second >= first else "downward"
+
 
 
 def _hard_failures(inventory: Dict[str, Any], microbenchmarks: Dict[str, Any]) -> List[str]:
@@ -268,18 +278,8 @@ def _named_heuristics(
         default=0.0,
     )
     heuristics["HEURISTIC_OBSERVED_MAX_CV"] = float(max_cv)
-    drift_values: List[float] = []
-    for key, entry in microbenchmarks.items():
-        if key in ("meta", "cpu") or not isinstance(entry, dict):
-            continue
-        samples = entry.get("samples")
-        if isinstance(samples, list):
-            ratio = _drift_ratio(samples)
-            if ratio is not None:
-                drift_values.append(ratio)
-    max_drift = max(drift_values, default=1.0)
-    heuristics["HEURISTIC_OBSERVED_MAX_DRIFT_RATIO"] = (
-        float(max_drift) if math.isfinite(max_drift) else None
+    heuristics["HEURISTIC_OBSERVED_MAX_DRIFT_RATIO"] = _max_drift_ratio(
+        microbenchmarks, ("meta", "cpu")
     )
 
     cpu_avail, cpu_block, _ = _cpu_probe_block(microbenchmarks)
@@ -290,19 +290,9 @@ def _named_heuristics(
             (float(s["cv"]) for s in cpu_stats.values() if s.get("cv") is not None),
             default=0.0,
         )
-        cpu_drifts: List[float] = []
-        for key, entry in cpu_block.items():
-            if key in ("meta", "available") or not isinstance(entry, dict):
-                continue
-            samples = entry.get("samples")
-            if isinstance(samples, list):
-                ratio = _drift_ratio(samples)
-                if ratio is not None:
-                    cpu_drifts.append(ratio)
         heuristics["HEURISTIC_CPU_OBSERVED_MAX_CV"] = float(cpu_max_cv)
-        cpu_max_drift = max(cpu_drifts, default=1.0)
-        heuristics["HEURISTIC_CPU_OBSERVED_MAX_DRIFT_RATIO"] = (
-            float(cpu_max_drift) if math.isfinite(cpu_max_drift) else None
+        heuristics["HEURISTIC_CPU_OBSERVED_MAX_DRIFT_RATIO"] = _max_drift_ratio(
+            cpu_block, ("meta", "available")
         )
 
     heuristics["HEURISTIC_WARN_CV"] = HEURISTIC_WARN_CV
@@ -333,12 +323,11 @@ def _check_block_quality(
             )
         entry = block.get(key)
         if isinstance(entry, dict) and isinstance(entry.get("samples"), list):
-            ratio = _drift_ratio(entry["samples"])
+            ratio, direction = _drift_summary(entry["samples"])
             if ratio is not None and ratio > HEURISTIC_WARN_DRIFT_RATIO:
-                direction = _drift_direction(entry["samples"]) or "changed"
                 ratio_txt = "inf" if math.isinf(ratio) else f"{ratio:.3f}"
                 quality.append(
-                    f"WARN: {label} observed drift ratio={ratio_txt} ({direction}) exceeds "
+                    f"WARN: {label} observed drift ratio={ratio_txt} ({direction or 'changed'}) exceeds "
                     f"HEURISTIC_WARN_DRIFT_RATIO={HEURISTIC_WARN_DRIFT_RATIO}; no cause inferred"
                 )
         median = stat.get("median")
