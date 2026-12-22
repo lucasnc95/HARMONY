@@ -37,6 +37,15 @@ static const char *EMPTY_KERNEL_SRC =
     "__kernel void harmony_noop(__global int *out) { (void)out; }\n";
 
 typedef struct {
+    int warmup;
+    int reps;
+    int launch_iters;
+    size_t transfer_bytes;
+    size_t fs_bytes;
+    const char *fs_dir;
+} ProbeConfig;
+
+typedef struct {
     int ok;
     int is_gpu;
     int include_host_and_fs;
@@ -194,10 +203,14 @@ static void set_probe_error(DeviceProbeResult *res, const char *msg) {
 }
 
 static void run_device_probe(cl_platform_id plat, cl_device_id dev, int is_gpu,
-                             int include_host_and_fs, int warmup, int reps,
-                             int launch_iters, size_t transfer_bytes,
-                             size_t fs_bytes, const char *fs_dir,
+                             int include_host_and_fs, const ProbeConfig *cfg,
                              DeviceProbeResult *res) {
+    const int warmup = cfg->warmup;
+    const int reps = cfg->reps;
+    const int launch_iters = cfg->launch_iters;
+    const size_t transfer_bytes = cfg->transfer_bytes;
+    const size_t fs_bytes = cfg->fs_bytes;
+    const char *fs_dir = cfg->fs_dir;
     memset(res, 0, sizeof(*res));
     res->is_gpu = is_gpu;
     res->include_host_and_fs = include_host_and_fs;
@@ -484,18 +497,16 @@ cleanup:
 }
 
 static void print_probe_meta(const char *indent, const DeviceProbeResult *res,
-                             int warmup, int reps, int launch_iters,
-                             size_t transfer_bytes, size_t fs_bytes,
-                             const char *fs_dir, const char *target_device_type) {
+                             const ProbeConfig *cfg, const char *target_device_type) {
     printf("%s\"meta\": {\n", indent);
-    printf("%s  \"warmup\": %d,\n", indent, warmup);
-    printf("%s  \"repetitions\": %d,\n", indent, reps);
-    printf("%s  \"transfer_bytes\": %zu,\n", indent, transfer_bytes);
+    printf("%s  \"warmup\": %d,\n", indent, cfg->warmup);
+    printf("%s  \"repetitions\": %d,\n", indent, cfg->reps);
+    printf("%s  \"transfer_bytes\": %zu,\n", indent, cfg->transfer_bytes);
     if (res->include_host_and_fs) {
-        printf("%s  \"fs_bytes\": %zu,\n", indent, fs_bytes);
-        printf("%s  \"fs_dir\": ", indent); json_escape(fs_dir, stdout); fputs(",\n", stdout);
+        printf("%s  \"fs_bytes\": %zu,\n", indent, cfg->fs_bytes);
+        printf("%s  \"fs_dir\": ", indent); json_escape(cfg->fs_dir, stdout); fputs(",\n", stdout);
     }
-    printf("%s  \"launch_iters\": %d,\n", indent, launch_iters);
+    printf("%s  \"launch_iters\": %d,\n", indent, cfg->launch_iters);
     printf("%s  \"target_device_type\": ", indent); json_escape(target_device_type, stdout); fputs(",\n", stdout);
     printf("%s  \"opencl_stack\": ", indent); json_escape(res->plat_name, stdout); fputs(",\n", stdout);
     printf("%s  \"platform_version\": ", indent); json_escape(res->plat_ver, stdout); fputs(",\n", stdout);
@@ -596,9 +607,17 @@ int main(int argc, char **argv) {
         return 0;
     }
 
+    const ProbeConfig cfg = {
+        warmup,
+        reps,
+        launch_iters,
+        transfer_bytes,
+        fs_bytes,
+        fs_dir,
+    };
+
     DeviceProbeResult primary;
-    run_device_probe(prim_plat, prim_dev, prim_is_gpu, 1,
-                     warmup, reps, launch_iters, transfer_bytes, fs_bytes, fs_dir, &primary);
+    run_device_probe(prim_plat, prim_dev, prim_is_gpu, 1, &cfg, &primary);
     if (!primary.ok) {
         emit_fatal(primary.error_msg);
         free_probe_result(&primary);
@@ -611,8 +630,7 @@ int main(int argc, char **argv) {
     const char *cpu_skip_reason = NULL;
     if (found_gpu && found_cpu && strcasecmp(device_type, "all") == 0) {
         ran_secondary_cpu = 1;
-        run_device_probe(cpu_plat, cpu_dev, 0, 0,
-                         warmup, reps, launch_iters, transfer_bytes, fs_bytes, fs_dir, &cpu_res);
+        run_device_probe(cpu_plat, cpu_dev, 0, 0, &cfg, &cpu_res);
     } else if (!found_cpu && strcasecmp(device_type, "all") == 0) {
         cpu_skip_reason = "no OpenCL CPU device detected";
     } else if (strcasecmp(device_type, "gpu") == 0) {
@@ -621,7 +639,7 @@ int main(int argc, char **argv) {
 
     /* Emit backward-compatible top-level GPU/primary JSON plus nested "cpu" block. */
     puts("{");
-    print_probe_meta("  ", &primary, warmup, reps, launch_iters, transfer_bytes, fs_bytes, fs_dir, device_type);
+    print_probe_meta("  ", &primary, &cfg, device_type);
     print_samples_entry("  ", "h2d_common_bytes_per_s", "bytes_per_s", primary.h2d_common, reps, 1);
     print_samples_entry("  ", "d2h_common_bytes_per_s", "bytes_per_s", primary.d2h_common, reps, 1);
     print_samples_entry("  ", "h2d_pinned_bytes_per_s", "bytes_per_s", primary.h2d_pinned, reps, 1);
@@ -634,7 +652,7 @@ int main(int argc, char **argv) {
     if (ran_secondary_cpu && cpu_res.ok) {
         puts("  \"cpu\": {");
         puts("    \"available\": true,");
-        print_probe_meta("    ", &cpu_res, warmup, reps, launch_iters, transfer_bytes, fs_bytes, fs_dir, "cpu");
+        print_probe_meta("    ", &cpu_res, &cfg, "cpu");
         print_samples_entry("    ", "h2d_common_bytes_per_s", "bytes_per_s", cpu_res.h2d_common, reps, 1);
         print_samples_entry("    ", "d2h_common_bytes_per_s", "bytes_per_s", cpu_res.d2h_common, reps, 1);
         print_samples_entry("    ", "h2d_pinned_bytes_per_s", "bytes_per_s", cpu_res.h2d_pinned, reps, 1);
