@@ -627,6 +627,292 @@ void test_marginal_elasticity_guard_damps_weak_elasticity(int argc, char** argv)
               << " | " << report.balance[1].reason << ")\n";
 }
 
+void test_marginal_elasticity_guard_preserves_granularity_alignment(int argc, char** argv) {
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    rt.set_simulated_devices_count(4);
+
+    constexpr std::size_t kGran = 64;
+    constexpr std::size_t kElems = 65536;
+    rt.set_partition({kElems, 1, sizeof(float), kGran});
+    auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::adaptive;
+    policy.warmup = 5;
+    policy.total_iterations = 200;
+
+    auto step = rt.step("adaptive_elasticity_granularity")
+                    .with_balance(policy)
+                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                    .build();
+
+    rt.start_timing();
+    // Check 1 (it=5, W=5): shrink device 0 sharply (16,384 -> 2,048).
+    rt.set_simulated_times({0.200, 0.020, 0.020, 0.020});
+    for (int it = 1; it <= 5; ++it) rt.execute(step);
+
+    // Check 2 (it=15, W=10): weak elasticity triggers damping on device 0.
+    rt.set_simulated_times({0.360, 0.040, 0.040, 0.040});
+    for (int it = 6; it <= 15; ++it) rt.execute(step);
+    rt.stop_timing();
+
+    const auto report = rt.timing_report();
+    assert(report.balance.size() == 2);
+    assert(report.balance[0].applied);
+    const std::size_t dev0_after_first = report.balance[0].elements_after[0];
+    assert(dev0_after_first % kGran == 0);
+
+    assert(report.balance[1].iteration == 15);
+    assert(report.balance[1].applied);
+    const std::size_t dev0_after_second = report.balance[1].elements_after[0];
+    assert(dev0_after_second < dev0_after_first);
+    assert(dev0_after_second > 1500);
+    assert(dev0_after_second % kGran == 0);
+    assert(report.balance[1].reason.find("elasticity guard damped") != std::string::npos);
+
+    std::size_t total = 0;
+    for (std::size_t c : report.balance[1].elements_after) {
+        assert(c % kGran == 0);
+        total += c;
+    }
+    assert(total == kElems);
+    for (const auto& p : rt.partitions()) {
+        assert(p.element_count % kGran == 0);
+        assert(p.global_offset % kGran == 0);
+    }
+    assert_vector_equal_across_ranks(report.balance[1].elements_after, rt.communicator());
+
+    std::cout << "  [elasticity_granularity] OK (dev0: " << dev0_after_first << " -> " << dev0_after_second
+              << " | " << report.balance[1].reason << ")\n";
+}
+
+void test_marginal_elasticity_guard_handles_trailing_remainder_and_halo(int argc, char** argv) {
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    rt.set_simulated_devices_count(2);
+
+    // 3628 = 100 * 36 + 28: trailing remainder of 28 sits on the last partition.
+    constexpr std::size_t kGran = 36;
+    constexpr std::size_t kHalo = 36;
+    constexpr std::size_t kElems = 3628;
+    rt.set_partition({kElems, 1, sizeof(float), kGran});
+    auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::adaptive;
+    policy.warmup = 5;
+    policy.total_iterations = 200;
+
+    auto step = rt.step("adaptive_elasticity_remainder")
+                    .with_balance(policy)
+                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                    .with_halo_exchange({kHalo, {field}})
+                    .build();
+
+    rt.start_timing();
+    // Check 1 (it=5, W=5): make dev 1 slower so it shrinks sharply while keeping remainder 28.
+    rt.set_simulated_times({0.020, 0.140});
+    for (int it = 1; it <= 5; ++it) rt.execute(step);
+
+    // Check 2 (it=15, W=10): dev 1 time drops only ~10% (0.028 -> 0.025 s/it) after shrinking
+    // sharply -> weak elasticity triggers damping with trailing remainder (28) on dev 1.
+    rt.set_simulated_times({0.040, 0.250});
+    for (int it = 6; it <= 15; ++it) rt.execute(step);
+    rt.stop_timing();
+
+    const auto report = rt.timing_report();
+    assert(report.balance.size() == 2);
+    assert(report.balance[0].applied);
+    assert(report.balance[1].iteration == 15);
+    assert(report.balance[1].reason.find("elasticity guard") != std::string::npos);
+    assert(report.balance[1].applied);
+    assert(report.balance[1].reason.find("elasticity guard damped") != std::string::npos);
+
+    const auto& parts = rt.partitions();
+    std::size_t total = 0;
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        assert(parts[i].global_offset % kGran == 0);
+        if (i + 1 < parts.size()) {
+            assert(parts[i].element_count % kGran == 0);
+        }
+        assert(parts[i].element_count == 0 || parts[i].element_count >= kHalo);
+        total += parts[i].element_count;
+    }
+    assert(total == kElems);
+    assert_vector_equal_across_ranks(report.balance[1].elements_after, rt.communicator());
+
+    std::cout << "  [elasticity_remainder_halo] OK (parts="
+              << parts[0].element_count << "," << parts[1].element_count
+              << " | " << report.balance[1].reason << ")\n";
+}
+
+void test_halo_prune_last_partition_with_trailing_remainder(int argc, char** argv) {
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    rt.set_simulated_devices_count(2);
+
+    // 1000 = 27 * 36 + 28. When dev 1 is pruned under allow_empty=true, it must get
+    // 0 elements rather than retaining the 28-element remainder and aborting execute().
+    constexpr std::size_t kGran = 36;
+    constexpr std::size_t kHalo = 36;
+    constexpr std::size_t kElems = 1000;
+    rt.set_partition({kElems, 1, sizeof(float), kGran});
+    auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::adaptive;
+    policy.warmup = 5;
+    policy.total_iterations = 200;
+
+    auto step = rt.step("adaptive_halo_prune_tail")
+                    .with_balance(policy)
+                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                    .with_halo_exchange({kHalo, {field}})
+                    .build();
+
+    rt.start_timing();
+    // Extreme asymmetry drives dev 1 share below s_min and prunes the last partition.
+    rt.set_simulated_times({0.001, 5.000});
+    for (int it = 1; it <= 6; ++it) rt.execute(step);
+    rt.stop_timing();
+
+    const auto& parts = rt.partitions();
+    assert(parts.size() == 2);
+    assert(parts[0].global_offset == 0);
+    assert(parts[0].element_count == kElems);
+    assert(parts[1].element_count == 0);
+    assert_vector_equal_across_ranks({parts[0].element_count, parts[1].element_count}, rt.communicator());
+
+    std::cout << "  [halo_prune_tail_remainder] OK (parts="
+              << parts[0].element_count << "," << parts[1].element_count << ")\n";
+}
+
+void test_elasticity_halo_clamp_reports_froze_when_full_count_kept(int argc, char** argv) {
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    rt.set_simulated_devices_count(2);
+
+    // kGran=18, kHalo=108: when dev 1 is at n_cur=108 and proposed to be pruned to 0
+    // with E_1 ~= 0.18, allowed_drop=18 would shrink below halo (90 < 108), so halo
+    // clamping keeps all 108 elements and must report "froze" rather than "damped".
+    constexpr std::size_t kGran = 18;
+    constexpr std::size_t kHalo = 108;
+    constexpr std::size_t kElems = 3240; // 180 * 18
+    rt.set_partition({kElems, 1, sizeof(float), kGran});
+    auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::adaptive;
+    policy.warmup = 5;
+    policy.total_iterations = 200;
+
+    auto step = rt.step("adaptive_elasticity_halo_froze")
+                    .with_balance(policy)
+                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                    .with_halo_exchange({kHalo, {field}})
+                    .build();
+
+    rt.start_timing();
+    // Check 1 (it=5, W=5): shrink dev 1 from 1620 down to ~108 (ratio ~29:1).
+    rt.set_simulated_times({0.005, 0.145});
+    for (int it = 1; it <= 5; ++it) rt.execute(step);
+
+    const auto after_1 = rt.partitions();
+    assert(after_1[1].element_count == kHalo);
+
+    // Check 2 (it=15, W=10): dev 1 shrunk ~93.3% (1620 -> 108); time drops ~16.8%
+    // (0.029 -> 0.0241 s/it -> E_1 ~= 0.18 < 0.20, lambda * 108 ~= 19 -> allowed_drop=18),
+    // while dev 0 gets 100x faster so dev 1 is proposed for pruning to 0.
+    rt.set_simulated_times({0.0002, 0.241});
+    for (int it = 6; it <= 15; ++it) rt.execute(step);
+    rt.stop_timing();
+
+    const auto report = rt.timing_report();
+    assert(report.balance.size() == 2);
+    assert(report.balance[1].iteration == 15);
+    assert(!report.balance[1].applied);
+    assert(report.balance[1].elements_after == report.balance[1].elements_before);
+    assert(report.balance[1].reason.find("elasticity guard froze") != std::string::npos);
+
+    std::cout << "  [elasticity_halo_froze] OK (" << report.balance[1].reason << ")\n";
+}
+
+void test_elasticity_donor_subtraction_avoids_sub_halo_partition(int argc, char** argv) {
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    rt.set_simulated_devices_count(4);
+
+    // kGran=18, kHalo=72: at check 1 dev 0 shrinks (900 -> ~702), dev 1 is pruned to 0,
+    // dev 2 grows, and dev 3 grows. At check 2 dev 0 is frozen by the elasticity guard
+    // while dev 3 shrinks unclamped, dev 1 re-admits just above kHalo (~90), and dev 2
+    // grows; donor subtraction from dev 1 must not shrink dev 1 into (0, kHalo).
+    constexpr std::size_t kGran = 18;
+    constexpr std::size_t kHalo = 72;
+    constexpr std::size_t kElems = 3600; // 200 * 18
+    rt.set_partition({kElems, 1, sizeof(float), kGran});
+    auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::adaptive;
+    policy.warmup = 5;
+    policy.total_iterations = 200;
+
+    auto step = rt.step("adaptive_elasticity_donor_halo")
+                    .with_balance(policy)
+                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                    .with_halo_exchange({kHalo, {field}})
+                    .build();
+
+    rt.start_timing();
+    // Check 1 (it=5, W=5): dev 1 pruned (cached cap 3k); dev 0 shrinks (900 -> ~702);
+    // dev 2 and dev 3 grow. Max step time is 0.300 s/it (rollback limit 0.345 s/it).
+    rt.set_simulated_times({0.025, 1.500, 0.010, 0.015});
+    for (int it = 1; it <= 5; ++it) rt.execute(step);
+
+    const auto after_1 = rt.partitions();
+    assert(after_1[1].element_count == 0);
+    assert(after_1[0].element_count < 900);
+
+    // Check 2 (it=15, W=10): dev 0 and dev 3 degrade heavily (while staying <= 0.345 s/it
+    // to avoid circuit-breaker rollback) and dev 2 slows moderately; dev 1 re-admits (~90)
+    // and dev 0 freezes via elasticity guard.
+    const double t0 = 10.0 * static_cast<double>(after_1[0].element_count) / 3500.0;
+    const double t2 = 10.0 * static_cast<double>(after_1[2].element_count) / 70000.0;
+    const double t3 = 10.0 * static_cast<double>(after_1[3].element_count) / 3500.0;
+    rt.set_simulated_times({t0, 0.0, t2, t3});
+    for (int it = 6; it <= 15; ++it) rt.execute(step);
+    rt.stop_timing();
+
+    const auto report = rt.timing_report();
+    assert(report.balance.size() == 2);
+    assert(report.balance[1].iteration == 15);
+    assert(report.balance[1].applied);
+    assert(report.balance[1].reason.find("elasticity guard") != std::string::npos);
+
+    const auto& parts = rt.partitions();
+    assert(parts[1].element_count >= kHalo);
+    std::size_t total = 0;
+    for (const auto& p : parts) {
+        assert(p.global_offset % kGran == 0);
+        assert(p.element_count % kGran == 0);
+        assert(p.element_count == 0 || p.element_count >= kHalo);
+        total += p.element_count;
+    }
+    assert(total == kElems);
+    assert_vector_equal_across_ranks(report.balance[1].elements_after, rt.communicator());
+
+    std::cout << "  [elasticity_donor_halo] OK (parts="
+              << parts[0].element_count << "," << parts[1].element_count << ","
+              << parts[2].element_count << "," << parts[3].element_count
+              << " | " << report.balance[1].reason << ")\n";
+}
+
 void test_uniform_workload_elasticity_unaffected(int argc, char** argv) {
     auto rt = harmony::Runtime::create(argc, argv);
     rt.set_verbose(false);
@@ -949,6 +1235,54 @@ void test_pruning_keeps_at_least_one_active_device(int argc, char** argv) {
               << report.balance[0].elements_after[1] << ")\n";
 }
 
+void test_sub_halo_device_pruned_despite_slow_kernel_compute_gain(int argc, char** argv) {
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    rt.set_simulated_devices_count(2);
+
+    // Slow kernel with large halo width: dev 1 share (~0.05) exceeds s_min=0.02 and
+    // compute_gain >> split_overhead, yet 0.05 * 4096 = 205 < kHaloWidth (512).
+    // propose_adaptive_division must prune dev 1 directly rather than emitting a
+    // sub-halo partition and forcing an emergency rebalance_to() in execute().
+    constexpr std::size_t kElems = 4096;
+    constexpr std::size_t kHaloWidth = 512;
+    rt.set_partition({kElems, 1, sizeof(float), 1});
+    auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::adaptive;
+    policy.warmup = 5;
+    policy.total_iterations = 200;
+
+    auto step = rt.step("adaptive_prune_sub_halo_slow_kernel")
+                    .with_balance(policy)
+                    .with_halo_exchange({kHaloWidth, {field}})
+                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                    .build();
+
+    rt.start_timing();
+    // Cap ratio ~19:1 on a very slow kernel (t_0 = 0.05 s/it, t_1 = 0.95 s/it):
+    // compute_gain (~47 ms/it) >> halo split overhead (~0.1 ms), but 205 < 512 halo.
+    rt.set_simulated_times({0.250, 4.750});
+    for (int it = 1; it <= 5; ++it) rt.execute(step);
+    rt.stop_timing();
+
+    const auto report = rt.timing_report();
+    assert(report.balance.size() == 1);
+    assert(report.balance[0].applied);
+    assert(report.balance[0].policy == "adaptive");
+    assert(report.balance[0].elements_after[0] == kElems);
+    assert(report.balance[0].elements_after[1] == 0);
+    assert(report.balance[0].reason.find("pruned dev 1") != std::string::npos);
+    assert_vector_equal_across_ranks(report.balance[0].elements_after, rt.communicator());
+
+    std::cout << "  [prune_sub_halo_slow_kernel] OK (parts: "
+              << report.balance[0].elements_after[0] << ", "
+              << report.balance[0].elements_after[1] << " | "
+              << report.balance[0].reason << ")\n";
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -966,11 +1300,17 @@ int main(int argc, char** argv) {
     test_circuit_breaker_rollback_and_directional_cooldown(argc, argv);
     test_rollback_cooldown_preserves_unrelated_boundary_cooldown(argc, argv);
     test_marginal_elasticity_guard_damps_weak_elasticity(argc, argv);
+    test_marginal_elasticity_guard_preserves_granularity_alignment(argc, argv);
+    test_marginal_elasticity_guard_handles_trailing_remainder_and_halo(argc, argv);
+    test_halo_prune_last_partition_with_trailing_remainder(argc, argv);
+    test_elasticity_halo_clamp_reports_froze_when_full_count_kept(argc, argv);
+    test_elasticity_donor_subtraction_avoids_sub_halo_partition(argc, argv);
     test_uniform_workload_elasticity_unaffected(argc, argv);
     test_post_warmup_under_relaxation_damping(argc, argv);
     test_sub_threshold_pruning_halo_validity_and_readmission(argc, argv);
     test_sub_threshold_device_kept_when_compute_outweighs_overhead(argc, argv);
     test_pruning_keeps_at_least_one_active_device(argc, argv);
+    test_sub_halo_device_pruned_despite_slow_kernel_compute_gain(argc, argv);
 
     if (rank == 0) {
         std::cout << "[PASS] test_adaptive_balance\n";

@@ -117,6 +117,7 @@ class TestStats(unittest.TestCase):
         self.assertEqual(stats["min"], 10.0)
         self.assertEqual(stats["max"], 12.0)
         self.assertIsNone(stats["iqr"])
+        self.assertIsNone(stats["p05"])
         self.assertIsNone(stats["p95"])
         self.assertIsNone(stats["mad"])
         self.assertIsNone(stats["cv"])
@@ -126,6 +127,7 @@ class TestStats(unittest.TestCase):
         self.assertEqual(stats["n"], 5)
         self.assertFalse(stats["stats_limited"])
         self.assertIsNotNone(stats["iqr"])
+        self.assertIsNotNone(stats["p05"])
         self.assertIsNotNone(stats["p95"])
         self.assertEqual(stats["min"], 10.0)
         self.assertEqual(stats["max"], 14.0)
@@ -188,10 +190,57 @@ class TestVerdictAndHeuristics(unittest.TestCase):
 
     def test_warn_on_drift_throttling(self):
         inventory = _base_inventory()
+        # Upward drift (second half slower / higher time)
         micro = _microbench_result(n=8, noisy=False, throttled=True)
         heur, verdict, reasons = sa.evaluate_profile(inventory, micro)
         self.assertEqual(verdict, "WARN")
         self.assertTrue(any("drift" in r.lower() or "throttl" in r.lower() for r in reasons))
+
+    def test_warn_on_downward_drift(self):
+        inventory = _base_inventory()
+        micro = _microbench_result(n=8, noisy=False)
+        # Downward drift (second half drops significantly, e.g. throughput drops by 50%)
+        h2d_samples = micro["h2d_common_bytes_per_s"]["samples"]
+        for i in range(len(h2d_samples) // 2, len(h2d_samples)):
+            h2d_samples[i] = h2d_samples[i] * 0.5
+        heur, verdict, reasons = sa.evaluate_profile(inventory, micro)
+        self.assertEqual(verdict, "WARN")
+        self.assertTrue(any("drift" in r.lower() for r in reasons))
+
+    def test_warn_on_upper_tail_spike(self):
+        inventory = _base_inventory()
+        micro = _microbench_result(n=10, noisy=False)
+        # Upper tail outlier: p95/median > 1.50
+        micro["h2d_common_bytes_per_s"]["samples"][-1] = 1000.0
+        heur, verdict, reasons = sa.evaluate_profile(inventory, micro)
+        self.assertEqual(verdict, "WARN")
+        self.assertTrue(any("p95/median" in r.lower() for r in reasons))
+
+    def test_warn_on_lower_tail_drop(self):
+        inventory = _base_inventory()
+        micro = _microbench_result(n=10, noisy=False)
+        # Lower tail outlier: severe drop so median/p05 > 1.50
+        micro["h2d_common_bytes_per_s"]["samples"][0] = 10.0
+        heur, verdict, reasons = sa.evaluate_profile(inventory, micro)
+        self.assertEqual(verdict, "WARN")
+        self.assertTrue(any("median/p05" in r.lower() for r in reasons))
+
+    def test_strict_mode_demotes_drift_and_tail_warn_to_nogo(self):
+        inventory = _base_inventory()
+        # Downward drift with strict=True
+        micro_drift = _microbench_result(n=8, noisy=False)
+        for i in range(len(micro_drift["h2d_common_bytes_per_s"]["samples"]) // 2, len(micro_drift["h2d_common_bytes_per_s"]["samples"])):
+            micro_drift["h2d_common_bytes_per_s"]["samples"][i] *= 0.5
+        profile_drift = sa.build_profile(inventory=inventory, microbenchmarks=micro_drift, strict=True)
+        self.assertEqual(profile_drift["verdict"]["raw_verdict"], "WARN")
+        self.assertEqual(profile_drift["verdict"]["effective_verdict"], "NO-GO")
+
+        # Lower tail drop with strict=True
+        micro_tail = _microbench_result(n=10, noisy=False)
+        micro_tail["h2d_common_bytes_per_s"]["samples"][0] = 10.0
+        profile_tail = sa.build_profile(inventory=inventory, microbenchmarks=micro_tail, strict=True)
+        self.assertEqual(profile_tail["verdict"]["raw_verdict"], "WARN")
+        self.assertEqual(profile_tail["verdict"]["effective_verdict"], "NO-GO")
 
     def test_heuristic_names_are_prefixed(self):
         inventory = _base_inventory()
@@ -308,6 +357,7 @@ class TestMicrobenchSchema(unittest.TestCase):
         h2d_stats = profile["microbenchmarks"]["h2d_common_bytes_per_s"]["stats"]
         self.assertTrue(h2d_stats["stats_limited"])
         self.assertIsNone(h2d_stats["iqr"])
+        self.assertIsNone(h2d_stats["p05"])
         self.assertIsNone(h2d_stats["p95"])
         # profile-level flag
         self.assertTrue(profile.get("stats_limited_any"))
@@ -555,3 +605,279 @@ class TestReviewRegressions(unittest.TestCase):
                 "version": "OpenCL 3.0 CUDA 13.0.84",
                 "devices": [{"name": "Tesla T4", "type": "GPU"}],
             }])
+
+    def test_collect_inventory_heterogeneous_opencl_gpu_and_cpu(self):
+        """Issue #51: Probe OpenCL CPU devices alongside GPU devices gracefully."""
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            fake_smi = td_path / "fake_smi"
+            fake_smi.write_text("#!/bin/sh\necho 'Tesla T4, 580.82.07, 15360, 7.5'\n", encoding="utf-8")
+            fake_smi.chmod(0o755)
+            fake_clinfo = td_path / "fake_clinfo"
+            fake_clinfo.write_text(
+                "#!/bin/sh\n"
+                "if [ \"$1\" = \"-l\" ]; then\n"
+                "  echo 'Platform #0: NVIDIA CUDA'\n"
+                "  echo ' `-- Device #0: Tesla T4'\n"
+                "  echo 'Platform #1: Portable Computing Language'\n"
+                "  echo ' `-- Device #0: pthread-cpu'\n"
+                "else\n"
+                "  echo '  Platform Name                                   NVIDIA CUDA'\n"
+                "  echo '  Platform Version                                OpenCL 3.0 CUDA 13.0.84'\n"
+                "  echo '  Device Name                                     Tesla T4'\n"
+                "  echo '  Device Type                                     GPU'\n"
+                "  echo '  Platform Name                                   Portable Computing Language'\n"
+                "  echo '  Platform Version                                OpenCL 3.0 PoCL 5.0'\n"
+                "  echo '  Device Name                                     pthread-cpu'\n"
+                "  echo '  Device Type                                     CPU'\n"
+                "fi\n",
+                encoding="utf-8",
+            )
+            fake_clinfo.chmod(0o755)
+            fake_mpi = td_path / "fake_mpi"
+            fake_mpi.write_text("#!/bin/sh\necho 'Open MPI 4.1.6'\n", encoding="utf-8")
+            fake_mpi.chmod(0o755)
+
+            inv = sa.collect_inventory({
+                sa.NVIDIA_SMI_ENV: str(fake_smi),
+                sa.CLINFO_ENV: str(fake_clinfo),
+                sa.MPICC_ENV: str(fake_mpi),
+                sa.MPIRUN_ENV: str(fake_mpi),
+            })
+            opencl = inv["opencl"]
+            self.assertTrue(opencl["available"])
+            self.assertEqual(len(opencl["platforms"]), 2)
+            self.assertEqual(opencl["platforms"][0]["name"], "NVIDIA CUDA")
+            self.assertEqual(opencl["platforms"][0]["devices"], [{"name": "Tesla T4", "type": "GPU"}])
+            self.assertEqual(opencl["platforms"][1]["name"], "Portable Computing Language")
+            self.assertEqual(opencl["platforms"][1]["devices"], [{"name": "pthread-cpu", "type": "CPU"}])
+
+            # Check flat devices, gpu_devices, and cpu_devices lists
+            self.assertEqual(len(opencl["devices"]), 2)
+            self.assertEqual(len(opencl["gpu_devices"]), 1)
+            self.assertEqual(opencl["gpu_devices"][0]["name"], "Tesla T4")
+            self.assertEqual(opencl["gpu_devices"][0]["type"], "GPU")
+            self.assertEqual(len(opencl["cpu_devices"]), 1)
+            self.assertEqual(opencl["cpu_devices"][0]["name"], "pthread-cpu")
+            self.assertEqual(opencl["cpu_devices"][0]["type"], "CPU")
+
+            # Verify evaluation with both GPU and CPU OpenCL devices passes without hard failure
+            micro = {
+                "meta": {"warmup": 1, "repetitions": 5, "device_type": "GPU", "opencl_stack": "NVIDIA CUDA"},
+            }
+            for k in sa.MICROBENCH_KEYS:
+                micro[k] = {"samples": [100.0, 100.5, 99.5, 100.2, 100.1]}
+            reasons = sa._hard_failures(inv, micro)
+            self.assertEqual(reasons, [])
+
+    def test_collect_inventory_parses_device_type_before_device_name(self):
+        """Issue #51: clinfo printing Device Type before Device Name should be parsed correctly."""
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            fake_smi = td_path / "fake_smi"
+            fake_smi.write_text("#!/bin/sh\necho 'Tesla T4, 580.82.07, 15360, 7.5'\n", encoding="utf-8")
+            fake_smi.chmod(0o755)
+            fake_clinfo = td_path / "fake_clinfo"
+            fake_clinfo.write_text(
+                "#!/bin/sh\n"
+                "if [ \"$1\" = \"-l\" ]; then\n"
+                "  echo 'Platform #0: Portable Computing Language'\n"
+                "else\n"
+                "  echo '  Platform Name                                   Portable Computing Language'\n"
+                "  echo '  Platform Version                                OpenCL 3.0 PoCL 5.0'\n"
+                "  echo '  Device Type                                     CPU'\n"
+                "  echo '  Device Name                                     pthread-cpu'\n"
+                "fi\n",
+                encoding="utf-8",
+            )
+            fake_clinfo.chmod(0o755)
+            fake_mpi = td_path / "fake_mpi"
+            fake_mpi.write_text("#!/bin/sh\necho 'Open MPI 4.1.6'\n", encoding="utf-8")
+            fake_mpi.chmod(0o755)
+
+            inv = sa.collect_inventory({
+                sa.NVIDIA_SMI_ENV: str(fake_smi),
+                sa.CLINFO_ENV: str(fake_clinfo),
+                sa.MPICC_ENV: str(fake_mpi),
+                sa.MPIRUN_ENV: str(fake_mpi),
+            })
+            opencl = inv["opencl"]
+            self.assertEqual(opencl["platforms"][0]["devices"], [{"name": "pthread-cpu", "type": "CPU"}])
+            self.assertEqual(len(opencl["cpu_devices"]), 1)
+            self.assertEqual(opencl["cpu_devices"][0]["type"], "CPU")
+
+    def test_opencl_probe_passes_device_type_flag(self):
+        """Issue #51: Probe accepts --device-type argument and env var."""
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            probe = td_path / "probe.py"
+            probe.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, sys\n"
+                "args = sys.argv[1:]\n"
+                "dtype = None\n"
+                "if '--device-type' in args:\n"
+                "    dtype = args[args.index('--device-type') + 1]\n"
+                "print(json.dumps({'meta': {'captured_device_type': dtype}}))\n",
+                encoding="utf-8",
+            )
+            probe.chmod(0o755)
+
+            # Test explicit parameter
+            out_cpu = sa.run_opencl_microbenchmark_probe(
+                {sa.OPENCL_PROBE_ENV: str(probe)},
+                device_type="cpu",
+            )
+            self.assertEqual(out_cpu["meta"]["captured_device_type"], "cpu")
+
+            # Test env var override
+            out_gpu = sa.run_opencl_microbenchmark_probe({
+                sa.OPENCL_PROBE_ENV: str(probe),
+                sa.OPENCL_DEVICE_TYPE_ENV: "gpu",
+            })
+            self.assertEqual(out_gpu["meta"]["captured_device_type"], "gpu")
+
+    def test_diff_profiles_detects_microbench_device_type_change(self):
+        """Issue #51: diff_profiles reports when microbenchmark device type changes."""
+        inv = _base_inventory()
+        micro1 = {
+            "meta": {"warmup": 1, "repetitions": 5, "device_type": "GPU", "opencl_stack": "NVIDIA CUDA"},
+        }
+        for k in sa.MICROBENCH_KEYS:
+            micro1[k] = {"samples": [100.0, 100.5, 99.5, 100.2, 100.1]}
+        prof1 = sa.build_profile(inventory=inv, microbenchmarks=micro1)
+
+        micro2 = {
+            "meta": {"warmup": 1, "repetitions": 5, "device_type": "CPU", "opencl_stack": "NVIDIA CUDA"},
+        }
+        for k in sa.MICROBENCH_KEYS:
+            micro2[k] = {"samples": [100.0, 100.5, 99.5, 100.2, 100.1]}
+        prof2 = sa.build_profile(inventory=inv, microbenchmarks=micro2)
+
+        diff = sa.diff_profiles(prof1, prof2)
+        self.assertFalse(diff["compatible_for_relative_compare"])
+        self.assertTrue(any("device type differs" in n.lower() for n in diff["notes"]))
+
+    def test_builtin_opencl_probe_forwards_device_type(self):
+        """Issue #51: Builtin probe execution forwards --device-type to compiled binary."""
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            fake_cc = td_path / "fake_cc.py"
+            fake_cc.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, pathlib, sys\n"
+                "args = sys.argv[1:]\n"
+                "out = pathlib.Path(args[args.index('-o') + 1])\n"
+                "out.write_text("
+                "'#!/usr/bin/env python3\\n"
+                "import json, sys\\n"
+                "args = sys.argv[1:]\\n"
+                "dtype = args[args.index(\"--device-type\") + 1] if \"--device-type\" in args else \"none\"\\n"
+                "payload = {\"meta\": {\"probe\": \"builtin:colab/opencl_microbench.c\", \"device_type\": dtype, \"warmup\": 1, \"repetitions\": 1}}\\n"
+                "print(json.dumps(payload))\\n"
+                "')\n"
+                "out.chmod(0o755)\n",
+                encoding="utf-8",
+            )
+            fake_cc.chmod(0o755)
+
+            out = sa.run_opencl_microbenchmark_probe(
+                {"CC": str(fake_cc), "HARMONY_AUDIT_STORAGE_PATH": str(td_path)},
+                device_type="cpu",
+            )
+            self.assertEqual(out["meta"]["device_type"], "cpu")
+
+            out_env = sa.run_opencl_microbenchmark_probe({
+                "CC": str(fake_cc),
+                "HARMONY_AUDIT_STORAGE_PATH": str(td_path),
+                sa.OPENCL_DEVICE_TYPE_ENV: "gpu",
+            })
+            self.assertEqual(out_env["meta"]["device_type"], "gpu")
+
+    def test_warn_on_throughput_collapse_to_zero_and_p05_zero(self):
+        """Issue #48: Collapse to zero in second half or lower tail must trigger WARN."""
+        inv = _base_inventory()
+        micro_collapse = _microbench_result(n=8, noisy=False)
+        for i in range(4, 8):
+            micro_collapse["h2d_common_bytes_per_s"]["samples"][i] = 0.0
+        heur, verdict, reasons = sa.evaluate_profile(inv, micro_collapse)
+        self.assertEqual(verdict, "WARN")
+        self.assertIn("HEURISTIC_METRIC_POLARITY", heur)
+        self.assertEqual(heur["HEURISTIC_METRIC_POLARITY"]["h2d_common_bytes_per_s"], "higher_is_better")
+        self.assertEqual(heur["HEURISTIC_METRIC_POLARITY"]["kernel_launch_us"], "lower_is_better")
+        self.assertTrue(any("collapsed_to_zero" in r or "inf" in r for r in reasons), reasons)
+
+        micro_p05_zero = _microbench_result(n=10, noisy=False)
+        micro_p05_zero["d2h_common_bytes_per_s"]["samples"][0] = 0.0
+        _, verdict_p05, reasons_p05 = sa.evaluate_profile(inv, micro_p05_zero)
+        self.assertEqual(verdict_p05, "WARN")
+        self.assertTrue(any("median/p05" in r for r in reasons_p05), reasons_p05)
+
+        # Writing the collapsed profile must emit strict RFC 8259 JSON (no Infinity/NaN).
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            inv_path = td_path / "inventory.json"
+            micro_path = td_path / "micro.json"
+            out_path = td_path / "session_profile.json"
+            inv_path.write_text(json.dumps(inv), encoding="utf-8")
+            micro_path.write_text(json.dumps(micro_collapse), encoding="utf-8")
+            sa.run_audit(
+                output=str(out_path),
+                inventory_json=str(inv_path),
+                microbench_json=str(micro_path),
+            )
+            raw_json = out_path.read_text(encoding="utf-8")
+
+            def _reject_nonfinite(token: str) -> None:
+                raise ValueError(f"Invalid non-finite JSON token: {token}")
+
+            parsed = json.loads(raw_json, parse_constant=_reject_nonfinite)
+            self.assertIsNone(parsed["heuristics"]["HEURISTIC_OBSERVED_MAX_DRIFT_RATIO"])
+            self.assertEqual(parsed["verdict"]["raw_verdict"], "WARN")
+
+    def test_gpu_and_cpu_dual_probe_ingestion_and_warn(self):
+        """Issue #51: Dual GPU+CPU microbenchmark records CPU stats and checks CPU stability."""
+        inv = _base_inventory()
+        inv["opencl"]["platforms"].append({
+            "name": "Portable Computing Language",
+            "version": "OpenCL 3.0 PoCL",
+            "devices": [{"name": "pthread-Intel(R) Xeon(R)", "type": "CPU"}],
+        })
+        micro_ok = _microbench_result(n=8, noisy=False)
+        micro_ok["cpu"] = {
+            "available": True,
+            "meta": {"device_type": "CPU", "device_name": "pthread-CPU", "warmup": 1, "repetitions": 8},
+            "h2d_common_bytes_per_s": {"samples": _bench_samples(8, base=500.0, spread=2.0)},
+            "d2h_common_bytes_per_s": {"samples": _bench_samples(8, base=510.0, spread=2.0)},
+            "h2d_pinned_bytes_per_s": {"samples": _bench_samples(8, base=520.0, spread=2.0)},
+            "d2h_pinned_bytes_per_s": {"samples": _bench_samples(8, base=530.0, spread=2.0)},
+            "kernel_launch_us": {"samples": _bench_samples(8, base=30.0, spread=0.5)},
+            "kernel_sync_us": {"samples": _bench_samples(8, base=60.0, spread=0.5)},
+        }
+        profile_ok = sa.build_profile(inventory=inv, microbenchmarks=micro_ok)
+        self.assertEqual(profile_ok["verdict"]["raw_verdict"], "GO")
+        self.assertTrue(profile_ok["heuristics"]["HEURISTIC_CPU_PROBE_AVAILABLE"])
+        self.assertIn("stats", profile_ok["microbenchmarks"]["cpu"]["h2d_common_bytes_per_s"])
+        self.assertIn("HEURISTIC_H2D_COMMON_MEDIAN_BYTES_PER_S", profile_ok["heuristics"])
+
+        # Degrade CPU throughput by 50% in second half -> must trigger WARN tagged cpu.*
+        micro_bad_cpu = json.loads(json.dumps(micro_ok))
+        for i in range(4, 8):
+            micro_bad_cpu["cpu"]["h2d_common_bytes_per_s"]["samples"][i] *= 0.5
+        profile_bad = sa.build_profile(inventory=inv, microbenchmarks=micro_bad_cpu)
+        self.assertEqual(profile_bad["verdict"]["raw_verdict"], "WARN")
+        self.assertTrue(
+            any("cpu.h2d_common_bytes_per_s" in r and "drift" in r for r in profile_bad["verdict"]["reasons"]),
+            profile_bad["verdict"]["reasons"],
+        )
+
+    def test_gpu_only_host_marks_cpu_unavailable_without_nogo(self):
+        """Issue #51: GPU-only hosts mark CPU probe unavailable without emitting NO-GO."""
+        inv = _base_inventory()
+        micro = _microbench_result(n=5, noisy=False)
+        micro["cpu"] = {"available": False, "reason": "no OpenCL CPU device detected"}
+        profile = sa.build_profile(inventory=inv, microbenchmarks=micro)
+        self.assertEqual(profile["verdict"]["raw_verdict"], "GO")
+        self.assertFalse(profile["heuristics"]["HEURISTIC_CPU_PROBE_AVAILABLE"])
+        self.assertFalse(profile["microbenchmarks"]["cpu"]["available"])
+        self.assertIn("no OpenCL CPU", profile["microbenchmarks"]["cpu"]["reason"])

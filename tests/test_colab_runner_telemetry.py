@@ -343,9 +343,9 @@ class TestPlanCLI(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 0, res.stderr)
         for flag in ("--mode", "--resume", "--allow-cross-session", "--allow-warn",
-                     "--session-profile", "--current-ref", "--full-matrix-both-refs",
-                     "--network-profiles", "--telemetry-source", "--telemetry-interval",
-                     "--visible-slots"):
+                     "--session-profile", "--session-verdict", "--current-ref",
+                     "--full-matrix-both-refs", "--network-profiles",
+                     "--telemetry-source", "--telemetry-interval", "--visible-slots"):
             self.assertIn(flag, res.stdout)
 
     def test_plan_dry_run_writes_manifest_with_mode_fields(self):
@@ -361,7 +361,8 @@ class TestPlanCLI(unittest.TestCase):
                  "--baseline-ref", "HEAD",
                  "--candidate-ref", "HEAD",
                  "--visible-slots", "2",
-                 "--allow-warn"],
+                 "--allow-warn",
+                 "--session-verdict", "GO"],
                 capture_output=True, text=True, check=False,
             )
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
@@ -371,6 +372,7 @@ class TestPlanCLI(unittest.TestCase):
             self.assertEqual(manifest["mode"], "smoke")
             self.assertEqual(manifest["matrix"]["repetitions"], 2)
             self.assertTrue(manifest["gate_overrides"]["allow_warn"])
+            self.assertEqual(manifest["session"]["verdict"], "GO")
             self.assertIn("boundary_note", manifest)
 
 
@@ -527,6 +529,49 @@ class TestShellRunnerIssue40(unittest.TestCase):
             manifest = json.loads((runs_dir / "comparative_manifest.json").read_text(encoding="utf-8"))
             self.assertTrue(manifest["gate_overrides"]["allow_cross_session"])
             self.assertEqual(manifest["session"]["compatible_for_relative_compare"], False)
+            self.assertEqual(manifest["session"]["verdict"], "GO")
+
+    def test_session_verdict_forwarded_from_profile_into_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_dir = Path(tmp) / "runs"
+            runs_dir.mkdir()
+            self._session_profile(runs_dir / "session_profile.json", "Tesla T4", verdict="GO")
+            res = self._run_shell(tmp, [
+                "--dry-run", "--no-telemetry", "--mode", "smoke",
+                "--runs-dir", str(runs_dir),
+                "--visible-slots", "2",
+            ])
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            manifest = json.loads((runs_dir / "comparative_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["session"]["verdict"], "GO")
+            self.assertEqual(manifest["session"]["profile_path"], str(runs_dir / "session_profile.json"))
+
+    def test_session_verdict_forwarded_from_cli_into_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_dir = Path(tmp) / "runs"
+            res = self._run_shell(tmp, [
+                "--dry-run", "--no-telemetry", "--mode", "smoke",
+                "--runs-dir", str(runs_dir),
+                "--session-verdict", "WARN",
+                "--allow-warn",
+                "--visible-slots", "2",
+            ])
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            manifest = json.loads((runs_dir / "comparative_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["session"]["verdict"], "WARN")
+
+    def test_session_verdict_remains_null_when_unset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_dir = Path(tmp) / "runs"
+            res = self._run_shell(tmp, [
+                "--dry-run", "--no-telemetry", "--mode", "smoke",
+                "--runs-dir", str(runs_dir),
+                "--visible-slots", "2",
+            ])
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            manifest = json.loads((runs_dir / "comparative_manifest.json").read_text(encoding="utf-8"))
+            self.assertIsNone(manifest["session"]["verdict"])
+            self.assertIsNone(manifest["session"]["profile_path"])
 
 
 class TestShellRunnerExecution(unittest.TestCase):
@@ -643,6 +688,8 @@ class TestShellRunnerReviewRegressions(unittest.TestCase):
                 "--allow-warn",
             ])
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            manifest = json.loads((runs_dir / "comparative_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["session"]["verdict"], "WARN")
 
     def test_resume_reruns_unit_with_nonzero_exit_code(self):
         with tempfile.TemporaryDirectory() as tmp:

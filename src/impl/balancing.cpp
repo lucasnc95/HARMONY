@@ -1122,13 +1122,26 @@ void record_boundary_cooldown(const std::vector<DevicePartition>& from_parts,
     }
 }
 
+// Returns the maximum active halo width across HaloSpecs with at least one field.
+std::size_t max_halo_width_from_specs(const std::vector<HaloSpec>& halos) {
+    std::size_t width = 0;
+    for (const HaloSpec& hs : halos) {
+        if (!hs.fields.empty() && hs.width_elements > width) {
+            width = hs.width_elements;
+        }
+    }
+    return width;
+}
+
 // Clamps boundaries whose active directional cooldown opposes the proposed move.
-// If clamping breaks strict ordering of cuts, reverts the proposal to old_parts.
+// If clamping breaks strict ordering of cuts or introduces a new sub-halo
+// micro-partition, reverts the proposal to old_parts.
 bool apply_boundary_cooldown(const std::vector<DevicePartition>& old_parts,
                              std::vector<DevicePartition>& new_parts,
                              const std::vector<int>& cooldown_dir,
                              const std::vector<std::size_t>& cooldown_until,
                              std::size_t current_iteration,
+                             std::size_t max_halo_width,
                              std::string& annotation) {
     const std::size_t n = old_parts.size();
     if (n < 2 || new_parts.size() != n || cooldown_dir.size() != n - 1 ||
@@ -1181,6 +1194,19 @@ bool apply_boundary_cooldown(const std::vector<DevicePartition>& old_parts,
         prev_cut = cuts[b];
     }
     if (valid && prev_cut > total) valid = false;
+    if (valid && max_halo_width > 0) {
+        std::size_t offset = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            const std::size_t end = (i + 1 < n) ? cuts[i] : total;
+            const std::size_t cnt = end - offset;
+            if (cnt > 0 && cnt < max_halo_width &&
+                (old_parts[i].element_count == 0 || old_parts[i].element_count >= max_halo_width)) {
+                valid = false;
+                break;
+            }
+            offset = end;
+        }
+    }
 
     if (!valid) {
         new_parts = old_parts;
@@ -1207,6 +1233,8 @@ bool apply_marginal_elasticity_guard(const std::vector<DevicePartition>& old_par
                                      const std::vector<double>& prev_iter_times,
                                      const std::vector<double>& window_times,
                                      std::size_t window_iterations,
+                                     std::size_t granularity,
+                                     std::size_t max_halo_width,
                                      std::string& annotation) {
     const std::size_t n = old_parts.size();
     if (n == 0 || new_parts.size() != n || prev_elements.size() != n ||
@@ -1214,6 +1242,7 @@ bool apply_marginal_elasticity_guard(const std::vector<DevicePartition>& old_par
         return false;
     }
 
+    const std::size_t gran = std::max<std::size_t>(1, granularity);
     const double win_n = static_cast<double>(std::max<std::size_t>(window_iterations, 1));
     std::vector<std::size_t> target_counts(n, 0);
     std::vector<bool> clamped(n, false);
@@ -1244,15 +1273,21 @@ bool apply_marginal_elasticity_guard(const std::vector<DevicePartition>& old_par
 
         const double lambda = std::clamp(elasticity, 0.0, 1.0);
         const std::size_t proposed_drop = n_cur - new_parts[i].element_count;
-        const std::size_t allowed_drop =
+        std::size_t allowed_drop =
             static_cast<std::size_t>(std::floor(lambda * static_cast<double>(proposed_drop)));
-        const std::size_t min_target = n_cur - std::min(allowed_drop, proposed_drop);
+        allowed_drop = (allowed_drop / gran) * gran;
+        std::size_t min_target = n_cur - std::min(allowed_drop, proposed_drop);
+        if (max_halo_width > 0 && min_target > 0 && min_target < max_halo_width &&
+            n_cur >= max_halo_width && new_parts[i].element_count == 0) {
+            const std::size_t min_halo_aligned = ((max_halo_width + gran - 1) / gran) * gran;
+            min_target = std::min(n_cur, min_halo_aligned);
+        }
         if (min_target <= new_parts[i].element_count) continue;
 
         clamped[i] = true;
         target_counts[i] = min_target;
         deficit += (min_target - new_parts[i].element_count);
-        if (allowed_drop > 0) all_frozen = false;
+        if (min_target < n_cur) all_frozen = false;
         if (first_dev < 0) {
             first_dev = static_cast<int>(i);
             first_e = (elasticity == 0.0) ? 0.0 : elasticity;
@@ -1263,33 +1298,109 @@ bool apply_marginal_elasticity_guard(const std::vector<DevicePartition>& old_par
     if (deficit == 0) return false;
 
     // Take the returned elements strictly from non-clamped partitions that grew
-    // above their current count. By conservation, their total surplus is >= deficit.
+    // above their current count. Preserve trailing remainder alignment when the
+    // clamped partition previously owned (total_elements % gran) and a donor
+    // absorbed that remainder.
+    std::vector<std::size_t> raw_surplus(n, 0);
     std::vector<std::size_t> surplus(n, 0);
-    std::size_t total_surplus = 0;
+    std::vector<std::size_t> taken(n, 0);
+    std::size_t total_raw_surplus = 0;
     for (std::size_t j = 0; j < n; ++j) {
         if (clamped[j]) continue;
         if (new_parts[j].element_count > old_parts[j].element_count) {
-            surplus[j] = new_parts[j].element_count - old_parts[j].element_count;
-            total_surplus += surplus[j];
+            raw_surplus[j] = new_parts[j].element_count - old_parts[j].element_count;
+            total_raw_surplus += raw_surplus[j];
         }
     }
-    if (total_surplus < deficit) return false;
+    if (total_raw_surplus < deficit) return false;
 
     std::size_t remaining = deficit;
-    std::vector<std::size_t> taken(n, 0);
-    for (std::size_t j = 0; j < n; ++j) {
-        if (surplus[j] == 0) continue;
-        const double share = static_cast<double>(surplus[j]) / static_cast<double>(total_surplus);
-        const std::size_t take = std::min(
-            surplus[j], static_cast<std::size_t>(std::floor(share * static_cast<double>(deficit))));
-        taken[j] = take;
-        remaining -= take;
+    const std::size_t rem_needed = remaining % gran;
+    if (rem_needed > 0) {
+        bool rem_matched = false;
+        for (std::size_t idx = n; idx > 0; --idx) {
+            const std::size_t j = idx - 1;
+            if (raw_surplus[j] >= rem_needed &&
+                new_parts[j].element_count >= rem_needed &&
+                ((new_parts[j].element_count - rem_needed) % gran) == 0) {
+                const std::size_t after_rem = new_parts[j].element_count - rem_needed;
+                if (max_halo_width > 0 && old_parts[j].element_count < max_halo_width &&
+                    after_rem > 0 && after_rem < max_halo_width &&
+                    !(old_parts[j].element_count == 0 && after_rem == remaining - rem_needed)) {
+                    continue;
+                }
+                taken[j] = rem_needed;
+                raw_surplus[j] -= rem_needed;
+                remaining -= rem_needed;
+                rem_matched = true;
+                break;
+            }
+        }
+        if (!rem_matched) return false;
     }
+
+    // Cap aligned donor surplus for previously sub-halo/pruned donors so
+    // proportional subtraction does not create a new sub-halo micro-partition.
+    std::size_t total_surplus = 0;
+    for (std::size_t j = 0; j < n; ++j) {
+        if (raw_surplus[j] == 0) continue;
+        std::size_t safe_raw = raw_surplus[j];
+        if (max_halo_width > 0 && old_parts[j].element_count < max_halo_width) {
+            const std::size_t after_rem = new_parts[j].element_count - taken[j];
+            const std::size_t keep_margin =
+                (after_rem > max_halo_width) ? (after_rem - max_halo_width) : 0;
+            safe_raw = std::min(safe_raw, keep_margin);
+        }
+        surplus[j] = (safe_raw / gran) * gran;
+        total_surplus += surplus[j];
+    }
+
+    if (total_surplus > 0) {
+        const std::size_t aligned_deficit = remaining;
+        for (std::size_t j = 0; j < n; ++j) {
+            if (surplus[j] == 0) continue;
+            const double share = static_cast<double>(surplus[j]) / static_cast<double>(total_surplus);
+            std::size_t take = std::min(
+                surplus[j], static_cast<std::size_t>(std::floor(share * static_cast<double>(aligned_deficit))));
+            take = (take / gran) * gran;
+            taken[j] += take;
+            remaining -= take;
+        }
+        for (std::size_t j = 0; j < n && remaining > 0; ++j) {
+            const std::size_t rem_taken = taken[j] % gran;
+            const std::size_t aligned_taken = taken[j] - rem_taken;
+            if (aligned_taken < surplus[j]) {
+                const std::size_t donor_extra = surplus[j] - aligned_taken;
+                std::size_t extra = std::min(remaining, donor_extra);
+                extra = (extra / gran) * gran;
+                taken[j] += extra;
+                remaining -= extra;
+            }
+        }
+    }
+
+    // If remaining > 0, allow completely emptying a previously pruned donor
+    // back to 0 elements (avoiding any intermediate sub-halo size).
     for (std::size_t j = 0; j < n && remaining > 0; ++j) {
-        if (taken[j] < surplus[j]) {
-            const std::size_t extra = std::min(remaining, surplus[j] - taken[j]);
-            taken[j] += extra;
-            remaining -= extra;
+        if (clamped[j] || old_parts[j].element_count != 0) continue;
+        if (new_parts[j].element_count <= taken[j]) continue;
+        const std::size_t left = new_parts[j].element_count - taken[j];
+        if (left <= remaining && (left % gran) == 0) {
+            taken[j] = new_parts[j].element_count;
+            remaining -= left;
+        }
+    }
+
+    if (remaining != 0) return false;
+
+    if (max_halo_width > 0) {
+        for (std::size_t i = 0; i < n; ++i) {
+            const std::size_t final_cnt =
+                clamped[i] ? target_counts[i] : (new_parts[i].element_count - taken[i]);
+            if (final_cnt > 0 && final_cnt < max_halo_width &&
+                (old_parts[i].element_count == 0 || old_parts[i].element_count >= max_halo_width)) {
+                return false;
+            }
         }
     }
 
@@ -1313,6 +1424,7 @@ bool apply_marginal_elasticity_guard(const std::vector<DevicePartition>& old_par
     annotation = oss.str();
     return true;
 }
+
 
 } // namespace
 
@@ -1563,9 +1675,14 @@ bool Runtime::Impl::propose_adaptive_division(std::vector<DevicePartition>& new_
         if (active_count < n) pruned_any = true;
 
         if (n >= 2 && active_count > 1) {
+            const std::size_t max_halo_elems = max_halo_width_from_specs(halos);
+            const std::size_t total_elems = partition_->global_elements;
             std::vector<std::size_t> candidates;
             for (std::size_t i = 0; i < n; ++i) {
-                if (shares[i] > 0.0 && shares[i] < kAdaptivePruneShareFloor) {
+                const bool below_halo =
+                    (max_halo_elems > 0 && total_elems > 0 &&
+                     shares[i] * static_cast<double>(total_elems) < static_cast<double>(max_halo_elems));
+                if (shares[i] > 0.0 && (shares[i] < kAdaptivePruneShareFloor || below_halo)) {
                     candidates.push_back(i);
                 }
             }
@@ -1601,7 +1718,12 @@ bool Runtime::Impl::propose_adaptive_division(std::vector<DevicePartition>& new_
                 estimate_iteration_times(times, partitions_, pruned_parts, record.window_iterations,
                                          t_now, t_pruned, &effective_capacities);
                 const double compute_gain = std::max(0.0, t_pruned - t_kept);
-                if (split_overhead > compute_gain) {
+                const bool sub_halo =
+                    (max_halo_elems > 0 &&
+                     ((total_elems > 0 &&
+                       shares[idx] * static_cast<double>(total_elems) < static_cast<double>(max_halo_elems)) ||
+                      (kept_parts.size() == n && kept_parts[idx].element_count < max_halo_elems)));
+                if (sub_halo || split_overhead > compute_gain) {
                     shares = std::move(pruned_shares);
                     pruned_any = true;
                     --active_count;
@@ -1775,10 +1897,14 @@ bool Runtime::Impl::maybe_rebalance_adaptive(const std::vector<FieldHandle>& req
         return false;
     }
 
+    const std::size_t max_halo_width = max_halo_width_from_specs(halos);
+
     const std::vector<DevicePartition> old_parts = partitions_;
     std::string guard_note;
+    const std::size_t gran = partition_.has_value() ? std::max<std::size_t>(1, partition_->granularity) : 1;
     if (apply_marginal_elasticity_guard(old_parts, new_parts, adaptive_prev_elements_,
-                                        adaptive_prev_iter_times_, times, window_iterations, guard_note)) {
+                                        adaptive_prev_iter_times_, times, window_iterations,
+                                        gran, max_halo_width, guard_note)) {
         if (detail::same_partition_layout(old_parts, new_parts)) {
             const std::size_t h_eff = update_adaptive_coherence_horizon(
                 record.window_seconds, old_parts, current_window, remaining_iterations, unbounded_total);
@@ -1798,7 +1924,8 @@ bool Runtime::Impl::maybe_rebalance_adaptive(const std::vector<FieldHandle>& req
 
     std::string cooldown_note;
     if (apply_boundary_cooldown(old_parts, new_parts, adaptive_boundary_cooldown_dir_,
-                                adaptive_boundary_cooldown_until_, iteration_counter_, cooldown_note)) {
+                                adaptive_boundary_cooldown_until_, iteration_counter_,
+                                max_halo_width, cooldown_note)) {
         if (!guard_note.empty()) guard_note += "; ";
         guard_note += cooldown_note;
         if (detail::same_partition_layout(old_parts, new_parts)) {

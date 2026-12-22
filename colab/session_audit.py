@@ -51,9 +51,23 @@ PREVIOUS_PROFILE_NAME = "previous_session_profile.json"
 HEURISTIC_WARN_CV = 0.10
 HEURISTIC_WARN_DRIFT_RATIO = 1.30
 HEURISTIC_WARN_P95_MEDIAN_RATIO = 1.50
+HEURISTIC_WARN_MEDIAN_P05_RATIO = HEURISTIC_WARN_P95_MEDIAN_RATIO
 HEURISTIC_WARN_MAD_MEDIAN_RATIO = 0.25
 HEURISTIC_MIN_SAMPLES = 5
 HEURISTIC_MIN_DRIFT_SAMPLES = 6
+
+# Explicit metric polarity for unambiguous interpretation (non-causal).
+HEURISTIC_METRIC_POLARITY: Dict[str, str] = {
+    "h2d_common_bytes_per_s": "higher_is_better",
+    "d2h_common_bytes_per_s": "higher_is_better",
+    "h2d_pinned_bytes_per_s": "higher_is_better",
+    "d2h_pinned_bytes_per_s": "higher_is_better",
+    "kernel_launch_us": "lower_is_better",
+    "kernel_sync_us": "lower_is_better",
+    "host_memcpy_bytes_per_s": "higher_is_better",
+    "local_fs_write_bytes_per_s": "higher_is_better",
+    "local_fs_read_bytes_per_s": "higher_is_better",
+}
 
 # Injectable probe commands (env vars override defaults; CLI JSON bypasses probes).
 NVIDIA_SMI_ENV = "HARMONY_NVIDIA_SMI"
@@ -61,6 +75,7 @@ CLINFO_ENV = "HARMONY_CLINFO"
 MPICC_ENV = "HARMONY_MPICC"
 MPIRUN_ENV = "HARMONY_MPIRUN"
 OPENCL_PROBE_ENV = "HARMONY_OPENCL_PROBE"
+OPENCL_DEVICE_TYPE_ENV = "HARMONY_OPENCL_DEVICE_TYPE"
 PROBE_TIMEOUT_S_ENV = "HARMONY_SESSION_AUDIT_PROBE_TIMEOUT_S"
 
 # Microbenchmark keys are fixed so a profile diff can compare like-for-like.
@@ -102,6 +117,7 @@ def compute_dispersion(samples: Sequence[float]) -> Dict[str, Any]:
         "median": None,
         "mad": None,
         "iqr": None,
+        "p05": None,
         "p95": None,
         "min": None,
         "max": None,
@@ -127,6 +143,7 @@ def compute_dispersion(samples: Sequence[float]) -> Dict[str, Any]:
             stdev = statistics.stdev(ordered)
             result["cv"] = float(stdev / mean)
         result["iqr"] = float(_percentile(ordered, 0.75) - _percentile(ordered, 0.25))
+        result["p05"] = float(_percentile(ordered, 0.05))
         result["p95"] = float(_percentile(ordered, 0.95))
     return result
 
@@ -145,17 +162,67 @@ def _micro_stats(microbenchmarks: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     return stats
 
 
-def _drift_ratio(samples: Sequence[float]) -> Optional[float]:
-    """Ratio of second-half median to first-half median (>= 1 when increasing)."""
+def _drift_summary(samples: Sequence[float]) -> Tuple[Optional[float], Optional[str]]:
+    """Return bidirectional (drift_ratio, direction) between first and second halves.
+
+    drift_ratio is >= 1.0, or math.inf when one half collapses to <= 0.0 while
+    the other is > 0.0 so severe throughput collapse is surfaced.
+    """
     values = [float(v) for v in samples if v is not None]
     if len(values) < HEURISTIC_MIN_DRIFT_SAMPLES:
-        return None
+        return None, None
     mid = len(values) // 2
     first = statistics.median(values[:mid])
     second = statistics.median(values[mid:])
+    if first <= 0.0 and second <= 0.0:
+        return None, None
+    if second <= 0.0:
+        return math.inf, "collapsed_to_zero"
     if first <= 0.0:
-        return None
-    return float(second / first)
+        return math.inf, "from_zero"
+    direction = "upward" if second >= first else "downward"
+    return float(max(second / first, first / second)), direction
+
+
+def _drift_ratio(samples: Sequence[float]) -> Optional[float]:
+    """Bidirectional drift ratio between first-half and second-half medians (>= 1.0)."""
+    return _drift_summary(samples)[0]
+
+
+def _max_drift_ratio(block: Dict[str, Any], skip_keys: Sequence[str]) -> Optional[float]:
+    """Return finite max bidirectional drift ratio across a probe block (or None on inf)."""
+    drift_values: List[float] = []
+    for key, entry in block.items():
+        if key in skip_keys or not isinstance(entry, dict):
+            continue
+        samples = entry.get("samples")
+        if isinstance(samples, list):
+            ratio, _ = _drift_summary(samples)
+            if ratio is not None:
+                drift_values.append(ratio)
+    max_drift = max(drift_values, default=1.0)
+    return float(max_drift) if math.isfinite(max_drift) else None
+
+
+def _cpu_probe_block(microbenchmarks: Dict[str, Any]) -> Tuple[bool, Optional[Dict[str, Any]], str]:
+    """Return (available, block_or_none, reason) for optional nested OpenCL CPU probe."""
+    cpu = microbenchmarks.get("cpu")
+    if not isinstance(cpu, dict):
+        return False, None, "no OpenCL CPU probe data present"
+    if cpu.get("available") is False:
+        return False, None, str(cpu.get("reason") or "no OpenCL CPU device detected")
+    if cpu.get("primary") is True:
+        return True, None, "probed as primary device"
+    has_samples = any(
+        isinstance(cpu.get(k), dict) and ("samples" in cpu[k] or "stats" in cpu[k])
+        for k in MICROBENCH_KEYS
+    )
+    if has_samples or cpu.get("available") is True:
+        return True, cpu, ""
+    return False, None, str(cpu.get("reason") or "no OpenCL CPU device detected")
+
+
+
 
 
 def _hard_failures(inventory: Dict[str, Any], microbenchmarks: Dict[str, Any]) -> List[str]:
@@ -168,11 +235,13 @@ def _hard_failures(inventory: Dict[str, Any], microbenchmarks: Dict[str, Any]) -
     if not opencl.get("available", False):
         reasons.append("HARD FAILURE: OpenCL tooling/ICD unavailable (clinfo)")
     platforms = opencl.get("platforms") or []
-    gpu_devices = [
-        d for p in platforms if isinstance(p, dict)
-        for d in (p.get("devices") or [])
-        if isinstance(d, dict) and str(d.get("type", "")).upper() == "GPU"
-    ]
+    gpu_devices = opencl.get("gpu_devices")
+    if gpu_devices is None:
+        gpu_devices = [
+            d for p in platforms if isinstance(p, dict)
+            for d in (p.get("devices") or [])
+            if isinstance(d, dict) and str(d.get("type", "")).upper() == "GPU"
+        ]
     if not gpu_devices:
         reasons.append("HARD FAILURE: no OpenCL GPU device detected (CPU-only fallback)")
     mpi = inventory.get("mpi") or {}
@@ -209,23 +278,91 @@ def _named_heuristics(
         default=0.0,
     )
     heuristics["HEURISTIC_OBSERVED_MAX_CV"] = float(max_cv)
-    drift_values: List[float] = []
-    for key, entry in microbenchmarks.items():
-        if key == "meta" or not isinstance(entry, dict):
-            continue
-        samples = entry.get("samples")
-        if isinstance(samples, list):
-            ratio = _drift_ratio(samples)
-            if ratio is not None:
-                drift_values.append(ratio)
-    heuristics["HEURISTIC_OBSERVED_MAX_DRIFT_RATIO"] = float(max(drift_values, default=1.0))
+    heuristics["HEURISTIC_OBSERVED_MAX_DRIFT_RATIO"] = _max_drift_ratio(
+        microbenchmarks, ("meta", "cpu")
+    )
+
+    cpu_avail, cpu_block, _ = _cpu_probe_block(microbenchmarks)
+    heuristics["HEURISTIC_CPU_PROBE_AVAILABLE"] = bool(cpu_avail)
+    if cpu_avail and cpu_block is not None:
+        cpu_stats = _micro_stats(cpu_block)
+        cpu_max_cv = max(
+            (float(s["cv"]) for s in cpu_stats.values() if s.get("cv") is not None),
+            default=0.0,
+        )
+        heuristics["HEURISTIC_CPU_OBSERVED_MAX_CV"] = float(cpu_max_cv)
+        heuristics["HEURISTIC_CPU_OBSERVED_MAX_DRIFT_RATIO"] = _max_drift_ratio(
+            cpu_block, ("meta", "available")
+        )
+
     heuristics["HEURISTIC_WARN_CV"] = HEURISTIC_WARN_CV
     heuristics["HEURISTIC_WARN_DRIFT_RATIO"] = HEURISTIC_WARN_DRIFT_RATIO
     heuristics["HEURISTIC_WARN_P95_MEDIAN_RATIO"] = HEURISTIC_WARN_P95_MEDIAN_RATIO
+    heuristics["HEURISTIC_WARN_MEDIAN_P05_RATIO"] = HEURISTIC_WARN_MEDIAN_P05_RATIO
     heuristics["HEURISTIC_WARN_MAD_MEDIAN_RATIO"] = HEURISTIC_WARN_MAD_MEDIAN_RATIO
     heuristics["HEURISTIC_MIN_SAMPLES"] = HEURISTIC_MIN_SAMPLES
+    heuristics["HEURISTIC_METRIC_POLARITY"] = dict(HEURISTIC_METRIC_POLARITY)
     heuristics["HEURISTIC_NOTE"] = "Non-causal classification thresholds; no causal claim is made."
     return heuristics
+
+
+def _check_block_quality(
+    label_prefix: str,
+    block: Dict[str, Any],
+    stats: Dict[str, Dict[str, Any]],
+) -> List[str]:
+    """Check CV, bidirectional drift, and bidirectional tail/MAD dispersion (non-causal)."""
+    quality: List[str] = []
+    for key, stat in stats.items():
+        label = f"{label_prefix}{key}"
+        cv = stat.get("cv")
+        if cv is not None and float(cv) > HEURISTIC_WARN_CV:
+            quality.append(
+                f"WARN: {label} cv={float(cv):.3f} exceeds "
+                f"HEURISTIC_WARN_CV={HEURISTIC_WARN_CV}; statistics only, no cause inferred"
+            )
+        entry = block.get(key)
+        if isinstance(entry, dict) and isinstance(entry.get("samples"), list):
+            ratio, direction = _drift_summary(entry["samples"])
+            if ratio is not None and ratio > HEURISTIC_WARN_DRIFT_RATIO:
+                ratio_txt = "inf" if math.isinf(ratio) else f"{ratio:.3f}"
+                quality.append(
+                    f"WARN: {label} observed drift ratio={ratio_txt} ({direction or 'changed'}) exceeds "
+                    f"HEURISTIC_WARN_DRIFT_RATIO={HEURISTIC_WARN_DRIFT_RATIO}; no cause inferred"
+                )
+        median = stat.get("median")
+        p95 = stat.get("p95")
+        p05 = stat.get("p05")
+        if median is not None and p95 is not None:
+            if median > 0 and (p95 / median) > HEURISTIC_WARN_P95_MEDIAN_RATIO:
+                quality.append(
+                    f"WARN: {label} p95/median={p95 / median:.3f} exceeds "
+                    f"HEURISTIC_WARN_P95_MEDIAN_RATIO={HEURISTIC_WARN_P95_MEDIAN_RATIO}; no cause inferred"
+                )
+            elif median <= 0 and p95 > 0:
+                quality.append(
+                    f"WARN: {label} p95/median=inf exceeds "
+                    f"HEURISTIC_WARN_P95_MEDIAN_RATIO={HEURISTIC_WARN_P95_MEDIAN_RATIO}; no cause inferred"
+                )
+        if median is not None and median > 0 and p05 is not None:
+            if p05 > 0 and (median / p05) > HEURISTIC_WARN_MEDIAN_P05_RATIO:
+                quality.append(
+                    f"WARN: {label} median/p05={median / p05:.3f} exceeds "
+                    f"HEURISTIC_WARN_MEDIAN_P05_RATIO={HEURISTIC_WARN_MEDIAN_P05_RATIO}; no cause inferred"
+                )
+            elif p05 <= 0:
+                quality.append(
+                    f"WARN: {label} median/p05=inf exceeds "
+                    f"HEURISTIC_WARN_MEDIAN_P05_RATIO={HEURISTIC_WARN_MEDIAN_P05_RATIO}; no cause inferred"
+                )
+        if median and stat.get("mad") is not None and median > 0:
+            mad_ratio = stat["mad"] / median
+            if mad_ratio > HEURISTIC_WARN_MAD_MEDIAN_RATIO:
+                quality.append(
+                    f"WARN: {label} MAD/median={mad_ratio:.3f} exceeds "
+                    f"HEURISTIC_WARN_MAD_MEDIAN_RATIO={HEURISTIC_WARN_MAD_MEDIAN_RATIO}; no cause inferred"
+                )
+    return quality
 
 
 def evaluate_profile(
@@ -243,31 +380,11 @@ def evaluate_profile(
     if reasons:
         return heuristics, "NO-GO", reasons
 
-    quality: List[str] = []
-    max_cv = float(heuristics["HEURISTIC_OBSERVED_MAX_CV"])
-    if max_cv > HEURISTIC_WARN_CV:
-        quality.append(
-            f"WARN: observed max_cv={max_cv:.3f} exceeds "
-            f"HEURISTIC_WARN_CV={HEURISTIC_WARN_CV}; statistics only, no cause inferred"
-        )
-    drift = float(heuristics["HEURISTIC_OBSERVED_MAX_DRIFT_RATIO"])
-    if drift > HEURISTIC_WARN_DRIFT_RATIO:
-        quality.append(
-            f"WARN: observed drift ratio={drift:.3f} exceeds "
-            f"HEURISTIC_WARN_DRIFT_RATIO={HEURISTIC_WARN_DRIFT_RATIO}; no cause inferred"
-        )
-    for key, stat in stats.items():
-        median = stat.get("median")
-        p95 = stat.get("p95")
-        if median and p95 and p95 > 0 and (p95 / median) > HEURISTIC_WARN_P95_MEDIAN_RATIO:
-            quality.append(
-                f"WARN: {key} p95/median exceeds HEURISTIC_WARN_P95_MEDIAN_RATIO; no cause inferred"
-            )
-        if median and stat.get("mad") is not None and median > 0:
-            if (stat["mad"] / median) > HEURISTIC_WARN_MAD_MEDIAN_RATIO:
-                quality.append(
-                    f"WARN: {key} MAD/median exceeds HEURISTIC_WARN_MAD_MEDIAN_RATIO; no cause inferred"
-                )
+    quality = _check_block_quality("", microbenchmarks, stats)
+    cpu_avail, cpu_block, _ = _cpu_probe_block(microbenchmarks)
+    if cpu_avail and cpu_block is not None:
+        cpu_stats = _micro_stats(cpu_block)
+        quality.extend(_check_block_quality("cpu.", cpu_block, cpu_stats))
     if quality:
         return heuristics, "WARN", quality
     return heuristics, "GO", []
@@ -326,6 +443,12 @@ def diff_profiles(previous: Optional[Dict[str, Any]], current: Dict[str, Any]) -
 
     if _stack(prev_inv) != _stack(curr_inv):
         notes.append("OpenCL ICD/platform stack differs from previous profile.")
+    prev_micro = previous.get("microbenchmarks") or {}
+    curr_micro = current.get("microbenchmarks") or {}
+    prev_mdev = (prev_micro.get("meta") or {}).get("device_type")
+    curr_mdev = (curr_micro.get("meta") or {}).get("device_type")
+    if prev_mdev and curr_mdev and str(prev_mdev).upper() != str(curr_mdev).upper():
+        notes.append(f"Microbenchmark device type differs from previous profile ({prev_mdev} vs {curr_mdev}).")
     def _drivers(gpu: Dict[str, Any]) -> Any:
         if "driver_version" in gpu and gpu.get("driver_version") is not None:
             return str(gpu.get("driver_version"))
@@ -369,12 +492,32 @@ def build_profile(
     stats = _micro_stats(microbenchmarks)
     micro_with_stats: Dict[str, Any] = {}
     for key, entry in microbenchmarks.items():
-        if isinstance(entry, dict) and key in stats:
+        if key == "cpu" and isinstance(entry, dict):
+            cpu_avail, cpu_block, cpu_reason = _cpu_probe_block(microbenchmarks)
+            if cpu_avail and cpu_block is not None:
+                cpu_stats = _micro_stats(cpu_block)
+                cpu_merged: Dict[str, Any] = {}
+                for ck, ce in cpu_block.items():
+                    if isinstance(ce, dict) and ck in cpu_stats:
+                        cm = dict(ce)
+                        cm["stats"] = cpu_stats[ck]
+                        cpu_merged[ck] = cm
+                    else:
+                        cpu_merged[ck] = ce
+                cpu_merged["available"] = True
+                micro_with_stats["cpu"] = cpu_merged
+            elif cpu_avail and entry.get("primary") is True:
+                micro_with_stats["cpu"] = dict(entry)
+            else:
+                micro_with_stats["cpu"] = {"available": False, "reason": cpu_reason}
+        elif isinstance(entry, dict) and key in stats:
             merged = dict(entry)
             merged["stats"] = stats[key]
             micro_with_stats[key] = merged
         else:
             micro_with_stats[key] = entry
+    if "cpu" not in micro_with_stats:
+        micro_with_stats["cpu"] = {"available": False, "reason": "no OpenCL CPU probe data present"}
     profile: Dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -494,17 +637,60 @@ def collect_inventory(env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
         elif current is not None and low.startswith("platform version") and not current.get("version"):
             current["version"] = _clinfo_value(line, "platform version")
         elif low.startswith("device name") and current is not None:
-            current["devices"].append({"name": _clinfo_value(line, "device name"), "type": "UNKNOWN"})
-        elif low.startswith("device type") and current is not None and current["devices"]:
+            dname = _clinfo_value(line, "device name")
+            if current["devices"] and current["devices"][-1].get("name") in ("unknown", ""):
+                current["devices"][-1]["name"] = dname
+            else:
+                current["devices"].append({"name": dname, "type": "UNKNOWN"})
+        elif low.startswith("device type") and current is not None:
             dtype = "GPU" if "GPU" in line.upper() else ("CPU" if "CPU" in line.upper() else "UNKNOWN")
-            current["devices"][-1]["type"] = dtype
+            if current["devices"] and current["devices"][-1].get("type") == "UNKNOWN":
+                current["devices"][-1]["type"] = dtype
+            elif not current["devices"] or current["devices"][-1].get("type") != "UNKNOWN":
+                current["devices"].append({"name": "unknown", "type": dtype})
     # clinfo prints a header summary line before the detailed section; drop empty
     # duplicate platform entries when a detailed entry with the same name exists.
     names_with_devices = {p["name"] for p in platforms if p.get("devices")}
     platforms = [p for p in platforms if p.get("devices") or p["name"] not in names_with_devices]
-    if not platforms and not clinfo_error and "platform" in clinfo_short.lower():
-        # Preserve a minimal record when clinfo -l succeeds but full details are sparse.
-        platforms.append({"name": "detected", "version": None, "devices": []})
+    if not platforms and not clinfo_error:
+        curr_p: Optional[Dict[str, Any]] = None
+        for raw in clinfo_short.splitlines():
+            line = raw.strip()
+            if line.startswith("Platform #"):
+                pname = line.split(":", 1)[-1].strip() if ":" in line else line
+                curr_p = {"name": pname, "version": None, "devices": []}
+                platforms.append(curr_p)
+            elif "Device #" in line and curr_p is not None:
+                dname = line.split(":", 1)[-1].strip() if ":" in line else line
+                d_type = "UNKNOWN"
+                if re.search(r"\b(cpu|pthread|pocl)\b", dname, re.I) or re.search(r"\b(cpu|pocl)\b", curr_p["name"], re.I):
+                    d_type = "CPU"
+                elif re.search(r"\b(gpu|nvidia|cuda|geforce|tesla|quadro|rtx|radeon)\b", dname, re.I) or re.search(r"\b(nvidia|cuda|amd)\b", curr_p["name"], re.I):
+                    d_type = "GPU"
+                curr_p["devices"].append({"name": dname, "type": d_type})
+        if not platforms and "platform" in clinfo_short.lower():
+            # Preserve a minimal record when clinfo -l succeeds but full details are sparse.
+            platforms.append({"name": "detected", "version": None, "devices": []})
+
+    all_opencl_devices: List[Dict[str, Any]] = []
+    opencl_gpu_devices: List[Dict[str, Any]] = []
+    opencl_cpu_devices: List[Dict[str, Any]] = []
+    for p in platforms:
+        pname = p.get("name")
+        pver = p.get("version")
+        for d in p.get("devices") or []:
+            d_entry = {
+                "name": d.get("name"),
+                "type": d.get("type"),
+                "platform": pname,
+                "platform_version": pver,
+            }
+            all_opencl_devices.append(d_entry)
+            dtype_up = str(d.get("type", "")).upper()
+            if dtype_up == "GPU":
+                opencl_gpu_devices.append(d_entry)
+            elif dtype_up == "CPU":
+                opencl_cpu_devices.append(d_entry)
 
     mpicc_out = _safe_command(mpicc, ["--version"])
     mpirun_out = _safe_command(mpirun, ["--version"])
@@ -581,6 +767,9 @@ def collect_inventory(env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
         "opencl": {
             "available": not clinfo_error,
             "platforms": platforms,
+            "devices": all_opencl_devices,
+            "gpu_devices": opencl_gpu_devices,
+            "cpu_devices": opencl_cpu_devices,
             "clinfo_summary": clinfo_short.strip() or None,
         },
         "mps": detect_mps(environ),
@@ -598,7 +787,10 @@ def collect_inventory(env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     }
 
 
-def _compile_and_run_builtin_opencl_probe(environ: Dict[str, str]) -> Dict[str, Any]:
+def _compile_and_run_builtin_opencl_probe(
+    environ: Dict[str, str],
+    device_type: Optional[str] = None,
+) -> Dict[str, Any]:
     """Compile and execute ``colab/opencl_microbench.c`` on-the-fly with OpenCL.
 
     Uses the same C compiler / OpenCL ICD stack as the HARMONY workloads.
@@ -668,9 +860,13 @@ def _compile_and_run_builtin_opencl_probe(environ: Dict[str, str]) -> Dict[str, 
                 }
             }
         storage_path = environ.get("HARMONY_AUDIT_STORAGE_PATH", "/tmp")
+        target_dtype = device_type or environ.get(OPENCL_DEVICE_TYPE_ENV)
+        bench_args = ["--fs-dir", storage_path]
+        if target_dtype:
+            bench_args.extend(["--device-type", target_dtype.lower()])
         output = _safe_command(
             str(binary),
-            ["--fs-dir", storage_path],
+            bench_args,
             env=dict(environ),
             timeout_s=timeout,
         )
@@ -686,7 +882,10 @@ def _compile_and_run_builtin_opencl_probe(environ: Dict[str, str]) -> Dict[str, 
     return data
 
 
-def run_opencl_microbenchmark_probe(env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+def run_opencl_microbenchmark_probe(
+    env: Optional[Dict[str, str]] = None,
+    device_type: Optional[str] = None,
+) -> Dict[str, Any]:
     """Run an OpenCL-only microbenchmark probe and parse its JSON.
 
     Uses ``HARMONY_OPENCL_PROBE`` when set; otherwise compiles and runs the
@@ -695,10 +894,12 @@ def run_opencl_microbenchmark_probe(env: Optional[Dict[str, str]] = None) -> Dic
     verdict is NO-GO rather than a silently fabricated measurement.
     """
     environ = env if env is not None else os.environ
+    target_dtype = device_type or environ.get(OPENCL_DEVICE_TYPE_ENV)
     probe = environ.get(OPENCL_PROBE_ENV)
     if not probe:
-        return _compile_and_run_builtin_opencl_probe(environ)
-    output = _safe_command(probe, [], env=dict(environ))
+        return _compile_and_run_builtin_opencl_probe(environ, device_type=target_dtype)
+    probe_args = ["--device-type", target_dtype.lower()] if target_dtype else []
+    output = _safe_command(probe, probe_args, env=dict(environ))
     if output.startswith("__PROBE_ERROR__"):
         return {"meta": {"warmup": 0, "repetitions": 0, "fatal_error": output}}
     try:
@@ -729,12 +930,13 @@ def run_audit(
     output: Optional[str] = None,
     allow_warn: bool = False,
     strict: bool = False,
+    device_type: Optional[str] = None,
     env: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """Run the audit and write ``session_profile.json``; return the profile."""
     environ = env if env is not None else os.environ
     inventory = _load_json(inventory_json) if inventory_json else collect_inventory(environ)
-    micro = _load_json(microbench_json) if microbench_json else run_opencl_microbenchmark_probe(environ)
+    micro = _load_json(microbench_json) if microbench_json else run_opencl_microbenchmark_probe(environ, device_type=device_type)
     previous: Optional[Dict[str, Any]] = None
     out_path = Path(output) if output else Path.cwd() / PROFILE_NAME
     if previous_json:
@@ -751,7 +953,10 @@ def run_audit(
     )
     profile["output_path"] = str(out_path.resolve())
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(profile, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    out_path.write_text(
+        json.dumps(profile, indent=2, sort_keys=True, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
     return profile
 
 
@@ -765,6 +970,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--previous-profile", default=None, help="Previous session_profile.json for diffing")
     parser.add_argument("--allow-warn", action="store_true", help="Apply WARN override: effective verdict GO")
     parser.add_argument("--strict", action="store_true", help="Apply strict override: effective verdict NO-GO for WARN")
+    parser.add_argument("--device-type", default=None, choices=["gpu", "cpu", "all"], help="OpenCL device type to probe (default: all)")
     return parser
 
 
@@ -777,6 +983,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         output=args.output,
         allow_warn=args.allow_warn,
         strict=args.strict,
+        device_type=args.device_type,
     )
     verdict = profile["verdict"]
     print(

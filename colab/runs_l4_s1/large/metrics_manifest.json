@@ -1,0 +1,652 @@
+{
+  "schema_version": "1.0",
+  "sample_columns": [
+    "sample_id",
+    "workload",
+    "phase",
+    "timed",
+    "variant",
+    "git_ref",
+    "policy",
+    "algo",
+    "ranks",
+    "device",
+    "order_mode",
+    "repetition",
+    "aba_slot",
+    "seed",
+    "run_index",
+    "wall_time_s",
+    "loop_time_s",
+    "peak_step_time_s",
+    "migration_count",
+    "bytes_moved",
+    "migration_time_s",
+    "verification_status",
+    "verification_detail",
+    "exit_code"
+  ],
+  "sample_count": 72,
+  "discovery": {
+    "schema_version": "1.0",
+    "workloads": [
+      "his",
+      "ocean",
+      "lu",
+      "map",
+      "cardiac",
+      "kneighbor",
+      "leanmd"
+    ],
+    "metrics": [
+      "wall_time_s",
+      "loop_time_s",
+      "peak_step_time_s",
+      "migration_count",
+      "bytes_moved",
+      "migration_time_s",
+      "verification_status",
+      "verification_detail"
+    ],
+    "statuses": [
+      "available",
+      "derivable",
+      "unavailable"
+    ],
+    "per_workload": {
+      "his": {
+        "sample_count": 19,
+        "metrics": {
+          "wall_time_s": {
+            "status": "available",
+            "sources": [
+              "execution_report.run.wall_s",
+              "report_csv.#run.wall_s"
+            ]
+          },
+          "loop_time_s": {
+            "status": "unavailable",
+            "sources": []
+          },
+          "peak_step_time_s": {
+            "status": "derivable",
+            "sources": [
+              "execution_report.balancing.iteration_s",
+              "execution_report.intervals.wall_s_per_iteration",
+              "report_csv.#balance.iteration_s"
+            ]
+          },
+          "migration_count": {
+            "status": "available",
+            "sources": [
+              "execution_report.run.balancing_applied",
+              "report_csv.#balance.applied",
+              "report_csv.#run.applied_counts"
+            ]
+          },
+          "bytes_moved": {
+            "status": "available",
+            "sources": [
+              "execution_report.run.bytes_migrated",
+              "report_csv.#balance.bytes_moved",
+              "report_csv.#run.bytes_moved"
+            ]
+          },
+          "migration_time_s": {
+            "status": "available",
+            "sources": [
+              "execution_report.run.migration_s",
+              "report_csv.#balance.migration_s"
+            ]
+          },
+          "verification_status": {
+            "status": "derivable",
+            "sources": [
+              "execution_report.application.results",
+              "meta.json.exit_code"
+            ]
+          },
+          "verification_detail": {
+            "status": "derivable",
+            "sources": [
+              "execution_report.application.results",
+              "meta.json.exit_code"
+            ]
+          }
+        }
+      },
+      "ocean": {
+        "sample_count": 19,
+        "metrics": {
+          "wall_time_s": {
+            "status": "available",
+            "sources": [
+              "execution_report.run.wall_s",
+              "report_csv.#run.wall_s"
+            ]
+          },
+          "loop_time_s": {
+            "status": "unavailable",
+            "sources": []
+          },
+          "peak_step_time_s": {
+            "status": "derivable",
+            "sources": [
+              "execution_report.balancing.iteration_s",
+              "execution_report.intervals.wall_s_per_iteration",
+              "report_csv.#balance.iteration_s"
+            ]
+          },
+          "migration_count": {
+            "status": "available",
+            "sources": [
+              "execution_report.run.balancing_applied",
+              "report_csv.#balance.applied",
+              "report_csv.#run.applied_counts"
+            ]
+          },
+          "bytes_moved": {
+            "status": "available",
+            "sources": [
+              "execution_report.run.bytes_migrated",
+              "report_csv.#balance.bytes_moved",
+              "report_csv.#run.bytes_moved"
+            ]
+          },
+          "migration_time_s": {
+            "status": "available",
+            "sources": [
+              "execution_report.run.migration_s",
+              "report_csv.#balance.migration_s"
+            ]
+          },
+          "verification_status": {
+            "status": "derivable",
+            "sources": [
+              "execution_report.application.results",
+              "meta.json.exit_code"
+            ]
+          },
+          "verification_detail": {
+            "status": "derivable",
+            "sources": [
+              "execution_report.application.results",
+              "meta.json.exit_code"
+            ]
+          }
+        }
+      },
+      "lu": {
+        "sample_count": 19,
+        "metrics": {
+          "wall_time_s": {
+            "status": "available",
+            "sources": [
+              "execution_report.run.wall_s",
+              "report_csv.#run.wall_s"
+            ]
+          },
+          "loop_time_s": {
+            "status": "unavailable",
+            "sources": []
+          },
+          "peak_step_time_s": {
+            "status": "derivable",
+            "sources": [
+              "execution_report.balancing.iteration_s",
+              "execution_report.intervals.wall_s_per_iteration",
+              "report_csv.#balance.iteration_s"
+            ]
+          },
+          "migration_count": {
+            "status": "available",
+            "sources": [
+              "execution_report.run.balancing_applied",
+              "report_csv.#balance.applied",
+              "report_csv.#run.applied_counts"
+            ]
+          },
+          "bytes_moved": {
+            "status": "available",
+            "sources": [
+              "execution_report.run.bytes_migrated",
+              "report_csv.#balance.bytes_moved",
+              "report_csv.#run.bytes_moved"
+            ]
+          },
+          "migration_time_s": {
+            "status": "available",
+            "sources": [
+              "execution_report.run.migration_s",
+              "report_csv.#balance.migration_s"
+            ]
+          },
+          "verification_status": {
+            "status": "derivable",
+            "sources": [
+              "execution_report.application.results",
+              "meta.json.exit_code"
+            ]
+          },
+          "verification_detail": {
+            "status": "derivable",
+            "sources": [
+              "execution_report.application.results",
+              "meta.json.exit_code"
+            ]
+          }
+        }
+      },
+      "map": {
+        "sample_count": 19,
+        "metrics": {
+          "wall_time_s": {
+            "status": "available",
+            "sources": [
+              "execution_report.run.wall_s",
+              "report_csv.#run.wall_s"
+            ]
+          },
+          "loop_time_s": {
+            "status": "unavailable",
+            "sources": []
+          },
+          "peak_step_time_s": {
+            "status": "derivable",
+            "sources": [
+              "execution_report.balancing.iteration_s",
+              "execution_report.intervals.wall_s_per_iteration",
+              "report_csv.#balance.iteration_s"
+            ]
+          },
+          "migration_count": {
+            "status": "available",
+            "sources": [
+              "execution_report.run.balancing_applied",
+              "report_csv.#balance.applied",
+              "report_csv.#run.applied_counts"
+            ]
+          },
+          "bytes_moved": {
+            "status": "available",
+            "sources": [
+              "execution_report.run.bytes_migrated",
+              "report_csv.#balance.bytes_moved",
+              "report_csv.#run.bytes_moved"
+            ]
+          },
+          "migration_time_s": {
+            "status": "available",
+            "sources": [
+              "execution_report.run.migration_s",
+              "report_csv.#balance.migration_s"
+            ]
+          },
+          "verification_status": {
+            "status": "derivable",
+            "sources": [
+              "execution_report.application.results",
+              "meta.json.exit_code"
+            ]
+          },
+          "verification_detail": {
+            "status": "derivable",
+            "sources": [
+              "execution_report.application.results",
+              "meta.json.exit_code"
+            ]
+          }
+        }
+      },
+      "cardiac": {
+        "sample_count": 0,
+        "metrics": {
+          "wall_time_s": {
+            "status": "unavailable",
+            "sources": []
+          },
+          "loop_time_s": {
+            "status": "unavailable",
+            "sources": []
+          },
+          "peak_step_time_s": {
+            "status": "unavailable",
+            "sources": []
+          },
+          "migration_count": {
+            "status": "unavailable",
+            "sources": []
+          },
+          "bytes_moved": {
+            "status": "unavailable",
+            "sources": []
+          },
+          "migration_time_s": {
+            "status": "unavailable",
+            "sources": []
+          },
+          "verification_status": {
+            "status": "unavailable",
+            "sources": []
+          },
+          "verification_detail": {
+            "status": "unavailable",
+            "sources": []
+          }
+        }
+      },
+      "kneighbor": {
+        "sample_count": 0,
+        "metrics": {
+          "wall_time_s": {
+            "status": "unavailable",
+            "sources": []
+          },
+          "loop_time_s": {
+            "status": "unavailable",
+            "sources": []
+          },
+          "peak_step_time_s": {
+            "status": "unavailable",
+            "sources": []
+          },
+          "migration_count": {
+            "status": "unavailable",
+            "sources": []
+          },
+          "bytes_moved": {
+            "status": "unavailable",
+            "sources": []
+          },
+          "migration_time_s": {
+            "status": "unavailable",
+            "sources": []
+          },
+          "verification_status": {
+            "status": "unavailable",
+            "sources": []
+          },
+          "verification_detail": {
+            "status": "unavailable",
+            "sources": []
+          }
+        }
+      },
+      "leanmd": {
+        "sample_count": 0,
+        "metrics": {
+          "wall_time_s": {
+            "status": "unavailable",
+            "sources": []
+          },
+          "loop_time_s": {
+            "status": "unavailable",
+            "sources": []
+          },
+          "peak_step_time_s": {
+            "status": "unavailable",
+            "sources": []
+          },
+          "migration_count": {
+            "status": "unavailable",
+            "sources": []
+          },
+          "bytes_moved": {
+            "status": "unavailable",
+            "sources": []
+          },
+          "migration_time_s": {
+            "status": "unavailable",
+            "sources": []
+          },
+          "verification_status": {
+            "status": "unavailable",
+            "sources": []
+          },
+          "verification_detail": {
+            "status": "unavailable",
+            "sources": []
+          }
+        }
+      }
+    }
+  },
+  "missing_metrics": {
+    "by_sample": {
+      "his_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1": [
+        "loop_time_s"
+      ],
+      "his_np2_default_current_adaptive_r0_dynamic_threshold_B": [
+        "loop_time_s"
+      ],
+      "his_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2": [
+        "loop_time_s"
+      ],
+      "his_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1": [
+        "loop_time_s"
+      ],
+      "his_np2_default_current_adaptive_r0_dynamic_profiled_B": [
+        "loop_time_s"
+      ],
+      "his_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2": [
+        "loop_time_s"
+      ],
+      "his_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1": [
+        "loop_time_s"
+      ],
+      "his_np2_default_current_adaptive_r1_dynamic_threshold_B": [
+        "loop_time_s"
+      ],
+      "his_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2": [
+        "loop_time_s"
+      ],
+      "his_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1": [
+        "loop_time_s"
+      ],
+      "his_np2_default_current_adaptive_r1_dynamic_profiled_B": [
+        "loop_time_s"
+      ],
+      "his_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2": [
+        "loop_time_s"
+      ],
+      "his_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1": [
+        "loop_time_s"
+      ],
+      "his_np2_default_current_adaptive_r2_dynamic_threshold_B": [
+        "loop_time_s"
+      ],
+      "his_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2": [
+        "loop_time_s"
+      ],
+      "his_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1": [
+        "loop_time_s"
+      ],
+      "his_np2_default_current_adaptive_r2_dynamic_profiled_B": [
+        "loop_time_s"
+      ],
+      "his_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_adaptive_r0_dynamic_threshold_B": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_adaptive_r0_dynamic_profiled_B": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_adaptive_r1_dynamic_threshold_B": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_adaptive_r1_dynamic_profiled_B": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_adaptive_r2_dynamic_threshold_B": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_adaptive_r2_dynamic_profiled_B": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_adaptive_r0_dynamic_threshold_B": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_adaptive_r0_dynamic_profiled_B": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_adaptive_r1_dynamic_threshold_B": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_adaptive_r1_dynamic_profiled_B": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_adaptive_r2_dynamic_threshold_B": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_adaptive_r2_dynamic_profiled_B": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_adaptive_r0_dynamic_threshold_B": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_adaptive_r0_dynamic_profiled_B": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_adaptive_r1_dynamic_threshold_B": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_adaptive_r1_dynamic_profiled_B": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_adaptive_r2_dynamic_threshold_B": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_adaptive_r2_dynamic_profiled_B": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2": [
+        "loop_time_s"
+      ]
+    },
+    "by_workload": {
+      "cardiac": [],
+      "his": [
+        "loop_time_s"
+      ],
+      "kneighbor": [],
+      "leanmd": [],
+      "lu": [
+        "loop_time_s"
+      ],
+      "map": [
+        "loop_time_s"
+      ],
+      "ocean": [
+        "loop_time_s"
+      ]
+    }
+  },
+  "sample_csv": "/content/runs_large/comparative_samples.csv"
+}

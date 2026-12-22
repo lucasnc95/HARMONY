@@ -30,7 +30,7 @@ We adopt an optional Pre-Cluster Validation testbed located in the `colab/` dire
    - `colab/harmony_colab.ipynb`: Provides a self-contained notebook interface with a 1-click execution flow for developers to clone, bootstrap, build, and validate changes directly from GitHub.
 
 3. **Core Runtime Freeze**:
-   - The core runtime in `include/harmony/` and `src/` remains 100% frozen and untouched (baseline `28046720a6f2e1608dd0777a39a34dfbd59b0b08`, updated by `## Amendment (2026-12-20)` and `## Amendment (2026-12-21)` below). All validation scripts and notebook drivers operate purely as external callers.
+   - The core runtime in `include/harmony/` and `src/` remains 100% frozen and untouched (baseline `5136fa852dc3d71dac7b0367cb338e63d07eb174`, updated by `## Amendment (2026-12-20)`, `## Amendment (2026-12-21)`, and `## Amendment (2026-12-21 / Issue #44 & #45)` below). All validation scripts and notebook drivers operate purely as external callers.
 
 ## Consequences
 
@@ -56,6 +56,12 @@ Following completion of the authorized Layer 1 adaptive load-balancing runtime a
 
 Following PR #34 code-review Layer 1 fixes (`src/impl/balancing.cpp`, `src/impl/execution.cpp`) and regression tests (`tests/test_adaptive_balance.cpp`, `tests/test_migration_cost.cpp`):
 - Re-sealed the frozen runtime core baseline in this ADR to `28046720a6f2e1608dd0777a39a34dfbd59b0b08` (superseding `858432d9d1736fa9ebb52c6caf43fdb09f695580`).
+- All single-node Pre-Cluster Validation operational boundaries remain unchanged; multi-node PBS cluster performance and speedup claims remain **Unverified**.
+
+## Amendment (2026-12-21 / Issue #44 & #45)
+
+Following Issue #45 (granularity alignment in adaptive marginal elasticity guard):
+- Re-sealed the frozen runtime core baseline in this ADR to `5136fa852dc3d71dac7b0367cb338e63d07eb174` (superseding `ed80f6475e9309216ce236fb4b7efead0fc1b7d8` and `28046720a6f2e1608dd0777a39a34dfbd59b0b08`).
 - All single-node Pre-Cluster Validation operational boundaries remain unchanged; multi-node PBS cluster performance and speedup claims remain **Unverified**.
 
 ### Pre-Cluster Validation Scope Clarification (2026-12-21)

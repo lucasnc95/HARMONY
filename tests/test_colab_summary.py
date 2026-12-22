@@ -65,6 +65,71 @@ class TestColabSummaryStats(unittest.TestCase):
         self.assertIsNone(stats["min"])
         self.assertIsNone(stats["max"])
 
+    def test_extract_verification_checksum_only_is_unverified(self):
+        import comparative_summary as cs
+
+        status, detail = cs.classify_verification(
+            0, "", {"Checksum": "4960414f60b28783"}
+        )
+        self.assertEqual(status, "UNVERIFIED")
+        self.assertIn("Checksum=4960414f60b28783", detail)
+        self.assertIn("exit_code=0", detail)
+
+    def test_extract_verification_checksum_in_log_only_is_unverified(self):
+        import comparative_summary as cs
+
+        status, detail = cs.classify_verification(
+            0, "Completed. Checksum=f19aa7c0dbe33463", {}
+        )
+        self.assertEqual(status, "UNVERIFIED")
+        self.assertIn("Checksum=f19aa7c0dbe33463", detail)
+        self.assertIn("exit_code=0", detail)
+
+    def test_extract_verification_explicit_pass_is_pass(self):
+        import comparative_summary as cs
+
+        status, detail = cs.classify_verification(
+            0, "", {"Verification": "passed"}
+        )
+        self.assertEqual(status, "PASS")
+        self.assertIn("Verification=passed", detail)
+
+    def test_extract_verification_checksum_with_explicit_pass_is_pass(self):
+        import comparative_summary as cs
+
+        status, detail = cs.classify_verification(
+            0, "", {"Verification": "passed (sequential CPU reference)", "Checksum": "1234abcd"}
+        )
+        self.assertEqual(status, "PASS")
+        self.assertIn("Verification=passed", detail)
+        self.assertIn("Checksum=1234abcd", detail)
+
+    def test_extract_verification_failed_text_is_fail(self):
+        import comparative_summary as cs
+
+        status, detail = cs.classify_verification(
+            0, "", {"Verification": "FAILED (tolerance exceeded)", "Checksum": "1234abcd"}
+        )
+        self.assertEqual(status, "FAIL")
+
+    def test_extract_verification_exit_code_nonzero_is_fail(self):
+        import comparative_summary as cs
+
+        status, detail = cs.classify_verification(
+            1, "", {"Checksum": "1234abcd"}
+        )
+        self.assertEqual(status, "FAIL")
+        self.assertIn("exit_code=1", detail)
+
+    def test_extract_verification_missing_exit_metadata_is_unverified(self):
+        import comparative_summary as cs
+
+        status, detail = cs.classify_verification(
+            None, "", {}, missing_exit_detail="missing exit metadata"
+        )
+        self.assertEqual(status, "UNVERIFIED")
+        self.assertEqual(detail, "missing exit metadata")
+
 
 class _FixtureWriter:
     """Builds synthetic manifest + samples + projections fixtures in a temp dir."""

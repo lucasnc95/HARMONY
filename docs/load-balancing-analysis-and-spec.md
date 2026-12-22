@@ -4,7 +4,7 @@
 
 This specification documents empirical findings from the five multi-device paper benchmarks (`his`, `ocean`, `lu`, `map`, `cardiac`), catalogs structural failure hypotheses in the current HARMONY load-balancing model, records accepted and rejected improvement strategies with their mathematical and computational foundations, and defines strict **DO** and **DO NOT** engineering rules for future Layer 1 runtime evolution.
 
-> **Governance Boundary**: Per [`CODING_STANDARDS.md`](../CODING_STANDARDS.md) and [`docs/adr/0001-non-invasive-pbs-super-job.md`](./adr/0001-non-invasive-pbs-super-job.md), `include/harmony/` and `src/` remain 100% frozen against baseline `28046720a6f2e1608dd0777a39a34dfbd59b0b08` during Layer 2 evaluation. Implementing any runtime change specified here requires an explicit Layer 1 issue and ADR amendment; see [`docs/adr/0003-adaptive-load-balancing-design-constraints.md`](./adr/0003-adaptive-load-balancing-design-constraints.md).
+> **Governance Boundary**: Per [`CODING_STANDARDS.md`](../CODING_STANDARDS.md) and [`docs/adr/0001-non-invasive-pbs-super-job.md`](./adr/0001-non-invasive-pbs-super-job.md), `include/harmony/` and `src/` remain 100% frozen against baseline `5136fa852dc3d71dac7b0367cb338e63d07eb174` during Layer 2 evaluation. Implementing any runtime change specified here requires an explicit Layer 1 issue and ADR amendment; see [`docs/adr/0003-adaptive-load-balancing-design-constraints.md`](./adr/0003-adaptive-load-balancing-design-constraints.md).
 
 ---
 
@@ -208,3 +208,9 @@ When a Layer 1 runtime branch implements `S1`–`S5` and `S9`–`S10`, verificat
 3. **Ocean (`n1` and `n2`, 10,000 steps)**: Eliminates 1-node `dynamic_profiled` migration spam (`≤ 2` migrations post-warmup vs. `9`), eliminates the `SD = 18.07 s` `static_threshold` variance cliff (`SD ≤ 3.5 s`), and reduces `Opteron 6272` idle imbalance.
 4. **LU & Map (`n1` and `n2`, 1,000 steps)**: Zero spurious post-convergence migrations on 1 node and fewer synchronization stalls than fixed `interval = 100`, matching or improving `102.7 s` (`lu`) and `78.7 s` (`map`).
 5. **Automated Guardrails**: `bash tests/check_invariants.sh` (updated with the new authorized Layer 1 baseline commit and ADR amendment), `python3 scripts/check_markdown_links.py`, and `python3 scripts/documentation_freshness.py --target` all exit `0`.
+
+---
+
+## Amendment (2026-12-21 / Issue #44 & #45)
+
+- Following Issue #45 (granularity alignment, trailing-remainder handling, and sub-halo safety in the adaptive marginal elasticity guard, boundary cooldown, and last-partition halo pruning), the runtime core baseline is re-sealed at `5136fa852dc3d71dac7b0367cb338e63d07eb174` (superseding `ed80f6475e9309216ce236fb4b7efead0fc1b7d8` and `28046720a6f2e1608dd0777a39a34dfbd59b0b08`). Layer 2 harnesses (`job_harmony_super.pbs`, `benchmarks/`, `colab/`) MUST NOT modify `include/harmony/` or `src/` relative to this baseline.

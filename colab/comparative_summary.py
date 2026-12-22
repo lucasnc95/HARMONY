@@ -25,12 +25,14 @@ import subprocess
 import sys
 import time
 import uuid
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 COLAB_DIR = Path(__file__).resolve().parent
 REPO_ROOT = COLAB_DIR.parent
 if str(COLAB_DIR) not in sys.path:
     sys.path.insert(0, str(COLAB_DIR))
+
+from metrics_extract import classify_verification
 
 try:
     from visualize_validation import ADR_0002_BOUNDARY_NOTE
@@ -462,39 +464,54 @@ def _build_arm_list(
     return arms
 
 
+class OrderedArm(NamedTuple):
+    variant: str
+    git_ref: str
+    policy: str
+    aba_slot: str
+    pair_name: str
+
+
 def _order_arms_for_repetition(
     arms: Sequence[Tuple[str, str, str]],
     order: str,
     repetition: int,
-) -> List[Tuple[str, str, str, str]]:
-    """Return list of (variant, git_ref, policy, aba_slot) for one repetition."""
+) -> List[OrderedArm]:
+    """Return ordered arms for one repetition without dropping arms in A/B/A mode."""
     if order == "rotated":
         shift = repetition % len(arms)
         rotated = list(arms[shift:]) + list(arms[:shift])
-        return [(v, g, p, "") for v, g, p in rotated]
+        return [OrderedArm(v, g, p, "", "") for v, g, p in rotated]
 
     # Policy A/B/A Test ordering (distinct from GLOSSARY ERAD -> HWTOPOLB -> ERAD A/B/A):
-    # pair each baseline arm (A) with the target adaptive arm (B) as A1 -> B -> A2.
-    # If no adaptive arm is present, alternate the first two arms as A1 -> B -> A2.
+    # pair each baseline arm (A) with each target adaptive arm (B) as A1 -> B -> A2.
+    # If no adaptive arm is present, pair the first arm with each remaining arm as A1 -> B -> A2.
     adaptive_arms = [a for a in arms if a[2] == "adaptive"]
     baseline_arms = [a for a in arms if a[2] != "adaptive"]
     if adaptive_arms and baseline_arms:
-        b_arm = adaptive_arms[-1]
-        ordered: List[Tuple[str, str, str, str]] = []
+        ordered: List[OrderedArm] = []
+        multi_adaptive = len(adaptive_arms) > 1
         for a_arm in baseline_arms:
-            ordered.append((a_arm[0], a_arm[1], a_arm[2], "A1"))
-            ordered.append((b_arm[0], b_arm[1], b_arm[2], "B"))
-            ordered.append((a_arm[0], a_arm[1], a_arm[2], "A2"))
+            same_policy_count = sum(1 for x in baseline_arms if x[2] == a_arm[2])
+            a_label = f"{a_arm[0]}_{a_arm[2]}" if same_policy_count > 1 else a_arm[2]
+            for b_arm in adaptive_arms:
+                pair_name = f"{a_label}_vs_{b_arm[0]}" if multi_adaptive else a_label
+                ordered.append(OrderedArm(a_arm[0], a_arm[1], a_arm[2], "A1", pair_name))
+                ordered.append(OrderedArm(b_arm[0], b_arm[1], b_arm[2], "B", pair_name))
+                ordered.append(OrderedArm(a_arm[0], a_arm[1], a_arm[2], "A2", pair_name))
         return ordered
     if len(arms) >= 2:
-        a_arm, b_arm = arms[0], arms[1]
-        return [
-            (a_arm[0], a_arm[1], a_arm[2], "A1"),
-            (b_arm[0], b_arm[1], b_arm[2], "B"),
-            (a_arm[0], a_arm[1], a_arm[2], "A2"),
-        ]
+        ordered = []
+        a_arm = arms[0]
+        multi_target = len(arms) > 2
+        for b_arm in arms[1:]:
+            pair_name = f"{a_arm[2]}_vs_{b_arm[0]}_{b_arm[2]}" if multi_target else a_arm[2]
+            ordered.append(OrderedArm(a_arm[0], a_arm[1], a_arm[2], "A1", pair_name))
+            ordered.append(OrderedArm(b_arm[0], b_arm[1], b_arm[2], "B", pair_name))
+            ordered.append(OrderedArm(a_arm[0], a_arm[1], a_arm[2], "A2", pair_name))
+        return ordered
     a_arm = arms[0]
-    return [(a_arm[0], a_arm[1], a_arm[2], "A1")]
+    return [OrderedArm(a_arm[0], a_arm[1], a_arm[2], "A1", a_arm[2])]
 
 
 def build_comparative_manifest(
@@ -715,11 +732,15 @@ def build_comparative_manifest(
                 for rep in range(repetitions):
                     rep_seed = base_seed + rep
                     seq = _order_arms_for_repetition(arms, order, rep)
-                    for slot_idx, (variant, git_ref, policy, aba_slot) in enumerate(seq):
+                    for slot_idx, item in enumerate(seq):
+                        variant, git_ref, policy, aba_slot, pair_name = item
                         v_bin_dir = resolved_base_bin if variant == "baseline" else resolved_bin
                         v_ex_dir = resolved_base_examples if variant == "baseline" else resolved_examples
                         binary, kind = _resolve_binary(workload, v_bin_dir, v_ex_dir)
-                        suffix = f"_{aba_slot}" if aba_slot else f"_s{slot_idx}"
+                        if aba_slot:
+                            suffix = f"_{pair_name}_{aba_slot}" if pair_name else f"_{aba_slot}"
+                        else:
+                            suffix = f"_s{slot_idx}"
                         sample_id = f"{workload}_np{np_val}_{algo}_{variant}_{policy}_r{rep}{suffix}"
                         s_dir = runs_path / "samples" / sample_id
                         cmd, artifacts = _build_command(
@@ -768,6 +789,19 @@ def build_comparative_manifest(
                             "artifacts": artifacts,
                         })
                         run_index += 1
+
+    # Uniqueness validation during planning to prevent duplicate sample_ids or output dirs.
+    seen_sample_ids = set()
+    seen_sample_dirs = set()
+    for s in samples:
+        sid = s["sample_id"]
+        if sid in seen_sample_ids:
+            raise ValueError(f"Duplicate sample_id detected in planned execution specs: {sid}")
+        seen_sample_ids.add(sid)
+        sdir = s["sample_dir"]
+        if sdir in seen_sample_dirs:
+            raise ValueError(f"Duplicate sample_dir detected in planned execution specs: {sdir}")
+        seen_sample_dirs.add(sdir)
 
     # Session / resume gate fields.
     session = {
@@ -1037,29 +1071,6 @@ def parse_benchmark_step_csv(path: Path) -> Dict[str, Any]:
     }
 
 
-def _extract_verification(
-    exit_code: Optional[int],
-    log_text: str,
-    app_results: Dict[str, Any],
-) -> Tuple[str, str]:
-    """Classify numerical verification status as PASS, FAIL, or UNVERIFIED."""
-    details: List[str] = []
-    for key in ("Verification", "Checksum", "Conduction velocity", "Activated cells"):
-        if key in app_results and app_results[key] not in (None, ""):
-            details.append(f"{key}={app_results[key]}")
-
-    ver_text = str(app_results.get("Verification", ""))
-    if exit_code is not None and exit_code != 0:
-        return "FAIL", f"exit_code={exit_code}" + (f"; {'; '.join(details)}" if details else "")
-    if "FAILED" in ver_text or "failed" in ver_text.lower():
-        return "FAIL", "; ".join(details) if details else ver_text
-    if re.search(r"verification failed|non-finite|\bnan detected\b", log_text, re.IGNORECASE):
-        return "FAIL", "log reported verification failure or non-finite value"
-    if exit_code == 0:
-        return "PASS", "; ".join(details) if details else "exit_code=0"
-    return "UNVERIFIED", "missing exit metadata"
-
-
 def _compute_stats(values: Sequence[float]) -> Dict[str, Any]:
     if not values:
         return {"count": 0, "median": None, "min": None, "max": None}
@@ -1302,10 +1313,11 @@ def aggregate_comparative_results(runs_dir: Any) -> Dict[str, Any]:
         loop_match = re.search(r"loop_time_s\s*[=:]\s*([0-9.eE+-]+)", log_text)
         loop_time_s = _safe_float(loop_match.group(1)) if loop_match else None
 
-        ver_status, ver_detail = _extract_verification(
+        ver_status, ver_detail = classify_verification(
             exit_code,
             log_text,
             exec_data.get("application_results") or {},
+            missing_exit_detail="missing exit metadata",
         )
 
         records.append({
