@@ -1718,7 +1718,12 @@ bool Runtime::Impl::propose_adaptive_division(std::vector<DevicePartition>& new_
                 estimate_iteration_times(times, partitions_, pruned_parts, record.window_iterations,
                                          t_now, t_pruned, &effective_capacities);
                 const double compute_gain = std::max(0.0, t_pruned - t_kept);
-                if (split_overhead > compute_gain) {
+                const bool sub_halo =
+                    (max_halo_elems > 0 &&
+                     ((total_elems > 0 &&
+                       shares[idx] * static_cast<double>(total_elems) < static_cast<double>(max_halo_elems)) ||
+                      (kept_parts.size() == n && kept_parts[idx].element_count < max_halo_elems)));
+                if (sub_halo || split_overhead > compute_gain) {
                     shares = std::move(pruned_shares);
                     pruned_any = true;
                     --active_count;

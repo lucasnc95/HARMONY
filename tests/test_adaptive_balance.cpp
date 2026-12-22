@@ -1235,6 +1235,54 @@ void test_pruning_keeps_at_least_one_active_device(int argc, char** argv) {
               << report.balance[0].elements_after[1] << ")\n";
 }
 
+void test_sub_halo_device_pruned_despite_slow_kernel_compute_gain(int argc, char** argv) {
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    rt.set_simulated_devices_count(2);
+
+    // Slow kernel with large halo width: dev 1 share (~0.05) exceeds s_min=0.02 and
+    // compute_gain >> split_overhead, yet 0.05 * 4096 = 205 < kHaloWidth (512).
+    // propose_adaptive_division must prune dev 1 directly rather than emitting a
+    // sub-halo partition and forcing an emergency rebalance_to() in execute().
+    constexpr std::size_t kElems = 4096;
+    constexpr std::size_t kHaloWidth = 512;
+    rt.set_partition({kElems, 1, sizeof(float), 1});
+    auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::adaptive;
+    policy.warmup = 5;
+    policy.total_iterations = 200;
+
+    auto step = rt.step("adaptive_prune_sub_halo_slow_kernel")
+                    .with_balance(policy)
+                    .with_halo_exchange({kHaloWidth, {field}})
+                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                    .build();
+
+    rt.start_timing();
+    // Cap ratio ~19:1 on a very slow kernel (t_0 = 0.05 s/it, t_1 = 0.95 s/it):
+    // compute_gain (~47 ms/it) >> halo split overhead (~0.1 ms), but 205 < 512 halo.
+    rt.set_simulated_times({0.250, 4.750});
+    for (int it = 1; it <= 5; ++it) rt.execute(step);
+    rt.stop_timing();
+
+    const auto report = rt.timing_report();
+    assert(report.balance.size() == 1);
+    assert(report.balance[0].applied);
+    assert(report.balance[0].policy == "adaptive");
+    assert(report.balance[0].elements_after[0] == kElems);
+    assert(report.balance[0].elements_after[1] == 0);
+    assert(report.balance[0].reason.find("pruned dev 1") != std::string::npos);
+    assert_vector_equal_across_ranks(report.balance[0].elements_after, rt.communicator());
+
+    std::cout << "  [prune_sub_halo_slow_kernel] OK (parts: "
+              << report.balance[0].elements_after[0] << ", "
+              << report.balance[0].elements_after[1] << " | "
+              << report.balance[0].reason << ")\n";
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1262,6 +1310,7 @@ int main(int argc, char** argv) {
     test_sub_threshold_pruning_halo_validity_and_readmission(argc, argv);
     test_sub_threshold_device_kept_when_compute_outweighs_overhead(argc, argv);
     test_pruning_keeps_at_least_one_active_device(argc, argv);
+    test_sub_halo_device_pruned_despite_slow_kernel_compute_gain(argc, argv);
 
     if (rank == 0) {
         std::cout << "[PASS] test_adaptive_balance\n";
