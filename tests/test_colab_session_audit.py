@@ -813,6 +813,28 @@ class TestReviewRegressions(unittest.TestCase):
         self.assertEqual(verdict_p05, "WARN")
         self.assertTrue(any("median/p05" in r for r in reasons_p05), reasons_p05)
 
+        # Writing the collapsed profile must emit strict RFC 8259 JSON (no Infinity/NaN).
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            inv_path = td_path / "inventory.json"
+            micro_path = td_path / "micro.json"
+            out_path = td_path / "session_profile.json"
+            inv_path.write_text(json.dumps(inv), encoding="utf-8")
+            micro_path.write_text(json.dumps(micro_collapse), encoding="utf-8")
+            sa.run_audit(
+                output=str(out_path),
+                inventory_json=str(inv_path),
+                microbench_json=str(micro_path),
+            )
+            raw_json = out_path.read_text(encoding="utf-8")
+
+            def _reject_nonfinite(token: str) -> None:
+                raise ValueError(f"Invalid non-finite JSON token: {token}")
+
+            parsed = json.loads(raw_json, parse_constant=_reject_nonfinite)
+            self.assertIsNone(parsed["heuristics"]["HEURISTIC_OBSERVED_MAX_DRIFT_RATIO"])
+            self.assertEqual(parsed["verdict"]["raw_verdict"], "WARN")
+
     def test_gpu_and_cpu_dual_probe_ingestion_and_warn(self):
         """Issue #51: Dual GPU+CPU microbenchmark records CPU stats and checks CPU stability."""
         inv = _base_inventory()

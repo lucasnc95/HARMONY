@@ -277,7 +277,10 @@ def _named_heuristics(
             ratio = _drift_ratio(samples)
             if ratio is not None:
                 drift_values.append(ratio)
-    heuristics["HEURISTIC_OBSERVED_MAX_DRIFT_RATIO"] = float(max(drift_values, default=1.0))
+    max_drift = max(drift_values, default=1.0)
+    heuristics["HEURISTIC_OBSERVED_MAX_DRIFT_RATIO"] = (
+        float(max_drift) if math.isfinite(max_drift) else None
+    )
 
     cpu_avail, cpu_block, _ = _cpu_probe_block(microbenchmarks)
     heuristics["HEURISTIC_CPU_PROBE_AVAILABLE"] = bool(cpu_avail)
@@ -297,7 +300,10 @@ def _named_heuristics(
                 if ratio is not None:
                     cpu_drifts.append(ratio)
         heuristics["HEURISTIC_CPU_OBSERVED_MAX_CV"] = float(cpu_max_cv)
-        heuristics["HEURISTIC_CPU_OBSERVED_MAX_DRIFT_RATIO"] = float(max(cpu_drifts, default=1.0))
+        cpu_max_drift = max(cpu_drifts, default=1.0)
+        heuristics["HEURISTIC_CPU_OBSERVED_MAX_DRIFT_RATIO"] = (
+            float(cpu_max_drift) if math.isfinite(cpu_max_drift) else None
+        )
 
     heuristics["HEURISTIC_WARN_CV"] = HEURISTIC_WARN_CV
     heuristics["HEURISTIC_WARN_DRIFT_RATIO"] = HEURISTIC_WARN_DRIFT_RATIO
@@ -958,7 +964,10 @@ def run_audit(
     )
     profile["output_path"] = str(out_path.resolve())
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(profile, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    out_path.write_text(
+        json.dumps(profile, indent=2, sort_keys=True, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
     return profile
 
 
