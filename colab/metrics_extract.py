@@ -427,10 +427,8 @@ def classify_verification(
     has_explicit_pass = bool(re.search(r"\b(pass|passed)\b", verification_text, re.IGNORECASE)) or bool(
         re.search(r"\bverification\s*[:=]?\s*pass(ed)?\b", log_text, re.IGNORECASE)
     )
-    if has_checksum and not has_explicit_pass:
-        return "UNVERIFIED", "; ".join(detail_parts) if detail_parts else "checksum without verified baseline"
-    if verification_text and not has_explicit_pass:
-        return "UNVERIFIED", "; ".join(detail_parts) if detail_parts else verification_text
+    if (has_checksum or bool(results)) and not has_explicit_pass:
+        return "UNVERIFIED", "; ".join(detail_parts) if detail_parts else "no quantitative verification result"
     if exit_code == 0:
         return "PASS", "; ".join(detail_parts) if detail_parts else "exit_code=0"
     if detail_parts:

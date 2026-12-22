@@ -485,6 +485,22 @@ class TestMetricsVerification(unittest.TestCase):
         self.assertIn("Checksum=707278a6b26de0e3", detail)
         self.assertIn("exit_code=0", detail)
 
+    def test_results_without_verification_key_is_unverified(self):
+        import metrics_extract as me
+
+        exec_report = {
+            "application": {
+                "results": {
+                    "Activated cells": "100.0 %",
+                    "Conduction velocity": "0.51 m/s",
+                }
+            }
+        }
+        status, detail = me._verification(exec_report, "", 0)
+        self.assertEqual(status, "UNVERIFIED")
+        self.assertIn("Conduction velocity=0.51 m/s", detail)
+        self.assertIn("exit_code=0", detail)
+
     def test_explicit_pass_is_pass(self):
         import metrics_extract as me
 
