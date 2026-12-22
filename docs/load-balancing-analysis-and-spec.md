@@ -4,7 +4,7 @@
 
 This specification documents empirical findings from the five multi-device paper benchmarks (`his`, `ocean`, `lu`, `map`, `cardiac`), catalogs structural failure hypotheses in the current HARMONY load-balancing model, records accepted and rejected improvement strategies with their mathematical and computational foundations, and defines strict **DO** and **DO NOT** engineering rules for future Layer 1 runtime evolution.
 
-> **Governance Boundary**: Per [`CODING_STANDARDS.md`](../CODING_STANDARDS.md) and [`docs/adr/0001-non-invasive-pbs-super-job.md`](./adr/0001-non-invasive-pbs-super-job.md), `include/harmony/` and `src/` remain 100% frozen against baseline `1d7e12351624309bc85dd8e4d60833620c0cc66f` during Layer 2 evaluation. Implementing any runtime change specified here requires an explicit Layer 1 issue and ADR amendment; see [`docs/adr/0003-adaptive-load-balancing-design-constraints.md`](./adr/0003-adaptive-load-balancing-design-constraints.md).
+> **Governance Boundary**: Per [`CODING_STANDARDS.md`](../CODING_STANDARDS.md) and [`docs/adr/0001-non-invasive-pbs-super-job.md`](./adr/0001-non-invasive-pbs-super-job.md), `include/harmony/` and `src/` remain 100% frozen against baseline `5136fa852dc3d71dac7b0367cb338e63d07eb174` during Layer 2 evaluation. Implementing any runtime change specified here requires an explicit Layer 1 issue and ADR amendment; see [`docs/adr/0003-adaptive-load-balancing-design-constraints.md`](./adr/0003-adaptive-load-balancing-design-constraints.md).
 
 ---
 
@@ -213,4 +213,4 @@ When a Layer 1 runtime branch implements `S1`–`S5` and `S9`–`S10`, verificat
 
 ## Amendment (2026-12-21 / Issue #44 & #45)
 
-- Following Issue #45 (granularity alignment, trailing-remainder handling, and sub-halo safety in the adaptive marginal elasticity guard, boundary cooldown, and last-partition halo pruning), the runtime core baseline is re-sealed at `1d7e12351624309bc85dd8e4d60833620c0cc66f` (superseding `ed80f6475e9309216ce236fb4b7efead0fc1b7d8` and `28046720a6f2e1608dd0777a39a34dfbd59b0b08`). Layer 2 harnesses (`job_harmony_super.pbs`, `benchmarks/`, `colab/`) MUST NOT modify `include/harmony/` or `src/` relative to this baseline.
+- Following Issue #45 (granularity alignment, trailing-remainder handling, and sub-halo safety in the adaptive marginal elasticity guard, boundary cooldown, and last-partition halo pruning), the runtime core baseline is re-sealed at `5136fa852dc3d71dac7b0367cb338e63d07eb174` (superseding `ed80f6475e9309216ce236fb4b7efead0fc1b7d8` and `28046720a6f2e1608dd0777a39a34dfbd59b0b08`). Layer 2 harnesses (`job_harmony_super.pbs`, `benchmarks/`, `colab/`) MUST NOT modify `include/harmony/` or `src/` relative to this baseline.
