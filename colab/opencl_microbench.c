@@ -225,7 +225,12 @@ static void run_device_probe(cl_platform_id plat, cl_device_id dev, int is_gpu,
     int tmp_fd = -1;
 
     cl_int err = CL_SUCCESS;
-    ctx = clCreateContext(NULL, 1, &dev, NULL, NULL, &err);
+    const cl_context_properties ctx_props[3] = {
+        CL_CONTEXT_PLATFORM,
+        (cl_context_properties)plat,
+        0,
+    };
+    ctx = clCreateContext(plat ? ctx_props : NULL, 1, &dev, NULL, NULL, &err);
     if (!ctx || err != CL_SUCCESS) {
         set_probe_error(res, "clCreateContext failed");
         goto cleanup;
