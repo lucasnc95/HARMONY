@@ -842,6 +842,77 @@ void test_elasticity_halo_clamp_reports_froze_when_full_count_kept(int argc, cha
     std::cout << "  [elasticity_halo_froze] OK (" << report.balance[1].reason << ")\n";
 }
 
+void test_elasticity_donor_subtraction_avoids_sub_halo_partition(int argc, char** argv) {
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    rt.set_simulated_devices_count(4);
+
+    // kGran=18, kHalo=72: at check 1 dev 0 shrinks (900 -> ~702), dev 1 is pruned to 0,
+    // dev 2 grows, and dev 3 grows. At check 2 dev 0 is frozen by the elasticity guard
+    // while dev 3 shrinks unclamped, dev 1 re-admits just above kHalo (~90), and dev 2
+    // grows; donor subtraction from dev 1 must not shrink dev 1 into (0, kHalo).
+    constexpr std::size_t kGran = 18;
+    constexpr std::size_t kHalo = 72;
+    constexpr std::size_t kElems = 3600; // 200 * 18
+    rt.set_partition({kElems, 1, sizeof(float), kGran});
+    auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::adaptive;
+    policy.warmup = 5;
+    policy.total_iterations = 200;
+
+    auto step = rt.step("adaptive_elasticity_donor_halo")
+                    .with_balance(policy)
+                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                    .with_halo_exchange({kHalo, {field}})
+                    .build();
+
+    rt.start_timing();
+    // Check 1 (it=5, W=5): dev 1 pruned (cached cap 3k); dev 0 shrinks (900 -> ~702);
+    // dev 2 and dev 3 grow. Max step time is 0.300 s/it (rollback limit 0.345 s/it).
+    rt.set_simulated_times({0.025, 1.500, 0.010, 0.015});
+    for (int it = 1; it <= 5; ++it) rt.execute(step);
+
+    const auto after_1 = rt.partitions();
+    assert(after_1[1].element_count == 0);
+    assert(after_1[0].element_count < 900);
+
+    // Check 2 (it=15, W=10): dev 0 and dev 3 degrade heavily (while staying <= 0.345 s/it
+    // to avoid circuit-breaker rollback) and dev 2 slows moderately; dev 1 re-admits (~90)
+    // and dev 0 freezes via elasticity guard.
+    const double t0 = 10.0 * static_cast<double>(after_1[0].element_count) / 3500.0;
+    const double t2 = 10.0 * static_cast<double>(after_1[2].element_count) / 70000.0;
+    const double t3 = 10.0 * static_cast<double>(after_1[3].element_count) / 3500.0;
+    rt.set_simulated_times({t0, 0.0, t2, t3});
+    for (int it = 6; it <= 15; ++it) rt.execute(step);
+    rt.stop_timing();
+
+    const auto report = rt.timing_report();
+    assert(report.balance.size() == 2);
+    assert(report.balance[1].iteration == 15);
+    assert(report.balance[1].applied);
+    assert(report.balance[1].reason.find("elasticity guard") != std::string::npos);
+
+    const auto& parts = rt.partitions();
+    assert(parts[1].element_count >= kHalo);
+    std::size_t total = 0;
+    for (const auto& p : parts) {
+        assert(p.global_offset % kGran == 0);
+        assert(p.element_count % kGran == 0);
+        assert(p.element_count == 0 || p.element_count >= kHalo);
+        total += p.element_count;
+    }
+    assert(total == kElems);
+    assert_vector_equal_across_ranks(report.balance[1].elements_after, rt.communicator());
+
+    std::cout << "  [elasticity_donor_halo] OK (parts="
+              << parts[0].element_count << "," << parts[1].element_count << ","
+              << parts[2].element_count << "," << parts[3].element_count
+              << " | " << report.balance[1].reason << ")\n";
+}
+
 void test_uniform_workload_elasticity_unaffected(int argc, char** argv) {
     auto rt = harmony::Runtime::create(argc, argv);
     rt.set_verbose(false);
@@ -1185,6 +1256,7 @@ int main(int argc, char** argv) {
     test_marginal_elasticity_guard_handles_trailing_remainder_and_halo(argc, argv);
     test_halo_prune_last_partition_with_trailing_remainder(argc, argv);
     test_elasticity_halo_clamp_reports_froze_when_full_count_kept(argc, argv);
+    test_elasticity_donor_subtraction_avoids_sub_halo_partition(argc, argv);
     test_uniform_workload_elasticity_unaffected(argc, argv);
     test_post_warmup_under_relaxation_damping(argc, argv);
     test_sub_threshold_pruning_halo_validity_and_readmission(argc, argv);

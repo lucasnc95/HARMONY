@@ -1312,6 +1312,12 @@ bool apply_marginal_elasticity_guard(const std::vector<DevicePartition>& old_par
             if (raw_surplus[j] >= rem_needed &&
                 new_parts[j].element_count >= rem_needed &&
                 ((new_parts[j].element_count - rem_needed) % gran) == 0) {
+                const std::size_t after_rem = new_parts[j].element_count - rem_needed;
+                if (max_halo_width > 0 && old_parts[j].element_count < max_halo_width &&
+                    after_rem > 0 && after_rem < max_halo_width &&
+                    !(old_parts[j].element_count == 0 && after_rem == remaining - rem_needed)) {
+                    continue;
+                }
                 taken[j] = rem_needed;
                 raw_surplus[j] -= rem_needed;
                 remaining -= rem_needed;
@@ -1322,37 +1328,70 @@ bool apply_marginal_elasticity_guard(const std::vector<DevicePartition>& old_par
         if (!rem_matched) return false;
     }
 
+    // Cap aligned donor surplus for previously sub-halo/pruned donors so
+    // proportional subtraction does not create a new sub-halo micro-partition.
     std::size_t total_surplus = 0;
     for (std::size_t j = 0; j < n; ++j) {
         if (raw_surplus[j] == 0) continue;
-        surplus[j] = (raw_surplus[j] / gran) * gran;
+        std::size_t safe_raw = raw_surplus[j];
+        if (max_halo_width > 0 && old_parts[j].element_count < max_halo_width) {
+            const std::size_t after_rem = new_parts[j].element_count - taken[j];
+            const std::size_t keep_margin =
+                (after_rem > max_halo_width) ? (after_rem - max_halo_width) : 0;
+            safe_raw = std::min(safe_raw, keep_margin);
+        }
+        surplus[j] = (safe_raw / gran) * gran;
         total_surplus += surplus[j];
     }
-    if (total_surplus < remaining) return false;
 
-    const std::size_t aligned_deficit = remaining;
-    for (std::size_t j = 0; j < n; ++j) {
-        if (surplus[j] == 0) continue;
-        const double share = static_cast<double>(surplus[j]) / static_cast<double>(total_surplus);
-        std::size_t take = std::min(
-            surplus[j], static_cast<std::size_t>(std::floor(share * static_cast<double>(aligned_deficit))));
-        take = (take / gran) * gran;
-        taken[j] += take;
-        remaining -= take;
+    if (total_surplus > 0) {
+        const std::size_t aligned_deficit = remaining;
+        for (std::size_t j = 0; j < n; ++j) {
+            if (surplus[j] == 0) continue;
+            const double share = static_cast<double>(surplus[j]) / static_cast<double>(total_surplus);
+            std::size_t take = std::min(
+                surplus[j], static_cast<std::size_t>(std::floor(share * static_cast<double>(aligned_deficit))));
+            take = (take / gran) * gran;
+            taken[j] += take;
+            remaining -= take;
+        }
+        for (std::size_t j = 0; j < n && remaining > 0; ++j) {
+            const std::size_t rem_taken = taken[j] % gran;
+            const std::size_t aligned_taken = taken[j] - rem_taken;
+            if (aligned_taken < surplus[j]) {
+                const std::size_t donor_extra = surplus[j] - aligned_taken;
+                std::size_t extra = std::min(remaining, donor_extra);
+                extra = (extra / gran) * gran;
+                taken[j] += extra;
+                remaining -= extra;
+            }
+        }
     }
+
+    // If remaining > 0, allow completely emptying a previously pruned donor
+    // back to 0 elements (avoiding any intermediate sub-halo size).
     for (std::size_t j = 0; j < n && remaining > 0; ++j) {
-        const std::size_t rem_taken = taken[j] % gran;
-        const std::size_t aligned_taken = taken[j] - rem_taken;
-        if (aligned_taken < surplus[j]) {
-            const std::size_t donor_extra = surplus[j] - aligned_taken;
-            std::size_t extra = std::min(remaining, donor_extra);
-            extra = (extra / gran) * gran;
-            taken[j] += extra;
-            remaining -= extra;
+        if (clamped[j] || old_parts[j].element_count != 0) continue;
+        if (new_parts[j].element_count <= taken[j]) continue;
+        const std::size_t left = new_parts[j].element_count - taken[j];
+        if (left <= remaining && (left % gran) == 0) {
+            taken[j] = new_parts[j].element_count;
+            remaining -= left;
         }
     }
 
     if (remaining != 0) return false;
+
+    if (max_halo_width > 0) {
+        for (std::size_t i = 0; i < n; ++i) {
+            const std::size_t final_cnt =
+                clamped[i] ? target_counts[i] : (new_parts[i].element_count - taken[i]);
+            if (final_cnt > 0 && final_cnt < max_halo_width &&
+                (old_parts[i].element_count == 0 || old_parts[i].element_count >= max_halo_width)) {
+                return false;
+            }
+        }
+    }
 
     std::size_t offset = 0;
     for (std::size_t i = 0; i < n; ++i) {
