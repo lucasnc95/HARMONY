@@ -1276,7 +1276,7 @@ bool apply_marginal_elasticity_guard(const std::vector<DevicePartition>& old_par
         clamped[i] = true;
         target_counts[i] = min_target;
         deficit += (min_target - new_parts[i].element_count);
-        if (allowed_drop > 0) all_frozen = false;
+        if (min_target < n_cur) all_frozen = false;
         if (first_dev < 0) {
             first_dev = static_cast<int>(i);
             first_e = (elasticity == 0.0) ? 0.0 : elasticity;

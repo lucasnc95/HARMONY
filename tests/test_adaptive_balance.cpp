@@ -791,6 +791,57 @@ void test_halo_prune_last_partition_with_trailing_remainder(int argc, char** arg
               << parts[0].element_count << "," << parts[1].element_count << ")\n";
 }
 
+void test_elasticity_halo_clamp_reports_froze_when_full_count_kept(int argc, char** argv) {
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    rt.set_simulated_devices_count(2);
+
+    // kGran=18, kHalo=108: when dev 1 is at n_cur=108 and proposed to be pruned to 0
+    // with E_1 ~= 0.18, allowed_drop=18 would shrink below halo (90 < 108), so halo
+    // clamping keeps all 108 elements and must report "froze" rather than "damped".
+    constexpr std::size_t kGran = 18;
+    constexpr std::size_t kHalo = 108;
+    constexpr std::size_t kElems = 3240; // 180 * 18
+    rt.set_partition({kElems, 1, sizeof(float), kGran});
+    auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::adaptive;
+    policy.warmup = 5;
+    policy.total_iterations = 200;
+
+    auto step = rt.step("adaptive_elasticity_halo_froze")
+                    .with_balance(policy)
+                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                    .with_halo_exchange({kHalo, {field}})
+                    .build();
+
+    rt.start_timing();
+    // Check 1 (it=5, W=5): shrink dev 1 from 1620 down to ~108 (ratio ~29:1).
+    rt.set_simulated_times({0.005, 0.145});
+    for (int it = 1; it <= 5; ++it) rt.execute(step);
+
+    const auto after_1 = rt.partitions();
+    assert(after_1[1].element_count == kHalo);
+
+    // Check 2 (it=15, W=10): dev 1 shrunk ~93.3% (1620 -> 108); time drops ~16.8%
+    // (0.029 -> 0.0241 s/it -> E_1 ~= 0.18 < 0.20, lambda * 108 ~= 19 -> allowed_drop=18),
+    // while dev 0 gets 100x faster so dev 1 is proposed for pruning to 0.
+    rt.set_simulated_times({0.0002, 0.241});
+    for (int it = 6; it <= 15; ++it) rt.execute(step);
+    rt.stop_timing();
+
+    const auto report = rt.timing_report();
+    assert(report.balance.size() == 2);
+    assert(report.balance[1].iteration == 15);
+    assert(!report.balance[1].applied);
+    assert(report.balance[1].elements_after == report.balance[1].elements_before);
+    assert(report.balance[1].reason.find("elasticity guard froze") != std::string::npos);
+
+    std::cout << "  [elasticity_halo_froze] OK (" << report.balance[1].reason << ")\n";
+}
+
 void test_uniform_workload_elasticity_unaffected(int argc, char** argv) {
     auto rt = harmony::Runtime::create(argc, argv);
     rt.set_verbose(false);
@@ -1133,6 +1184,7 @@ int main(int argc, char** argv) {
     test_marginal_elasticity_guard_preserves_granularity_alignment(argc, argv);
     test_marginal_elasticity_guard_handles_trailing_remainder_and_halo(argc, argv);
     test_halo_prune_last_partition_with_trailing_remainder(argc, argv);
+    test_elasticity_halo_clamp_reports_froze_when_full_count_kept(argc, argv);
     test_uniform_workload_elasticity_unaffected(argc, argv);
     test_post_warmup_under_relaxation_damping(argc, argv);
     test_sub_threshold_pruning_halo_validity_and_readmission(argc, argv);
