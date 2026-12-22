@@ -1122,6 +1122,17 @@ void record_boundary_cooldown(const std::vector<DevicePartition>& from_parts,
     }
 }
 
+// Returns the maximum active halo width across HaloSpecs with at least one field.
+std::size_t max_halo_width_from_specs(const std::vector<HaloSpec>& halos) {
+    std::size_t width = 0;
+    for (const HaloSpec& hs : halos) {
+        if (!hs.fields.empty() && hs.width_elements > width) {
+            width = hs.width_elements;
+        }
+    }
+    return width;
+}
+
 // Clamps boundaries whose active directional cooldown opposes the proposed move.
 // If clamping breaks strict ordering of cuts or introduces a new sub-halo
 // micro-partition, reverts the proposal to old_parts.
@@ -1664,12 +1675,7 @@ bool Runtime::Impl::propose_adaptive_division(std::vector<DevicePartition>& new_
         if (active_count < n) pruned_any = true;
 
         if (n >= 2 && active_count > 1) {
-            std::size_t max_halo_elems = 0;
-            for (const HaloSpec& hs : halos) {
-                if (!hs.fields.empty() && hs.width_elements > max_halo_elems) {
-                    max_halo_elems = hs.width_elements;
-                }
-            }
+            const std::size_t max_halo_elems = max_halo_width_from_specs(halos);
             const std::size_t total_elems = partition_->global_elements;
             std::vector<std::size_t> candidates;
             for (std::size_t i = 0; i < n; ++i) {
@@ -1886,12 +1892,7 @@ bool Runtime::Impl::maybe_rebalance_adaptive(const std::vector<FieldHandle>& req
         return false;
     }
 
-    std::size_t max_halo_width = 0;
-    for (const HaloSpec& hs : halos) {
-        if (!hs.fields.empty() && hs.width_elements > max_halo_width) {
-            max_halo_width = hs.width_elements;
-        }
-    }
+    const std::size_t max_halo_width = max_halo_width_from_specs(halos);
 
     const std::vector<DevicePartition> old_parts = partitions_;
     std::string guard_note;
