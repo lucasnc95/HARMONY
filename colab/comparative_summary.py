@@ -1071,20 +1071,6 @@ def parse_benchmark_step_csv(path: Path) -> Dict[str, Any]:
     }
 
 
-def _extract_verification(
-    exit_code: Optional[int],
-    log_text: str,
-    app_results: Dict[str, Any],
-) -> Tuple[str, str]:
-    """Classify numerical verification status as PASS, FAIL, or UNVERIFIED."""
-    return classify_verification(
-        exit_code,
-        log_text,
-        app_results,
-        missing_exit_detail="missing exit metadata",
-    )
-
-
 def _compute_stats(values: Sequence[float]) -> Dict[str, Any]:
     if not values:
         return {"count": 0, "median": None, "min": None, "max": None}
@@ -1327,10 +1313,11 @@ def aggregate_comparative_results(runs_dir: Any) -> Dict[str, Any]:
         loop_match = re.search(r"loop_time_s\s*[=:]\s*([0-9.eE+-]+)", log_text)
         loop_time_s = _safe_float(loop_match.group(1)) if loop_match else None
 
-        ver_status, ver_detail = _extract_verification(
+        ver_status, ver_detail = classify_verification(
             exit_code,
             log_text,
             exec_data.get("application_results") or {},
+            missing_exit_detail="missing exit metadata",
         )
 
         records.append({
