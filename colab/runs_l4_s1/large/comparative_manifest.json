@@ -1,27 +1,27 @@
 {
   "schema_version": "1.0",
-  "run_id": "run-1797876322-933aa5df",
+  "run_id": "run-1797955302-19a5992b",
   "mode": "full",
   "environment_boundary": "ADR-0002 Operational Boundary: Pre-Cluster Validation executes on a single-node virtualized Colab GPU with oversubscribed MPI ranks. Visualizations inspect functional correctness, hardware probing, and snapshot integrity only; they cannot substitute multi-node PBS cluster evaluations or support cluster scalability or speedup claims.",
   "boundary_note": "Pre-Cluster Validation runs on a single-node virtualized Colab GPU with oversubscribed MPI ranks (shared L4, no MIG isolation). Results validate functional correctness, stability, and relative behavior only; they cannot substitute multi-node PBS cluster evaluations or support cluster scalability/speedup claims. Mode A modeled projections are conditional sensitivity, not absolute cluster prediction.",
   "runs_dir": "/content/runs_large",
   "session": {
-    "verdict": null,
-    "profile_path": "/content/runs_hetero_s1/session_profile.json",
+    "verdict": "WARN",
+    "profile_path": "/content/runs_pr52/session_profile.json",
     "compatible_for_relative_compare": null,
-    "allow_warn": false,
+    "allow_warn": true,
     "allow_cross_session": false
   },
   "refs": {
     "candidate": {
       "ref": "HEAD",
-      "commit_sha": "a5db4e2325b50e1c28b15e6e5b80376c3d6e7f14",
+      "commit_sha": "af36e933c4454c5cf4c8671c67cb0678c7fc0d4b",
       "worktree_path": "",
       "binary_hash": {
-        "his": "6b1e9a2efd4212705e2418dd0150328deec00f7fcf6080b067d438cd41f20841",
-        "ocean": "75827b0335509cb2ab8a936b96d0a3ae0282ae1b770b1d48c45846eed4160dd9",
-        "lu": "75827b0335509cb2ab8a936b96d0a3ae0282ae1b770b1d48c45846eed4160dd9",
-        "map": "75827b0335509cb2ab8a936b96d0a3ae0282ae1b770b1d48c45846eed4160dd9"
+        "his": "4ede2813d6e1960bd8529e226e5b28327a79d8935cf71a5f7e1feb4193cfd15e",
+        "ocean": "208fcf767c4be2767d18a71be95b1b13e261d7dfdc7e37c04969405305ded4ad",
+        "lu": "208fcf767c4be2767d18a71be95b1b13e261d7dfdc7e37c04969405305ded4ad",
+        "map": "208fcf767c4be2767d18a71be95b1b13e261d7dfdc7e37c04969405305ded4ad"
       },
       "policies": [
         "dynamic_threshold",
@@ -147,17 +147,244 @@
   "network_profiles_ref": "/content/HARMONY/colab/cluster_profiles.json",
   "feedback_bias_note": "In Mode A, adaptive/dynamic_threshold made migration decisions reacting to real loopback/L4 contention, not to the simulated network profile. Network projections are conditional sensitivity given observed decisions, not counterfactual balancer behavior. No unmeasured causal attribution.",
   "missing_metrics": {
-    "by_sample": {},
-    "by_workload": {
-      "his": [],
-      "ocean": [],
-      "lu": [],
-      "map": []
+    "by_sample": {
+      "his_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1": [
+        "loop_time_s"
+      ],
+      "his_np2_default_current_adaptive_r0_dynamic_threshold_B": [
+        "loop_time_s"
+      ],
+      "his_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2": [
+        "loop_time_s"
+      ],
+      "his_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1": [
+        "loop_time_s"
+      ],
+      "his_np2_default_current_adaptive_r0_dynamic_profiled_B": [
+        "loop_time_s"
+      ],
+      "his_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2": [
+        "loop_time_s"
+      ],
+      "his_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1": [
+        "loop_time_s"
+      ],
+      "his_np2_default_current_adaptive_r1_dynamic_threshold_B": [
+        "loop_time_s"
+      ],
+      "his_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2": [
+        "loop_time_s"
+      ],
+      "his_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1": [
+        "loop_time_s"
+      ],
+      "his_np2_default_current_adaptive_r1_dynamic_profiled_B": [
+        "loop_time_s"
+      ],
+      "his_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2": [
+        "loop_time_s"
+      ],
+      "his_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1": [
+        "loop_time_s"
+      ],
+      "his_np2_default_current_adaptive_r2_dynamic_threshold_B": [
+        "loop_time_s"
+      ],
+      "his_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2": [
+        "loop_time_s"
+      ],
+      "his_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1": [
+        "loop_time_s"
+      ],
+      "his_np2_default_current_adaptive_r2_dynamic_profiled_B": [
+        "loop_time_s"
+      ],
+      "his_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_adaptive_r0_dynamic_threshold_B": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_adaptive_r0_dynamic_profiled_B": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_adaptive_r1_dynamic_threshold_B": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_adaptive_r1_dynamic_profiled_B": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_adaptive_r2_dynamic_threshold_B": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_adaptive_r2_dynamic_profiled_B": [
+        "loop_time_s"
+      ],
+      "ocean_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_adaptive_r0_dynamic_threshold_B": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_adaptive_r0_dynamic_profiled_B": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_adaptive_r1_dynamic_threshold_B": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_adaptive_r1_dynamic_profiled_B": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_adaptive_r2_dynamic_threshold_B": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_adaptive_r2_dynamic_profiled_B": [
+        "loop_time_s"
+      ],
+      "lu_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_adaptive_r0_dynamic_threshold_B": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_adaptive_r0_dynamic_profiled_B": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_adaptive_r1_dynamic_threshold_B": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_adaptive_r1_dynamic_profiled_B": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_adaptive_r2_dynamic_threshold_B": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_adaptive_r2_dynamic_profiled_B": [
+        "loop_time_s"
+      ],
+      "map_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2": [
+        "loop_time_s"
+      ]
     },
-    "note": "Populated after metrics normalization (metrics_extract normalize)."
+    "by_workload": {
+      "cardiac": [],
+      "his": [
+        "loop_time_s"
+      ],
+      "kneighbor": [],
+      "leanmd": [],
+      "lu": [
+        "loop_time_s"
+      ],
+      "map": [
+        "loop_time_s"
+      ],
+      "ocean": [
+        "loop_time_s"
+      ]
+    }
   },
   "gate_overrides": {
-    "allow_warn": false,
+    "allow_warn": true,
     "allow_cross_session": false
   },
   "summary_artifacts": {
@@ -232,7 +459,7 @@
     },
     {
       "run_index": 1,
-      "sample_id": "his_np2_default_current_dynamic_threshold_r0_A1",
+      "sample_id": "his_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1",
       "phase": "timed",
       "timed": true,
       "workload": "his",
@@ -280,21 +507,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r0_A1/report.csv",
+        "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r0_A1/execution_report.json"
+        "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r0_A1",
+      "sample_dir": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1",
       "artifacts": {
-        "log": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r0_A1/run.log",
-        "report_csv": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r0_A1/report.csv",
-        "meta_json": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r0_A1/meta.json",
-        "execution_report": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r0_A1/execution_report.json"
+        "log": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1/run.log",
+        "report_csv": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1/report.csv",
+        "meta_json": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1/meta.json",
+        "execution_report": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1/execution_report.json"
       }
     },
     {
       "run_index": 2,
-      "sample_id": "his_np2_default_current_adaptive_r0_B",
+      "sample_id": "his_np2_default_current_adaptive_r0_dynamic_threshold_B",
       "phase": "timed",
       "timed": true,
       "workload": "his",
@@ -340,21 +567,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/his_np2_default_current_adaptive_r0_B/report.csv",
+        "/content/runs_large/samples/his_np2_default_current_adaptive_r0_dynamic_threshold_B/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/his_np2_default_current_adaptive_r0_B/execution_report.json"
+        "/content/runs_large/samples/his_np2_default_current_adaptive_r0_dynamic_threshold_B/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/his_np2_default_current_adaptive_r0_B",
+      "sample_dir": "/content/runs_large/samples/his_np2_default_current_adaptive_r0_dynamic_threshold_B",
       "artifacts": {
-        "log": "/content/runs_large/samples/his_np2_default_current_adaptive_r0_B/run.log",
-        "report_csv": "/content/runs_large/samples/his_np2_default_current_adaptive_r0_B/report.csv",
-        "meta_json": "/content/runs_large/samples/his_np2_default_current_adaptive_r0_B/meta.json",
-        "execution_report": "/content/runs_large/samples/his_np2_default_current_adaptive_r0_B/execution_report.json"
+        "log": "/content/runs_large/samples/his_np2_default_current_adaptive_r0_dynamic_threshold_B/run.log",
+        "report_csv": "/content/runs_large/samples/his_np2_default_current_adaptive_r0_dynamic_threshold_B/report.csv",
+        "meta_json": "/content/runs_large/samples/his_np2_default_current_adaptive_r0_dynamic_threshold_B/meta.json",
+        "execution_report": "/content/runs_large/samples/his_np2_default_current_adaptive_r0_dynamic_threshold_B/execution_report.json"
       }
     },
     {
       "run_index": 3,
-      "sample_id": "his_np2_default_current_dynamic_threshold_r0_A2",
+      "sample_id": "his_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2",
       "phase": "timed",
       "timed": true,
       "workload": "his",
@@ -402,21 +629,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r0_A2/report.csv",
+        "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r0_A2/execution_report.json"
+        "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r0_A2",
+      "sample_dir": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2",
       "artifacts": {
-        "log": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r0_A2/run.log",
-        "report_csv": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r0_A2/report.csv",
-        "meta_json": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r0_A2/meta.json",
-        "execution_report": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r0_A2/execution_report.json"
+        "log": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2/run.log",
+        "report_csv": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2/report.csv",
+        "meta_json": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2/meta.json",
+        "execution_report": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2/execution_report.json"
       }
     },
     {
       "run_index": 4,
-      "sample_id": "his_np2_default_current_dynamic_profiled_r0_A1",
+      "sample_id": "his_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1",
       "phase": "timed",
       "timed": true,
       "workload": "his",
@@ -464,21 +691,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r0_A1/report.csv",
+        "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r0_A1/execution_report.json"
+        "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r0_A1",
+      "sample_dir": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1",
       "artifacts": {
-        "log": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r0_A1/run.log",
-        "report_csv": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r0_A1/report.csv",
-        "meta_json": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r0_A1/meta.json",
-        "execution_report": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r0_A1/execution_report.json"
+        "log": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1/run.log",
+        "report_csv": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1/report.csv",
+        "meta_json": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1/meta.json",
+        "execution_report": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1/execution_report.json"
       }
     },
     {
       "run_index": 5,
-      "sample_id": "his_np2_default_current_adaptive_r0_B",
+      "sample_id": "his_np2_default_current_adaptive_r0_dynamic_profiled_B",
       "phase": "timed",
       "timed": true,
       "workload": "his",
@@ -524,21 +751,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/his_np2_default_current_adaptive_r0_B/report.csv",
+        "/content/runs_large/samples/his_np2_default_current_adaptive_r0_dynamic_profiled_B/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/his_np2_default_current_adaptive_r0_B/execution_report.json"
+        "/content/runs_large/samples/his_np2_default_current_adaptive_r0_dynamic_profiled_B/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/his_np2_default_current_adaptive_r0_B",
+      "sample_dir": "/content/runs_large/samples/his_np2_default_current_adaptive_r0_dynamic_profiled_B",
       "artifacts": {
-        "log": "/content/runs_large/samples/his_np2_default_current_adaptive_r0_B/run.log",
-        "report_csv": "/content/runs_large/samples/his_np2_default_current_adaptive_r0_B/report.csv",
-        "meta_json": "/content/runs_large/samples/his_np2_default_current_adaptive_r0_B/meta.json",
-        "execution_report": "/content/runs_large/samples/his_np2_default_current_adaptive_r0_B/execution_report.json"
+        "log": "/content/runs_large/samples/his_np2_default_current_adaptive_r0_dynamic_profiled_B/run.log",
+        "report_csv": "/content/runs_large/samples/his_np2_default_current_adaptive_r0_dynamic_profiled_B/report.csv",
+        "meta_json": "/content/runs_large/samples/his_np2_default_current_adaptive_r0_dynamic_profiled_B/meta.json",
+        "execution_report": "/content/runs_large/samples/his_np2_default_current_adaptive_r0_dynamic_profiled_B/execution_report.json"
       }
     },
     {
       "run_index": 6,
-      "sample_id": "his_np2_default_current_dynamic_profiled_r0_A2",
+      "sample_id": "his_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2",
       "phase": "timed",
       "timed": true,
       "workload": "his",
@@ -586,21 +813,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r0_A2/report.csv",
+        "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r0_A2/execution_report.json"
+        "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r0_A2",
+      "sample_dir": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2",
       "artifacts": {
-        "log": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r0_A2/run.log",
-        "report_csv": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r0_A2/report.csv",
-        "meta_json": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r0_A2/meta.json",
-        "execution_report": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r0_A2/execution_report.json"
+        "log": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2/run.log",
+        "report_csv": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2/report.csv",
+        "meta_json": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2/meta.json",
+        "execution_report": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2/execution_report.json"
       }
     },
     {
       "run_index": 7,
-      "sample_id": "his_np2_default_current_dynamic_threshold_r1_A1",
+      "sample_id": "his_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1",
       "phase": "timed",
       "timed": true,
       "workload": "his",
@@ -648,21 +875,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r1_A1/report.csv",
+        "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r1_A1/execution_report.json"
+        "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r1_A1",
+      "sample_dir": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1",
       "artifacts": {
-        "log": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r1_A1/run.log",
-        "report_csv": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r1_A1/report.csv",
-        "meta_json": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r1_A1/meta.json",
-        "execution_report": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r1_A1/execution_report.json"
+        "log": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1/run.log",
+        "report_csv": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1/report.csv",
+        "meta_json": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1/meta.json",
+        "execution_report": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1/execution_report.json"
       }
     },
     {
       "run_index": 8,
-      "sample_id": "his_np2_default_current_adaptive_r1_B",
+      "sample_id": "his_np2_default_current_adaptive_r1_dynamic_threshold_B",
       "phase": "timed",
       "timed": true,
       "workload": "his",
@@ -708,21 +935,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/his_np2_default_current_adaptive_r1_B/report.csv",
+        "/content/runs_large/samples/his_np2_default_current_adaptive_r1_dynamic_threshold_B/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/his_np2_default_current_adaptive_r1_B/execution_report.json"
+        "/content/runs_large/samples/his_np2_default_current_adaptive_r1_dynamic_threshold_B/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/his_np2_default_current_adaptive_r1_B",
+      "sample_dir": "/content/runs_large/samples/his_np2_default_current_adaptive_r1_dynamic_threshold_B",
       "artifacts": {
-        "log": "/content/runs_large/samples/his_np2_default_current_adaptive_r1_B/run.log",
-        "report_csv": "/content/runs_large/samples/his_np2_default_current_adaptive_r1_B/report.csv",
-        "meta_json": "/content/runs_large/samples/his_np2_default_current_adaptive_r1_B/meta.json",
-        "execution_report": "/content/runs_large/samples/his_np2_default_current_adaptive_r1_B/execution_report.json"
+        "log": "/content/runs_large/samples/his_np2_default_current_adaptive_r1_dynamic_threshold_B/run.log",
+        "report_csv": "/content/runs_large/samples/his_np2_default_current_adaptive_r1_dynamic_threshold_B/report.csv",
+        "meta_json": "/content/runs_large/samples/his_np2_default_current_adaptive_r1_dynamic_threshold_B/meta.json",
+        "execution_report": "/content/runs_large/samples/his_np2_default_current_adaptive_r1_dynamic_threshold_B/execution_report.json"
       }
     },
     {
       "run_index": 9,
-      "sample_id": "his_np2_default_current_dynamic_threshold_r1_A2",
+      "sample_id": "his_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2",
       "phase": "timed",
       "timed": true,
       "workload": "his",
@@ -770,21 +997,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r1_A2/report.csv",
+        "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r1_A2/execution_report.json"
+        "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r1_A2",
+      "sample_dir": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2",
       "artifacts": {
-        "log": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r1_A2/run.log",
-        "report_csv": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r1_A2/report.csv",
-        "meta_json": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r1_A2/meta.json",
-        "execution_report": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r1_A2/execution_report.json"
+        "log": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2/run.log",
+        "report_csv": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2/report.csv",
+        "meta_json": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2/meta.json",
+        "execution_report": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2/execution_report.json"
       }
     },
     {
       "run_index": 10,
-      "sample_id": "his_np2_default_current_dynamic_profiled_r1_A1",
+      "sample_id": "his_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1",
       "phase": "timed",
       "timed": true,
       "workload": "his",
@@ -832,21 +1059,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r1_A1/report.csv",
+        "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r1_A1/execution_report.json"
+        "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r1_A1",
+      "sample_dir": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1",
       "artifacts": {
-        "log": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r1_A1/run.log",
-        "report_csv": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r1_A1/report.csv",
-        "meta_json": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r1_A1/meta.json",
-        "execution_report": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r1_A1/execution_report.json"
+        "log": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1/run.log",
+        "report_csv": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1/report.csv",
+        "meta_json": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1/meta.json",
+        "execution_report": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1/execution_report.json"
       }
     },
     {
       "run_index": 11,
-      "sample_id": "his_np2_default_current_adaptive_r1_B",
+      "sample_id": "his_np2_default_current_adaptive_r1_dynamic_profiled_B",
       "phase": "timed",
       "timed": true,
       "workload": "his",
@@ -892,21 +1119,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/his_np2_default_current_adaptive_r1_B/report.csv",
+        "/content/runs_large/samples/his_np2_default_current_adaptive_r1_dynamic_profiled_B/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/his_np2_default_current_adaptive_r1_B/execution_report.json"
+        "/content/runs_large/samples/his_np2_default_current_adaptive_r1_dynamic_profiled_B/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/his_np2_default_current_adaptive_r1_B",
+      "sample_dir": "/content/runs_large/samples/his_np2_default_current_adaptive_r1_dynamic_profiled_B",
       "artifacts": {
-        "log": "/content/runs_large/samples/his_np2_default_current_adaptive_r1_B/run.log",
-        "report_csv": "/content/runs_large/samples/his_np2_default_current_adaptive_r1_B/report.csv",
-        "meta_json": "/content/runs_large/samples/his_np2_default_current_adaptive_r1_B/meta.json",
-        "execution_report": "/content/runs_large/samples/his_np2_default_current_adaptive_r1_B/execution_report.json"
+        "log": "/content/runs_large/samples/his_np2_default_current_adaptive_r1_dynamic_profiled_B/run.log",
+        "report_csv": "/content/runs_large/samples/his_np2_default_current_adaptive_r1_dynamic_profiled_B/report.csv",
+        "meta_json": "/content/runs_large/samples/his_np2_default_current_adaptive_r1_dynamic_profiled_B/meta.json",
+        "execution_report": "/content/runs_large/samples/his_np2_default_current_adaptive_r1_dynamic_profiled_B/execution_report.json"
       }
     },
     {
       "run_index": 12,
-      "sample_id": "his_np2_default_current_dynamic_profiled_r1_A2",
+      "sample_id": "his_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2",
       "phase": "timed",
       "timed": true,
       "workload": "his",
@@ -954,21 +1181,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r1_A2/report.csv",
+        "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r1_A2/execution_report.json"
+        "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r1_A2",
+      "sample_dir": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2",
       "artifacts": {
-        "log": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r1_A2/run.log",
-        "report_csv": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r1_A2/report.csv",
-        "meta_json": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r1_A2/meta.json",
-        "execution_report": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r1_A2/execution_report.json"
+        "log": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2/run.log",
+        "report_csv": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2/report.csv",
+        "meta_json": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2/meta.json",
+        "execution_report": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2/execution_report.json"
       }
     },
     {
       "run_index": 13,
-      "sample_id": "his_np2_default_current_dynamic_threshold_r2_A1",
+      "sample_id": "his_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1",
       "phase": "timed",
       "timed": true,
       "workload": "his",
@@ -1016,21 +1243,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r2_A1/report.csv",
+        "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r2_A1/execution_report.json"
+        "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r2_A1",
+      "sample_dir": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1",
       "artifacts": {
-        "log": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r2_A1/run.log",
-        "report_csv": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r2_A1/report.csv",
-        "meta_json": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r2_A1/meta.json",
-        "execution_report": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r2_A1/execution_report.json"
+        "log": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1/run.log",
+        "report_csv": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1/report.csv",
+        "meta_json": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1/meta.json",
+        "execution_report": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1/execution_report.json"
       }
     },
     {
       "run_index": 14,
-      "sample_id": "his_np2_default_current_adaptive_r2_B",
+      "sample_id": "his_np2_default_current_adaptive_r2_dynamic_threshold_B",
       "phase": "timed",
       "timed": true,
       "workload": "his",
@@ -1076,21 +1303,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/his_np2_default_current_adaptive_r2_B/report.csv",
+        "/content/runs_large/samples/his_np2_default_current_adaptive_r2_dynamic_threshold_B/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/his_np2_default_current_adaptive_r2_B/execution_report.json"
+        "/content/runs_large/samples/his_np2_default_current_adaptive_r2_dynamic_threshold_B/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/his_np2_default_current_adaptive_r2_B",
+      "sample_dir": "/content/runs_large/samples/his_np2_default_current_adaptive_r2_dynamic_threshold_B",
       "artifacts": {
-        "log": "/content/runs_large/samples/his_np2_default_current_adaptive_r2_B/run.log",
-        "report_csv": "/content/runs_large/samples/his_np2_default_current_adaptive_r2_B/report.csv",
-        "meta_json": "/content/runs_large/samples/his_np2_default_current_adaptive_r2_B/meta.json",
-        "execution_report": "/content/runs_large/samples/his_np2_default_current_adaptive_r2_B/execution_report.json"
+        "log": "/content/runs_large/samples/his_np2_default_current_adaptive_r2_dynamic_threshold_B/run.log",
+        "report_csv": "/content/runs_large/samples/his_np2_default_current_adaptive_r2_dynamic_threshold_B/report.csv",
+        "meta_json": "/content/runs_large/samples/his_np2_default_current_adaptive_r2_dynamic_threshold_B/meta.json",
+        "execution_report": "/content/runs_large/samples/his_np2_default_current_adaptive_r2_dynamic_threshold_B/execution_report.json"
       }
     },
     {
       "run_index": 15,
-      "sample_id": "his_np2_default_current_dynamic_threshold_r2_A2",
+      "sample_id": "his_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2",
       "phase": "timed",
       "timed": true,
       "workload": "his",
@@ -1138,21 +1365,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r2_A2/report.csv",
+        "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r2_A2/execution_report.json"
+        "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r2_A2",
+      "sample_dir": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2",
       "artifacts": {
-        "log": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r2_A2/run.log",
-        "report_csv": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r2_A2/report.csv",
-        "meta_json": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r2_A2/meta.json",
-        "execution_report": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r2_A2/execution_report.json"
+        "log": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2/run.log",
+        "report_csv": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2/report.csv",
+        "meta_json": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2/meta.json",
+        "execution_report": "/content/runs_large/samples/his_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2/execution_report.json"
       }
     },
     {
       "run_index": 16,
-      "sample_id": "his_np2_default_current_dynamic_profiled_r2_A1",
+      "sample_id": "his_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1",
       "phase": "timed",
       "timed": true,
       "workload": "his",
@@ -1200,21 +1427,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r2_A1/report.csv",
+        "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r2_A1/execution_report.json"
+        "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r2_A1",
+      "sample_dir": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1",
       "artifacts": {
-        "log": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r2_A1/run.log",
-        "report_csv": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r2_A1/report.csv",
-        "meta_json": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r2_A1/meta.json",
-        "execution_report": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r2_A1/execution_report.json"
+        "log": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1/run.log",
+        "report_csv": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1/report.csv",
+        "meta_json": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1/meta.json",
+        "execution_report": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1/execution_report.json"
       }
     },
     {
       "run_index": 17,
-      "sample_id": "his_np2_default_current_adaptive_r2_B",
+      "sample_id": "his_np2_default_current_adaptive_r2_dynamic_profiled_B",
       "phase": "timed",
       "timed": true,
       "workload": "his",
@@ -1260,21 +1487,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/his_np2_default_current_adaptive_r2_B/report.csv",
+        "/content/runs_large/samples/his_np2_default_current_adaptive_r2_dynamic_profiled_B/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/his_np2_default_current_adaptive_r2_B/execution_report.json"
+        "/content/runs_large/samples/his_np2_default_current_adaptive_r2_dynamic_profiled_B/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/his_np2_default_current_adaptive_r2_B",
+      "sample_dir": "/content/runs_large/samples/his_np2_default_current_adaptive_r2_dynamic_profiled_B",
       "artifacts": {
-        "log": "/content/runs_large/samples/his_np2_default_current_adaptive_r2_B/run.log",
-        "report_csv": "/content/runs_large/samples/his_np2_default_current_adaptive_r2_B/report.csv",
-        "meta_json": "/content/runs_large/samples/his_np2_default_current_adaptive_r2_B/meta.json",
-        "execution_report": "/content/runs_large/samples/his_np2_default_current_adaptive_r2_B/execution_report.json"
+        "log": "/content/runs_large/samples/his_np2_default_current_adaptive_r2_dynamic_profiled_B/run.log",
+        "report_csv": "/content/runs_large/samples/his_np2_default_current_adaptive_r2_dynamic_profiled_B/report.csv",
+        "meta_json": "/content/runs_large/samples/his_np2_default_current_adaptive_r2_dynamic_profiled_B/meta.json",
+        "execution_report": "/content/runs_large/samples/his_np2_default_current_adaptive_r2_dynamic_profiled_B/execution_report.json"
       }
     },
     {
       "run_index": 18,
-      "sample_id": "his_np2_default_current_dynamic_profiled_r2_A2",
+      "sample_id": "his_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2",
       "phase": "timed",
       "timed": true,
       "workload": "his",
@@ -1322,16 +1549,16 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r2_A2/report.csv",
+        "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r2_A2/execution_report.json"
+        "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r2_A2",
+      "sample_dir": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2",
       "artifacts": {
-        "log": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r2_A2/run.log",
-        "report_csv": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r2_A2/report.csv",
-        "meta_json": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r2_A2/meta.json",
-        "execution_report": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r2_A2/execution_report.json"
+        "log": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2/run.log",
+        "report_csv": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2/report.csv",
+        "meta_json": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2/meta.json",
+        "execution_report": "/content/runs_large/samples/his_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2/execution_report.json"
       }
     },
     {
@@ -1400,7 +1627,7 @@
     },
     {
       "run_index": 20,
-      "sample_id": "ocean_np2_default_current_dynamic_threshold_r0_A1",
+      "sample_id": "ocean_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1",
       "phase": "timed",
       "timed": true,
       "workload": "ocean",
@@ -1450,21 +1677,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r0_A1/report.csv",
+        "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r0_A1/execution_report.json"
+        "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r0_A1",
+      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1",
       "artifacts": {
-        "log": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r0_A1/run.log",
-        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r0_A1/report.csv",
-        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r0_A1/meta.json",
-        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r0_A1/execution_report.json"
+        "log": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1/run.log",
+        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1/report.csv",
+        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1/meta.json",
+        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1/execution_report.json"
       }
     },
     {
       "run_index": 21,
-      "sample_id": "ocean_np2_default_current_adaptive_r0_B",
+      "sample_id": "ocean_np2_default_current_adaptive_r0_dynamic_threshold_B",
       "phase": "timed",
       "timed": true,
       "workload": "ocean",
@@ -1512,21 +1739,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/ocean_np2_default_current_adaptive_r0_B/report.csv",
+        "/content/runs_large/samples/ocean_np2_default_current_adaptive_r0_dynamic_threshold_B/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/ocean_np2_default_current_adaptive_r0_B/execution_report.json"
+        "/content/runs_large/samples/ocean_np2_default_current_adaptive_r0_dynamic_threshold_B/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r0_B",
+      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r0_dynamic_threshold_B",
       "artifacts": {
-        "log": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r0_B/run.log",
-        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r0_B/report.csv",
-        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r0_B/meta.json",
-        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r0_B/execution_report.json"
+        "log": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r0_dynamic_threshold_B/run.log",
+        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r0_dynamic_threshold_B/report.csv",
+        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r0_dynamic_threshold_B/meta.json",
+        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r0_dynamic_threshold_B/execution_report.json"
       }
     },
     {
       "run_index": 22,
-      "sample_id": "ocean_np2_default_current_dynamic_threshold_r0_A2",
+      "sample_id": "ocean_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2",
       "phase": "timed",
       "timed": true,
       "workload": "ocean",
@@ -1576,21 +1803,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r0_A2/report.csv",
+        "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r0_A2/execution_report.json"
+        "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r0_A2",
+      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2",
       "artifacts": {
-        "log": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r0_A2/run.log",
-        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r0_A2/report.csv",
-        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r0_A2/meta.json",
-        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r0_A2/execution_report.json"
+        "log": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2/run.log",
+        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2/report.csv",
+        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2/meta.json",
+        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2/execution_report.json"
       }
     },
     {
       "run_index": 23,
-      "sample_id": "ocean_np2_default_current_dynamic_profiled_r0_A1",
+      "sample_id": "ocean_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1",
       "phase": "timed",
       "timed": true,
       "workload": "ocean",
@@ -1640,21 +1867,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r0_A1/report.csv",
+        "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r0_A1/execution_report.json"
+        "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r0_A1",
+      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1",
       "artifacts": {
-        "log": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r0_A1/run.log",
-        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r0_A1/report.csv",
-        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r0_A1/meta.json",
-        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r0_A1/execution_report.json"
+        "log": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1/run.log",
+        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1/report.csv",
+        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1/meta.json",
+        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1/execution_report.json"
       }
     },
     {
       "run_index": 24,
-      "sample_id": "ocean_np2_default_current_adaptive_r0_B",
+      "sample_id": "ocean_np2_default_current_adaptive_r0_dynamic_profiled_B",
       "phase": "timed",
       "timed": true,
       "workload": "ocean",
@@ -1702,21 +1929,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/ocean_np2_default_current_adaptive_r0_B/report.csv",
+        "/content/runs_large/samples/ocean_np2_default_current_adaptive_r0_dynamic_profiled_B/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/ocean_np2_default_current_adaptive_r0_B/execution_report.json"
+        "/content/runs_large/samples/ocean_np2_default_current_adaptive_r0_dynamic_profiled_B/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r0_B",
+      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r0_dynamic_profiled_B",
       "artifacts": {
-        "log": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r0_B/run.log",
-        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r0_B/report.csv",
-        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r0_B/meta.json",
-        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r0_B/execution_report.json"
+        "log": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r0_dynamic_profiled_B/run.log",
+        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r0_dynamic_profiled_B/report.csv",
+        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r0_dynamic_profiled_B/meta.json",
+        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r0_dynamic_profiled_B/execution_report.json"
       }
     },
     {
       "run_index": 25,
-      "sample_id": "ocean_np2_default_current_dynamic_profiled_r0_A2",
+      "sample_id": "ocean_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2",
       "phase": "timed",
       "timed": true,
       "workload": "ocean",
@@ -1766,21 +1993,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r0_A2/report.csv",
+        "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r0_A2/execution_report.json"
+        "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r0_A2",
+      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2",
       "artifacts": {
-        "log": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r0_A2/run.log",
-        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r0_A2/report.csv",
-        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r0_A2/meta.json",
-        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r0_A2/execution_report.json"
+        "log": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2/run.log",
+        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2/report.csv",
+        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2/meta.json",
+        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2/execution_report.json"
       }
     },
     {
       "run_index": 26,
-      "sample_id": "ocean_np2_default_current_dynamic_threshold_r1_A1",
+      "sample_id": "ocean_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1",
       "phase": "timed",
       "timed": true,
       "workload": "ocean",
@@ -1830,21 +2057,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r1_A1/report.csv",
+        "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r1_A1/execution_report.json"
+        "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r1_A1",
+      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1",
       "artifacts": {
-        "log": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r1_A1/run.log",
-        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r1_A1/report.csv",
-        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r1_A1/meta.json",
-        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r1_A1/execution_report.json"
+        "log": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1/run.log",
+        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1/report.csv",
+        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1/meta.json",
+        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1/execution_report.json"
       }
     },
     {
       "run_index": 27,
-      "sample_id": "ocean_np2_default_current_adaptive_r1_B",
+      "sample_id": "ocean_np2_default_current_adaptive_r1_dynamic_threshold_B",
       "phase": "timed",
       "timed": true,
       "workload": "ocean",
@@ -1892,21 +2119,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/ocean_np2_default_current_adaptive_r1_B/report.csv",
+        "/content/runs_large/samples/ocean_np2_default_current_adaptive_r1_dynamic_threshold_B/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/ocean_np2_default_current_adaptive_r1_B/execution_report.json"
+        "/content/runs_large/samples/ocean_np2_default_current_adaptive_r1_dynamic_threshold_B/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r1_B",
+      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r1_dynamic_threshold_B",
       "artifacts": {
-        "log": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r1_B/run.log",
-        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r1_B/report.csv",
-        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r1_B/meta.json",
-        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r1_B/execution_report.json"
+        "log": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r1_dynamic_threshold_B/run.log",
+        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r1_dynamic_threshold_B/report.csv",
+        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r1_dynamic_threshold_B/meta.json",
+        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r1_dynamic_threshold_B/execution_report.json"
       }
     },
     {
       "run_index": 28,
-      "sample_id": "ocean_np2_default_current_dynamic_threshold_r1_A2",
+      "sample_id": "ocean_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2",
       "phase": "timed",
       "timed": true,
       "workload": "ocean",
@@ -1956,21 +2183,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r1_A2/report.csv",
+        "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r1_A2/execution_report.json"
+        "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r1_A2",
+      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2",
       "artifacts": {
-        "log": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r1_A2/run.log",
-        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r1_A2/report.csv",
-        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r1_A2/meta.json",
-        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r1_A2/execution_report.json"
+        "log": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2/run.log",
+        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2/report.csv",
+        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2/meta.json",
+        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2/execution_report.json"
       }
     },
     {
       "run_index": 29,
-      "sample_id": "ocean_np2_default_current_dynamic_profiled_r1_A1",
+      "sample_id": "ocean_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1",
       "phase": "timed",
       "timed": true,
       "workload": "ocean",
@@ -2020,21 +2247,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r1_A1/report.csv",
+        "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r1_A1/execution_report.json"
+        "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r1_A1",
+      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1",
       "artifacts": {
-        "log": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r1_A1/run.log",
-        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r1_A1/report.csv",
-        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r1_A1/meta.json",
-        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r1_A1/execution_report.json"
+        "log": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1/run.log",
+        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1/report.csv",
+        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1/meta.json",
+        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1/execution_report.json"
       }
     },
     {
       "run_index": 30,
-      "sample_id": "ocean_np2_default_current_adaptive_r1_B",
+      "sample_id": "ocean_np2_default_current_adaptive_r1_dynamic_profiled_B",
       "phase": "timed",
       "timed": true,
       "workload": "ocean",
@@ -2082,21 +2309,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/ocean_np2_default_current_adaptive_r1_B/report.csv",
+        "/content/runs_large/samples/ocean_np2_default_current_adaptive_r1_dynamic_profiled_B/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/ocean_np2_default_current_adaptive_r1_B/execution_report.json"
+        "/content/runs_large/samples/ocean_np2_default_current_adaptive_r1_dynamic_profiled_B/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r1_B",
+      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r1_dynamic_profiled_B",
       "artifacts": {
-        "log": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r1_B/run.log",
-        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r1_B/report.csv",
-        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r1_B/meta.json",
-        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r1_B/execution_report.json"
+        "log": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r1_dynamic_profiled_B/run.log",
+        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r1_dynamic_profiled_B/report.csv",
+        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r1_dynamic_profiled_B/meta.json",
+        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r1_dynamic_profiled_B/execution_report.json"
       }
     },
     {
       "run_index": 31,
-      "sample_id": "ocean_np2_default_current_dynamic_profiled_r1_A2",
+      "sample_id": "ocean_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2",
       "phase": "timed",
       "timed": true,
       "workload": "ocean",
@@ -2146,21 +2373,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r1_A2/report.csv",
+        "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r1_A2/execution_report.json"
+        "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r1_A2",
+      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2",
       "artifacts": {
-        "log": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r1_A2/run.log",
-        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r1_A2/report.csv",
-        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r1_A2/meta.json",
-        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r1_A2/execution_report.json"
+        "log": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2/run.log",
+        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2/report.csv",
+        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2/meta.json",
+        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2/execution_report.json"
       }
     },
     {
       "run_index": 32,
-      "sample_id": "ocean_np2_default_current_dynamic_threshold_r2_A1",
+      "sample_id": "ocean_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1",
       "phase": "timed",
       "timed": true,
       "workload": "ocean",
@@ -2210,21 +2437,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r2_A1/report.csv",
+        "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r2_A1/execution_report.json"
+        "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r2_A1",
+      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1",
       "artifacts": {
-        "log": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r2_A1/run.log",
-        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r2_A1/report.csv",
-        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r2_A1/meta.json",
-        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r2_A1/execution_report.json"
+        "log": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1/run.log",
+        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1/report.csv",
+        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1/meta.json",
+        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1/execution_report.json"
       }
     },
     {
       "run_index": 33,
-      "sample_id": "ocean_np2_default_current_adaptive_r2_B",
+      "sample_id": "ocean_np2_default_current_adaptive_r2_dynamic_threshold_B",
       "phase": "timed",
       "timed": true,
       "workload": "ocean",
@@ -2272,21 +2499,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/ocean_np2_default_current_adaptive_r2_B/report.csv",
+        "/content/runs_large/samples/ocean_np2_default_current_adaptive_r2_dynamic_threshold_B/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/ocean_np2_default_current_adaptive_r2_B/execution_report.json"
+        "/content/runs_large/samples/ocean_np2_default_current_adaptive_r2_dynamic_threshold_B/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r2_B",
+      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r2_dynamic_threshold_B",
       "artifacts": {
-        "log": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r2_B/run.log",
-        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r2_B/report.csv",
-        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r2_B/meta.json",
-        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r2_B/execution_report.json"
+        "log": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r2_dynamic_threshold_B/run.log",
+        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r2_dynamic_threshold_B/report.csv",
+        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r2_dynamic_threshold_B/meta.json",
+        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r2_dynamic_threshold_B/execution_report.json"
       }
     },
     {
       "run_index": 34,
-      "sample_id": "ocean_np2_default_current_dynamic_threshold_r2_A2",
+      "sample_id": "ocean_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2",
       "phase": "timed",
       "timed": true,
       "workload": "ocean",
@@ -2336,21 +2563,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r2_A2/report.csv",
+        "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r2_A2/execution_report.json"
+        "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r2_A2",
+      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2",
       "artifacts": {
-        "log": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r2_A2/run.log",
-        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r2_A2/report.csv",
-        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r2_A2/meta.json",
-        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r2_A2/execution_report.json"
+        "log": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2/run.log",
+        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2/report.csv",
+        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2/meta.json",
+        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2/execution_report.json"
       }
     },
     {
       "run_index": 35,
-      "sample_id": "ocean_np2_default_current_dynamic_profiled_r2_A1",
+      "sample_id": "ocean_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1",
       "phase": "timed",
       "timed": true,
       "workload": "ocean",
@@ -2400,21 +2627,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r2_A1/report.csv",
+        "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r2_A1/execution_report.json"
+        "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r2_A1",
+      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1",
       "artifacts": {
-        "log": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r2_A1/run.log",
-        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r2_A1/report.csv",
-        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r2_A1/meta.json",
-        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r2_A1/execution_report.json"
+        "log": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1/run.log",
+        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1/report.csv",
+        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1/meta.json",
+        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1/execution_report.json"
       }
     },
     {
       "run_index": 36,
-      "sample_id": "ocean_np2_default_current_adaptive_r2_B",
+      "sample_id": "ocean_np2_default_current_adaptive_r2_dynamic_profiled_B",
       "phase": "timed",
       "timed": true,
       "workload": "ocean",
@@ -2462,21 +2689,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/ocean_np2_default_current_adaptive_r2_B/report.csv",
+        "/content/runs_large/samples/ocean_np2_default_current_adaptive_r2_dynamic_profiled_B/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/ocean_np2_default_current_adaptive_r2_B/execution_report.json"
+        "/content/runs_large/samples/ocean_np2_default_current_adaptive_r2_dynamic_profiled_B/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r2_B",
+      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r2_dynamic_profiled_B",
       "artifacts": {
-        "log": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r2_B/run.log",
-        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r2_B/report.csv",
-        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r2_B/meta.json",
-        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r2_B/execution_report.json"
+        "log": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r2_dynamic_profiled_B/run.log",
+        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r2_dynamic_profiled_B/report.csv",
+        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r2_dynamic_profiled_B/meta.json",
+        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_adaptive_r2_dynamic_profiled_B/execution_report.json"
       }
     },
     {
       "run_index": 37,
-      "sample_id": "ocean_np2_default_current_dynamic_profiled_r2_A2",
+      "sample_id": "ocean_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2",
       "phase": "timed",
       "timed": true,
       "workload": "ocean",
@@ -2526,16 +2753,16 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r2_A2/report.csv",
+        "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r2_A2/execution_report.json"
+        "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r2_A2",
+      "sample_dir": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2",
       "artifacts": {
-        "log": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r2_A2/run.log",
-        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r2_A2/report.csv",
-        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r2_A2/meta.json",
-        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r2_A2/execution_report.json"
+        "log": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2/run.log",
+        "report_csv": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2/report.csv",
+        "meta_json": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2/meta.json",
+        "execution_report": "/content/runs_large/samples/ocean_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2/execution_report.json"
       }
     },
     {
@@ -2608,7 +2835,7 @@
     },
     {
       "run_index": 39,
-      "sample_id": "lu_np2_default_current_dynamic_threshold_r0_A1",
+      "sample_id": "lu_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1",
       "phase": "timed",
       "timed": true,
       "workload": "lu",
@@ -2662,21 +2889,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r0_A1/report.csv",
+        "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r0_A1/execution_report.json"
+        "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r0_A1",
+      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1",
       "artifacts": {
-        "log": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r0_A1/run.log",
-        "report_csv": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r0_A1/report.csv",
-        "meta_json": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r0_A1/meta.json",
-        "execution_report": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r0_A1/execution_report.json"
+        "log": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1/run.log",
+        "report_csv": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1/report.csv",
+        "meta_json": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1/meta.json",
+        "execution_report": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1/execution_report.json"
       }
     },
     {
       "run_index": 40,
-      "sample_id": "lu_np2_default_current_adaptive_r0_B",
+      "sample_id": "lu_np2_default_current_adaptive_r0_dynamic_threshold_B",
       "phase": "timed",
       "timed": true,
       "workload": "lu",
@@ -2728,21 +2955,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/lu_np2_default_current_adaptive_r0_B/report.csv",
+        "/content/runs_large/samples/lu_np2_default_current_adaptive_r0_dynamic_threshold_B/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/lu_np2_default_current_adaptive_r0_B/execution_report.json"
+        "/content/runs_large/samples/lu_np2_default_current_adaptive_r0_dynamic_threshold_B/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_adaptive_r0_B",
+      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_adaptive_r0_dynamic_threshold_B",
       "artifacts": {
-        "log": "/content/runs_large/samples/lu_np2_default_current_adaptive_r0_B/run.log",
-        "report_csv": "/content/runs_large/samples/lu_np2_default_current_adaptive_r0_B/report.csv",
-        "meta_json": "/content/runs_large/samples/lu_np2_default_current_adaptive_r0_B/meta.json",
-        "execution_report": "/content/runs_large/samples/lu_np2_default_current_adaptive_r0_B/execution_report.json"
+        "log": "/content/runs_large/samples/lu_np2_default_current_adaptive_r0_dynamic_threshold_B/run.log",
+        "report_csv": "/content/runs_large/samples/lu_np2_default_current_adaptive_r0_dynamic_threshold_B/report.csv",
+        "meta_json": "/content/runs_large/samples/lu_np2_default_current_adaptive_r0_dynamic_threshold_B/meta.json",
+        "execution_report": "/content/runs_large/samples/lu_np2_default_current_adaptive_r0_dynamic_threshold_B/execution_report.json"
       }
     },
     {
       "run_index": 41,
-      "sample_id": "lu_np2_default_current_dynamic_threshold_r0_A2",
+      "sample_id": "lu_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2",
       "phase": "timed",
       "timed": true,
       "workload": "lu",
@@ -2796,21 +3023,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r0_A2/report.csv",
+        "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r0_A2/execution_report.json"
+        "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r0_A2",
+      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2",
       "artifacts": {
-        "log": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r0_A2/run.log",
-        "report_csv": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r0_A2/report.csv",
-        "meta_json": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r0_A2/meta.json",
-        "execution_report": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r0_A2/execution_report.json"
+        "log": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2/run.log",
+        "report_csv": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2/report.csv",
+        "meta_json": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2/meta.json",
+        "execution_report": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2/execution_report.json"
       }
     },
     {
       "run_index": 42,
-      "sample_id": "lu_np2_default_current_dynamic_profiled_r0_A1",
+      "sample_id": "lu_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1",
       "phase": "timed",
       "timed": true,
       "workload": "lu",
@@ -2864,21 +3091,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r0_A1/report.csv",
+        "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r0_A1/execution_report.json"
+        "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r0_A1",
+      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1",
       "artifacts": {
-        "log": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r0_A1/run.log",
-        "report_csv": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r0_A1/report.csv",
-        "meta_json": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r0_A1/meta.json",
-        "execution_report": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r0_A1/execution_report.json"
+        "log": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1/run.log",
+        "report_csv": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1/report.csv",
+        "meta_json": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1/meta.json",
+        "execution_report": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1/execution_report.json"
       }
     },
     {
       "run_index": 43,
-      "sample_id": "lu_np2_default_current_adaptive_r0_B",
+      "sample_id": "lu_np2_default_current_adaptive_r0_dynamic_profiled_B",
       "phase": "timed",
       "timed": true,
       "workload": "lu",
@@ -2930,21 +3157,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/lu_np2_default_current_adaptive_r0_B/report.csv",
+        "/content/runs_large/samples/lu_np2_default_current_adaptive_r0_dynamic_profiled_B/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/lu_np2_default_current_adaptive_r0_B/execution_report.json"
+        "/content/runs_large/samples/lu_np2_default_current_adaptive_r0_dynamic_profiled_B/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_adaptive_r0_B",
+      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_adaptive_r0_dynamic_profiled_B",
       "artifacts": {
-        "log": "/content/runs_large/samples/lu_np2_default_current_adaptive_r0_B/run.log",
-        "report_csv": "/content/runs_large/samples/lu_np2_default_current_adaptive_r0_B/report.csv",
-        "meta_json": "/content/runs_large/samples/lu_np2_default_current_adaptive_r0_B/meta.json",
-        "execution_report": "/content/runs_large/samples/lu_np2_default_current_adaptive_r0_B/execution_report.json"
+        "log": "/content/runs_large/samples/lu_np2_default_current_adaptive_r0_dynamic_profiled_B/run.log",
+        "report_csv": "/content/runs_large/samples/lu_np2_default_current_adaptive_r0_dynamic_profiled_B/report.csv",
+        "meta_json": "/content/runs_large/samples/lu_np2_default_current_adaptive_r0_dynamic_profiled_B/meta.json",
+        "execution_report": "/content/runs_large/samples/lu_np2_default_current_adaptive_r0_dynamic_profiled_B/execution_report.json"
       }
     },
     {
       "run_index": 44,
-      "sample_id": "lu_np2_default_current_dynamic_profiled_r0_A2",
+      "sample_id": "lu_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2",
       "phase": "timed",
       "timed": true,
       "workload": "lu",
@@ -2998,21 +3225,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r0_A2/report.csv",
+        "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r0_A2/execution_report.json"
+        "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r0_A2",
+      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2",
       "artifacts": {
-        "log": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r0_A2/run.log",
-        "report_csv": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r0_A2/report.csv",
-        "meta_json": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r0_A2/meta.json",
-        "execution_report": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r0_A2/execution_report.json"
+        "log": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2/run.log",
+        "report_csv": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2/report.csv",
+        "meta_json": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2/meta.json",
+        "execution_report": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2/execution_report.json"
       }
     },
     {
       "run_index": 45,
-      "sample_id": "lu_np2_default_current_dynamic_threshold_r1_A1",
+      "sample_id": "lu_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1",
       "phase": "timed",
       "timed": true,
       "workload": "lu",
@@ -3066,21 +3293,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r1_A1/report.csv",
+        "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r1_A1/execution_report.json"
+        "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r1_A1",
+      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1",
       "artifacts": {
-        "log": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r1_A1/run.log",
-        "report_csv": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r1_A1/report.csv",
-        "meta_json": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r1_A1/meta.json",
-        "execution_report": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r1_A1/execution_report.json"
+        "log": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1/run.log",
+        "report_csv": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1/report.csv",
+        "meta_json": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1/meta.json",
+        "execution_report": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1/execution_report.json"
       }
     },
     {
       "run_index": 46,
-      "sample_id": "lu_np2_default_current_adaptive_r1_B",
+      "sample_id": "lu_np2_default_current_adaptive_r1_dynamic_threshold_B",
       "phase": "timed",
       "timed": true,
       "workload": "lu",
@@ -3132,21 +3359,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/lu_np2_default_current_adaptive_r1_B/report.csv",
+        "/content/runs_large/samples/lu_np2_default_current_adaptive_r1_dynamic_threshold_B/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/lu_np2_default_current_adaptive_r1_B/execution_report.json"
+        "/content/runs_large/samples/lu_np2_default_current_adaptive_r1_dynamic_threshold_B/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_adaptive_r1_B",
+      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_adaptive_r1_dynamic_threshold_B",
       "artifacts": {
-        "log": "/content/runs_large/samples/lu_np2_default_current_adaptive_r1_B/run.log",
-        "report_csv": "/content/runs_large/samples/lu_np2_default_current_adaptive_r1_B/report.csv",
-        "meta_json": "/content/runs_large/samples/lu_np2_default_current_adaptive_r1_B/meta.json",
-        "execution_report": "/content/runs_large/samples/lu_np2_default_current_adaptive_r1_B/execution_report.json"
+        "log": "/content/runs_large/samples/lu_np2_default_current_adaptive_r1_dynamic_threshold_B/run.log",
+        "report_csv": "/content/runs_large/samples/lu_np2_default_current_adaptive_r1_dynamic_threshold_B/report.csv",
+        "meta_json": "/content/runs_large/samples/lu_np2_default_current_adaptive_r1_dynamic_threshold_B/meta.json",
+        "execution_report": "/content/runs_large/samples/lu_np2_default_current_adaptive_r1_dynamic_threshold_B/execution_report.json"
       }
     },
     {
       "run_index": 47,
-      "sample_id": "lu_np2_default_current_dynamic_threshold_r1_A2",
+      "sample_id": "lu_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2",
       "phase": "timed",
       "timed": true,
       "workload": "lu",
@@ -3200,21 +3427,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r1_A2/report.csv",
+        "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r1_A2/execution_report.json"
+        "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r1_A2",
+      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2",
       "artifacts": {
-        "log": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r1_A2/run.log",
-        "report_csv": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r1_A2/report.csv",
-        "meta_json": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r1_A2/meta.json",
-        "execution_report": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r1_A2/execution_report.json"
+        "log": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2/run.log",
+        "report_csv": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2/report.csv",
+        "meta_json": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2/meta.json",
+        "execution_report": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2/execution_report.json"
       }
     },
     {
       "run_index": 48,
-      "sample_id": "lu_np2_default_current_dynamic_profiled_r1_A1",
+      "sample_id": "lu_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1",
       "phase": "timed",
       "timed": true,
       "workload": "lu",
@@ -3268,21 +3495,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r1_A1/report.csv",
+        "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r1_A1/execution_report.json"
+        "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r1_A1",
+      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1",
       "artifacts": {
-        "log": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r1_A1/run.log",
-        "report_csv": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r1_A1/report.csv",
-        "meta_json": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r1_A1/meta.json",
-        "execution_report": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r1_A1/execution_report.json"
+        "log": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1/run.log",
+        "report_csv": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1/report.csv",
+        "meta_json": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1/meta.json",
+        "execution_report": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1/execution_report.json"
       }
     },
     {
       "run_index": 49,
-      "sample_id": "lu_np2_default_current_adaptive_r1_B",
+      "sample_id": "lu_np2_default_current_adaptive_r1_dynamic_profiled_B",
       "phase": "timed",
       "timed": true,
       "workload": "lu",
@@ -3334,21 +3561,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/lu_np2_default_current_adaptive_r1_B/report.csv",
+        "/content/runs_large/samples/lu_np2_default_current_adaptive_r1_dynamic_profiled_B/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/lu_np2_default_current_adaptive_r1_B/execution_report.json"
+        "/content/runs_large/samples/lu_np2_default_current_adaptive_r1_dynamic_profiled_B/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_adaptive_r1_B",
+      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_adaptive_r1_dynamic_profiled_B",
       "artifacts": {
-        "log": "/content/runs_large/samples/lu_np2_default_current_adaptive_r1_B/run.log",
-        "report_csv": "/content/runs_large/samples/lu_np2_default_current_adaptive_r1_B/report.csv",
-        "meta_json": "/content/runs_large/samples/lu_np2_default_current_adaptive_r1_B/meta.json",
-        "execution_report": "/content/runs_large/samples/lu_np2_default_current_adaptive_r1_B/execution_report.json"
+        "log": "/content/runs_large/samples/lu_np2_default_current_adaptive_r1_dynamic_profiled_B/run.log",
+        "report_csv": "/content/runs_large/samples/lu_np2_default_current_adaptive_r1_dynamic_profiled_B/report.csv",
+        "meta_json": "/content/runs_large/samples/lu_np2_default_current_adaptive_r1_dynamic_profiled_B/meta.json",
+        "execution_report": "/content/runs_large/samples/lu_np2_default_current_adaptive_r1_dynamic_profiled_B/execution_report.json"
       }
     },
     {
       "run_index": 50,
-      "sample_id": "lu_np2_default_current_dynamic_profiled_r1_A2",
+      "sample_id": "lu_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2",
       "phase": "timed",
       "timed": true,
       "workload": "lu",
@@ -3402,21 +3629,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r1_A2/report.csv",
+        "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r1_A2/execution_report.json"
+        "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r1_A2",
+      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2",
       "artifacts": {
-        "log": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r1_A2/run.log",
-        "report_csv": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r1_A2/report.csv",
-        "meta_json": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r1_A2/meta.json",
-        "execution_report": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r1_A2/execution_report.json"
+        "log": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2/run.log",
+        "report_csv": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2/report.csv",
+        "meta_json": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2/meta.json",
+        "execution_report": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2/execution_report.json"
       }
     },
     {
       "run_index": 51,
-      "sample_id": "lu_np2_default_current_dynamic_threshold_r2_A1",
+      "sample_id": "lu_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1",
       "phase": "timed",
       "timed": true,
       "workload": "lu",
@@ -3470,21 +3697,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r2_A1/report.csv",
+        "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r2_A1/execution_report.json"
+        "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r2_A1",
+      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1",
       "artifacts": {
-        "log": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r2_A1/run.log",
-        "report_csv": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r2_A1/report.csv",
-        "meta_json": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r2_A1/meta.json",
-        "execution_report": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r2_A1/execution_report.json"
+        "log": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1/run.log",
+        "report_csv": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1/report.csv",
+        "meta_json": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1/meta.json",
+        "execution_report": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1/execution_report.json"
       }
     },
     {
       "run_index": 52,
-      "sample_id": "lu_np2_default_current_adaptive_r2_B",
+      "sample_id": "lu_np2_default_current_adaptive_r2_dynamic_threshold_B",
       "phase": "timed",
       "timed": true,
       "workload": "lu",
@@ -3536,21 +3763,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/lu_np2_default_current_adaptive_r2_B/report.csv",
+        "/content/runs_large/samples/lu_np2_default_current_adaptive_r2_dynamic_threshold_B/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/lu_np2_default_current_adaptive_r2_B/execution_report.json"
+        "/content/runs_large/samples/lu_np2_default_current_adaptive_r2_dynamic_threshold_B/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_adaptive_r2_B",
+      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_adaptive_r2_dynamic_threshold_B",
       "artifacts": {
-        "log": "/content/runs_large/samples/lu_np2_default_current_adaptive_r2_B/run.log",
-        "report_csv": "/content/runs_large/samples/lu_np2_default_current_adaptive_r2_B/report.csv",
-        "meta_json": "/content/runs_large/samples/lu_np2_default_current_adaptive_r2_B/meta.json",
-        "execution_report": "/content/runs_large/samples/lu_np2_default_current_adaptive_r2_B/execution_report.json"
+        "log": "/content/runs_large/samples/lu_np2_default_current_adaptive_r2_dynamic_threshold_B/run.log",
+        "report_csv": "/content/runs_large/samples/lu_np2_default_current_adaptive_r2_dynamic_threshold_B/report.csv",
+        "meta_json": "/content/runs_large/samples/lu_np2_default_current_adaptive_r2_dynamic_threshold_B/meta.json",
+        "execution_report": "/content/runs_large/samples/lu_np2_default_current_adaptive_r2_dynamic_threshold_B/execution_report.json"
       }
     },
     {
       "run_index": 53,
-      "sample_id": "lu_np2_default_current_dynamic_threshold_r2_A2",
+      "sample_id": "lu_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2",
       "phase": "timed",
       "timed": true,
       "workload": "lu",
@@ -3604,21 +3831,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r2_A2/report.csv",
+        "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r2_A2/execution_report.json"
+        "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r2_A2",
+      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2",
       "artifacts": {
-        "log": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r2_A2/run.log",
-        "report_csv": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r2_A2/report.csv",
-        "meta_json": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r2_A2/meta.json",
-        "execution_report": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r2_A2/execution_report.json"
+        "log": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2/run.log",
+        "report_csv": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2/report.csv",
+        "meta_json": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2/meta.json",
+        "execution_report": "/content/runs_large/samples/lu_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2/execution_report.json"
       }
     },
     {
       "run_index": 54,
-      "sample_id": "lu_np2_default_current_dynamic_profiled_r2_A1",
+      "sample_id": "lu_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1",
       "phase": "timed",
       "timed": true,
       "workload": "lu",
@@ -3672,21 +3899,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r2_A1/report.csv",
+        "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r2_A1/execution_report.json"
+        "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r2_A1",
+      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1",
       "artifacts": {
-        "log": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r2_A1/run.log",
-        "report_csv": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r2_A1/report.csv",
-        "meta_json": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r2_A1/meta.json",
-        "execution_report": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r2_A1/execution_report.json"
+        "log": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1/run.log",
+        "report_csv": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1/report.csv",
+        "meta_json": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1/meta.json",
+        "execution_report": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1/execution_report.json"
       }
     },
     {
       "run_index": 55,
-      "sample_id": "lu_np2_default_current_adaptive_r2_B",
+      "sample_id": "lu_np2_default_current_adaptive_r2_dynamic_profiled_B",
       "phase": "timed",
       "timed": true,
       "workload": "lu",
@@ -3738,21 +3965,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/lu_np2_default_current_adaptive_r2_B/report.csv",
+        "/content/runs_large/samples/lu_np2_default_current_adaptive_r2_dynamic_profiled_B/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/lu_np2_default_current_adaptive_r2_B/execution_report.json"
+        "/content/runs_large/samples/lu_np2_default_current_adaptive_r2_dynamic_profiled_B/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_adaptive_r2_B",
+      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_adaptive_r2_dynamic_profiled_B",
       "artifacts": {
-        "log": "/content/runs_large/samples/lu_np2_default_current_adaptive_r2_B/run.log",
-        "report_csv": "/content/runs_large/samples/lu_np2_default_current_adaptive_r2_B/report.csv",
-        "meta_json": "/content/runs_large/samples/lu_np2_default_current_adaptive_r2_B/meta.json",
-        "execution_report": "/content/runs_large/samples/lu_np2_default_current_adaptive_r2_B/execution_report.json"
+        "log": "/content/runs_large/samples/lu_np2_default_current_adaptive_r2_dynamic_profiled_B/run.log",
+        "report_csv": "/content/runs_large/samples/lu_np2_default_current_adaptive_r2_dynamic_profiled_B/report.csv",
+        "meta_json": "/content/runs_large/samples/lu_np2_default_current_adaptive_r2_dynamic_profiled_B/meta.json",
+        "execution_report": "/content/runs_large/samples/lu_np2_default_current_adaptive_r2_dynamic_profiled_B/execution_report.json"
       }
     },
     {
       "run_index": 56,
-      "sample_id": "lu_np2_default_current_dynamic_profiled_r2_A2",
+      "sample_id": "lu_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2",
       "phase": "timed",
       "timed": true,
       "workload": "lu",
@@ -3806,16 +4033,16 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r2_A2/report.csv",
+        "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r2_A2/execution_report.json"
+        "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r2_A2",
+      "sample_dir": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2",
       "artifacts": {
-        "log": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r2_A2/run.log",
-        "report_csv": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r2_A2/report.csv",
-        "meta_json": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r2_A2/meta.json",
-        "execution_report": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r2_A2/execution_report.json"
+        "log": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2/run.log",
+        "report_csv": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2/report.csv",
+        "meta_json": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2/meta.json",
+        "execution_report": "/content/runs_large/samples/lu_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2/execution_report.json"
       }
     },
     {
@@ -3884,7 +4111,7 @@
     },
     {
       "run_index": 58,
-      "sample_id": "map_np2_default_current_dynamic_threshold_r0_A1",
+      "sample_id": "map_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1",
       "phase": "timed",
       "timed": true,
       "workload": "map",
@@ -3934,21 +4161,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r0_A1/report.csv",
+        "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r0_A1/execution_report.json"
+        "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r0_A1",
+      "sample_dir": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1",
       "artifacts": {
-        "log": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r0_A1/run.log",
-        "report_csv": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r0_A1/report.csv",
-        "meta_json": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r0_A1/meta.json",
-        "execution_report": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r0_A1/execution_report.json"
+        "log": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1/run.log",
+        "report_csv": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1/report.csv",
+        "meta_json": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1/meta.json",
+        "execution_report": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A1/execution_report.json"
       }
     },
     {
       "run_index": 59,
-      "sample_id": "map_np2_default_current_adaptive_r0_B",
+      "sample_id": "map_np2_default_current_adaptive_r0_dynamic_threshold_B",
       "phase": "timed",
       "timed": true,
       "workload": "map",
@@ -3996,21 +4223,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/map_np2_default_current_adaptive_r0_B/report.csv",
+        "/content/runs_large/samples/map_np2_default_current_adaptive_r0_dynamic_threshold_B/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/map_np2_default_current_adaptive_r0_B/execution_report.json"
+        "/content/runs_large/samples/map_np2_default_current_adaptive_r0_dynamic_threshold_B/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/map_np2_default_current_adaptive_r0_B",
+      "sample_dir": "/content/runs_large/samples/map_np2_default_current_adaptive_r0_dynamic_threshold_B",
       "artifacts": {
-        "log": "/content/runs_large/samples/map_np2_default_current_adaptive_r0_B/run.log",
-        "report_csv": "/content/runs_large/samples/map_np2_default_current_adaptive_r0_B/report.csv",
-        "meta_json": "/content/runs_large/samples/map_np2_default_current_adaptive_r0_B/meta.json",
-        "execution_report": "/content/runs_large/samples/map_np2_default_current_adaptive_r0_B/execution_report.json"
+        "log": "/content/runs_large/samples/map_np2_default_current_adaptive_r0_dynamic_threshold_B/run.log",
+        "report_csv": "/content/runs_large/samples/map_np2_default_current_adaptive_r0_dynamic_threshold_B/report.csv",
+        "meta_json": "/content/runs_large/samples/map_np2_default_current_adaptive_r0_dynamic_threshold_B/meta.json",
+        "execution_report": "/content/runs_large/samples/map_np2_default_current_adaptive_r0_dynamic_threshold_B/execution_report.json"
       }
     },
     {
       "run_index": 60,
-      "sample_id": "map_np2_default_current_dynamic_threshold_r0_A2",
+      "sample_id": "map_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2",
       "phase": "timed",
       "timed": true,
       "workload": "map",
@@ -4060,21 +4287,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r0_A2/report.csv",
+        "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r0_A2/execution_report.json"
+        "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r0_A2",
+      "sample_dir": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2",
       "artifacts": {
-        "log": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r0_A2/run.log",
-        "report_csv": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r0_A2/report.csv",
-        "meta_json": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r0_A2/meta.json",
-        "execution_report": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r0_A2/execution_report.json"
+        "log": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2/run.log",
+        "report_csv": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2/report.csv",
+        "meta_json": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2/meta.json",
+        "execution_report": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r0_dynamic_threshold_A2/execution_report.json"
       }
     },
     {
       "run_index": 61,
-      "sample_id": "map_np2_default_current_dynamic_profiled_r0_A1",
+      "sample_id": "map_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1",
       "phase": "timed",
       "timed": true,
       "workload": "map",
@@ -4124,21 +4351,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r0_A1/report.csv",
+        "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r0_A1/execution_report.json"
+        "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r0_A1",
+      "sample_dir": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1",
       "artifacts": {
-        "log": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r0_A1/run.log",
-        "report_csv": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r0_A1/report.csv",
-        "meta_json": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r0_A1/meta.json",
-        "execution_report": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r0_A1/execution_report.json"
+        "log": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1/run.log",
+        "report_csv": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1/report.csv",
+        "meta_json": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1/meta.json",
+        "execution_report": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A1/execution_report.json"
       }
     },
     {
       "run_index": 62,
-      "sample_id": "map_np2_default_current_adaptive_r0_B",
+      "sample_id": "map_np2_default_current_adaptive_r0_dynamic_profiled_B",
       "phase": "timed",
       "timed": true,
       "workload": "map",
@@ -4186,21 +4413,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/map_np2_default_current_adaptive_r0_B/report.csv",
+        "/content/runs_large/samples/map_np2_default_current_adaptive_r0_dynamic_profiled_B/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/map_np2_default_current_adaptive_r0_B/execution_report.json"
+        "/content/runs_large/samples/map_np2_default_current_adaptive_r0_dynamic_profiled_B/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/map_np2_default_current_adaptive_r0_B",
+      "sample_dir": "/content/runs_large/samples/map_np2_default_current_adaptive_r0_dynamic_profiled_B",
       "artifacts": {
-        "log": "/content/runs_large/samples/map_np2_default_current_adaptive_r0_B/run.log",
-        "report_csv": "/content/runs_large/samples/map_np2_default_current_adaptive_r0_B/report.csv",
-        "meta_json": "/content/runs_large/samples/map_np2_default_current_adaptive_r0_B/meta.json",
-        "execution_report": "/content/runs_large/samples/map_np2_default_current_adaptive_r0_B/execution_report.json"
+        "log": "/content/runs_large/samples/map_np2_default_current_adaptive_r0_dynamic_profiled_B/run.log",
+        "report_csv": "/content/runs_large/samples/map_np2_default_current_adaptive_r0_dynamic_profiled_B/report.csv",
+        "meta_json": "/content/runs_large/samples/map_np2_default_current_adaptive_r0_dynamic_profiled_B/meta.json",
+        "execution_report": "/content/runs_large/samples/map_np2_default_current_adaptive_r0_dynamic_profiled_B/execution_report.json"
       }
     },
     {
       "run_index": 63,
-      "sample_id": "map_np2_default_current_dynamic_profiled_r0_A2",
+      "sample_id": "map_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2",
       "phase": "timed",
       "timed": true,
       "workload": "map",
@@ -4250,21 +4477,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r0_A2/report.csv",
+        "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r0_A2/execution_report.json"
+        "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r0_A2",
+      "sample_dir": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2",
       "artifacts": {
-        "log": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r0_A2/run.log",
-        "report_csv": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r0_A2/report.csv",
-        "meta_json": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r0_A2/meta.json",
-        "execution_report": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r0_A2/execution_report.json"
+        "log": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2/run.log",
+        "report_csv": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2/report.csv",
+        "meta_json": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2/meta.json",
+        "execution_report": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r0_dynamic_profiled_A2/execution_report.json"
       }
     },
     {
       "run_index": 64,
-      "sample_id": "map_np2_default_current_dynamic_threshold_r1_A1",
+      "sample_id": "map_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1",
       "phase": "timed",
       "timed": true,
       "workload": "map",
@@ -4314,21 +4541,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r1_A1/report.csv",
+        "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r1_A1/execution_report.json"
+        "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r1_A1",
+      "sample_dir": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1",
       "artifacts": {
-        "log": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r1_A1/run.log",
-        "report_csv": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r1_A1/report.csv",
-        "meta_json": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r1_A1/meta.json",
-        "execution_report": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r1_A1/execution_report.json"
+        "log": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1/run.log",
+        "report_csv": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1/report.csv",
+        "meta_json": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1/meta.json",
+        "execution_report": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A1/execution_report.json"
       }
     },
     {
       "run_index": 65,
-      "sample_id": "map_np2_default_current_adaptive_r1_B",
+      "sample_id": "map_np2_default_current_adaptive_r1_dynamic_threshold_B",
       "phase": "timed",
       "timed": true,
       "workload": "map",
@@ -4376,21 +4603,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/map_np2_default_current_adaptive_r1_B/report.csv",
+        "/content/runs_large/samples/map_np2_default_current_adaptive_r1_dynamic_threshold_B/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/map_np2_default_current_adaptive_r1_B/execution_report.json"
+        "/content/runs_large/samples/map_np2_default_current_adaptive_r1_dynamic_threshold_B/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/map_np2_default_current_adaptive_r1_B",
+      "sample_dir": "/content/runs_large/samples/map_np2_default_current_adaptive_r1_dynamic_threshold_B",
       "artifacts": {
-        "log": "/content/runs_large/samples/map_np2_default_current_adaptive_r1_B/run.log",
-        "report_csv": "/content/runs_large/samples/map_np2_default_current_adaptive_r1_B/report.csv",
-        "meta_json": "/content/runs_large/samples/map_np2_default_current_adaptive_r1_B/meta.json",
-        "execution_report": "/content/runs_large/samples/map_np2_default_current_adaptive_r1_B/execution_report.json"
+        "log": "/content/runs_large/samples/map_np2_default_current_adaptive_r1_dynamic_threshold_B/run.log",
+        "report_csv": "/content/runs_large/samples/map_np2_default_current_adaptive_r1_dynamic_threshold_B/report.csv",
+        "meta_json": "/content/runs_large/samples/map_np2_default_current_adaptive_r1_dynamic_threshold_B/meta.json",
+        "execution_report": "/content/runs_large/samples/map_np2_default_current_adaptive_r1_dynamic_threshold_B/execution_report.json"
       }
     },
     {
       "run_index": 66,
-      "sample_id": "map_np2_default_current_dynamic_threshold_r1_A2",
+      "sample_id": "map_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2",
       "phase": "timed",
       "timed": true,
       "workload": "map",
@@ -4440,21 +4667,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r1_A2/report.csv",
+        "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r1_A2/execution_report.json"
+        "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r1_A2",
+      "sample_dir": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2",
       "artifacts": {
-        "log": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r1_A2/run.log",
-        "report_csv": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r1_A2/report.csv",
-        "meta_json": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r1_A2/meta.json",
-        "execution_report": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r1_A2/execution_report.json"
+        "log": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2/run.log",
+        "report_csv": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2/report.csv",
+        "meta_json": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2/meta.json",
+        "execution_report": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r1_dynamic_threshold_A2/execution_report.json"
       }
     },
     {
       "run_index": 67,
-      "sample_id": "map_np2_default_current_dynamic_profiled_r1_A1",
+      "sample_id": "map_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1",
       "phase": "timed",
       "timed": true,
       "workload": "map",
@@ -4504,21 +4731,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r1_A1/report.csv",
+        "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r1_A1/execution_report.json"
+        "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r1_A1",
+      "sample_dir": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1",
       "artifacts": {
-        "log": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r1_A1/run.log",
-        "report_csv": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r1_A1/report.csv",
-        "meta_json": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r1_A1/meta.json",
-        "execution_report": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r1_A1/execution_report.json"
+        "log": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1/run.log",
+        "report_csv": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1/report.csv",
+        "meta_json": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1/meta.json",
+        "execution_report": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A1/execution_report.json"
       }
     },
     {
       "run_index": 68,
-      "sample_id": "map_np2_default_current_adaptive_r1_B",
+      "sample_id": "map_np2_default_current_adaptive_r1_dynamic_profiled_B",
       "phase": "timed",
       "timed": true,
       "workload": "map",
@@ -4566,21 +4793,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/map_np2_default_current_adaptive_r1_B/report.csv",
+        "/content/runs_large/samples/map_np2_default_current_adaptive_r1_dynamic_profiled_B/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/map_np2_default_current_adaptive_r1_B/execution_report.json"
+        "/content/runs_large/samples/map_np2_default_current_adaptive_r1_dynamic_profiled_B/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/map_np2_default_current_adaptive_r1_B",
+      "sample_dir": "/content/runs_large/samples/map_np2_default_current_adaptive_r1_dynamic_profiled_B",
       "artifacts": {
-        "log": "/content/runs_large/samples/map_np2_default_current_adaptive_r1_B/run.log",
-        "report_csv": "/content/runs_large/samples/map_np2_default_current_adaptive_r1_B/report.csv",
-        "meta_json": "/content/runs_large/samples/map_np2_default_current_adaptive_r1_B/meta.json",
-        "execution_report": "/content/runs_large/samples/map_np2_default_current_adaptive_r1_B/execution_report.json"
+        "log": "/content/runs_large/samples/map_np2_default_current_adaptive_r1_dynamic_profiled_B/run.log",
+        "report_csv": "/content/runs_large/samples/map_np2_default_current_adaptive_r1_dynamic_profiled_B/report.csv",
+        "meta_json": "/content/runs_large/samples/map_np2_default_current_adaptive_r1_dynamic_profiled_B/meta.json",
+        "execution_report": "/content/runs_large/samples/map_np2_default_current_adaptive_r1_dynamic_profiled_B/execution_report.json"
       }
     },
     {
       "run_index": 69,
-      "sample_id": "map_np2_default_current_dynamic_profiled_r1_A2",
+      "sample_id": "map_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2",
       "phase": "timed",
       "timed": true,
       "workload": "map",
@@ -4630,21 +4857,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r1_A2/report.csv",
+        "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r1_A2/execution_report.json"
+        "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r1_A2",
+      "sample_dir": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2",
       "artifacts": {
-        "log": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r1_A2/run.log",
-        "report_csv": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r1_A2/report.csv",
-        "meta_json": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r1_A2/meta.json",
-        "execution_report": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r1_A2/execution_report.json"
+        "log": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2/run.log",
+        "report_csv": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2/report.csv",
+        "meta_json": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2/meta.json",
+        "execution_report": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r1_dynamic_profiled_A2/execution_report.json"
       }
     },
     {
       "run_index": 70,
-      "sample_id": "map_np2_default_current_dynamic_threshold_r2_A1",
+      "sample_id": "map_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1",
       "phase": "timed",
       "timed": true,
       "workload": "map",
@@ -4694,21 +4921,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r2_A1/report.csv",
+        "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r2_A1/execution_report.json"
+        "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r2_A1",
+      "sample_dir": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1",
       "artifacts": {
-        "log": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r2_A1/run.log",
-        "report_csv": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r2_A1/report.csv",
-        "meta_json": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r2_A1/meta.json",
-        "execution_report": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r2_A1/execution_report.json"
+        "log": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1/run.log",
+        "report_csv": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1/report.csv",
+        "meta_json": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1/meta.json",
+        "execution_report": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A1/execution_report.json"
       }
     },
     {
       "run_index": 71,
-      "sample_id": "map_np2_default_current_adaptive_r2_B",
+      "sample_id": "map_np2_default_current_adaptive_r2_dynamic_threshold_B",
       "phase": "timed",
       "timed": true,
       "workload": "map",
@@ -4756,21 +4983,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/map_np2_default_current_adaptive_r2_B/report.csv",
+        "/content/runs_large/samples/map_np2_default_current_adaptive_r2_dynamic_threshold_B/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/map_np2_default_current_adaptive_r2_B/execution_report.json"
+        "/content/runs_large/samples/map_np2_default_current_adaptive_r2_dynamic_threshold_B/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/map_np2_default_current_adaptive_r2_B",
+      "sample_dir": "/content/runs_large/samples/map_np2_default_current_adaptive_r2_dynamic_threshold_B",
       "artifacts": {
-        "log": "/content/runs_large/samples/map_np2_default_current_adaptive_r2_B/run.log",
-        "report_csv": "/content/runs_large/samples/map_np2_default_current_adaptive_r2_B/report.csv",
-        "meta_json": "/content/runs_large/samples/map_np2_default_current_adaptive_r2_B/meta.json",
-        "execution_report": "/content/runs_large/samples/map_np2_default_current_adaptive_r2_B/execution_report.json"
+        "log": "/content/runs_large/samples/map_np2_default_current_adaptive_r2_dynamic_threshold_B/run.log",
+        "report_csv": "/content/runs_large/samples/map_np2_default_current_adaptive_r2_dynamic_threshold_B/report.csv",
+        "meta_json": "/content/runs_large/samples/map_np2_default_current_adaptive_r2_dynamic_threshold_B/meta.json",
+        "execution_report": "/content/runs_large/samples/map_np2_default_current_adaptive_r2_dynamic_threshold_B/execution_report.json"
       }
     },
     {
       "run_index": 72,
-      "sample_id": "map_np2_default_current_dynamic_threshold_r2_A2",
+      "sample_id": "map_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2",
       "phase": "timed",
       "timed": true,
       "workload": "map",
@@ -4820,21 +5047,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r2_A2/report.csv",
+        "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r2_A2/execution_report.json"
+        "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r2_A2",
+      "sample_dir": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2",
       "artifacts": {
-        "log": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r2_A2/run.log",
-        "report_csv": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r2_A2/report.csv",
-        "meta_json": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r2_A2/meta.json",
-        "execution_report": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r2_A2/execution_report.json"
+        "log": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2/run.log",
+        "report_csv": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2/report.csv",
+        "meta_json": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2/meta.json",
+        "execution_report": "/content/runs_large/samples/map_np2_default_current_dynamic_threshold_r2_dynamic_threshold_A2/execution_report.json"
       }
     },
     {
       "run_index": 73,
-      "sample_id": "map_np2_default_current_dynamic_profiled_r2_A1",
+      "sample_id": "map_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1",
       "phase": "timed",
       "timed": true,
       "workload": "map",
@@ -4884,21 +5111,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r2_A1/report.csv",
+        "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r2_A1/execution_report.json"
+        "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r2_A1",
+      "sample_dir": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1",
       "artifacts": {
-        "log": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r2_A1/run.log",
-        "report_csv": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r2_A1/report.csv",
-        "meta_json": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r2_A1/meta.json",
-        "execution_report": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r2_A1/execution_report.json"
+        "log": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1/run.log",
+        "report_csv": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1/report.csv",
+        "meta_json": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1/meta.json",
+        "execution_report": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A1/execution_report.json"
       }
     },
     {
       "run_index": 74,
-      "sample_id": "map_np2_default_current_adaptive_r2_B",
+      "sample_id": "map_np2_default_current_adaptive_r2_dynamic_profiled_B",
       "phase": "timed",
       "timed": true,
       "workload": "map",
@@ -4946,21 +5173,21 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/map_np2_default_current_adaptive_r2_B/report.csv",
+        "/content/runs_large/samples/map_np2_default_current_adaptive_r2_dynamic_profiled_B/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/map_np2_default_current_adaptive_r2_B/execution_report.json"
+        "/content/runs_large/samples/map_np2_default_current_adaptive_r2_dynamic_profiled_B/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/map_np2_default_current_adaptive_r2_B",
+      "sample_dir": "/content/runs_large/samples/map_np2_default_current_adaptive_r2_dynamic_profiled_B",
       "artifacts": {
-        "log": "/content/runs_large/samples/map_np2_default_current_adaptive_r2_B/run.log",
-        "report_csv": "/content/runs_large/samples/map_np2_default_current_adaptive_r2_B/report.csv",
-        "meta_json": "/content/runs_large/samples/map_np2_default_current_adaptive_r2_B/meta.json",
-        "execution_report": "/content/runs_large/samples/map_np2_default_current_adaptive_r2_B/execution_report.json"
+        "log": "/content/runs_large/samples/map_np2_default_current_adaptive_r2_dynamic_profiled_B/run.log",
+        "report_csv": "/content/runs_large/samples/map_np2_default_current_adaptive_r2_dynamic_profiled_B/report.csv",
+        "meta_json": "/content/runs_large/samples/map_np2_default_current_adaptive_r2_dynamic_profiled_B/meta.json",
+        "execution_report": "/content/runs_large/samples/map_np2_default_current_adaptive_r2_dynamic_profiled_B/execution_report.json"
       }
     },
     {
       "run_index": 75,
-      "sample_id": "map_np2_default_current_dynamic_profiled_r2_A2",
+      "sample_id": "map_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2",
       "phase": "timed",
       "timed": true,
       "workload": "map",
@@ -5010,16 +5237,16 @@
         "--stats-interval",
         "10",
         "--report-csv",
-        "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r2_A2/report.csv",
+        "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2/report.csv",
         "--execution-report",
-        "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r2_A2/execution_report.json"
+        "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2/execution_report.json"
       ],
-      "sample_dir": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r2_A2",
+      "sample_dir": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2",
       "artifacts": {
-        "log": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r2_A2/run.log",
-        "report_csv": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r2_A2/report.csv",
-        "meta_json": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r2_A2/meta.json",
-        "execution_report": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r2_A2/execution_report.json"
+        "log": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2/run.log",
+        "report_csv": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2/report.csv",
+        "meta_json": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2/meta.json",
+        "execution_report": "/content/runs_large/samples/map_np2_default_current_dynamic_profiled_r2_dynamic_profiled_A2/execution_report.json"
       }
     }
   ]
