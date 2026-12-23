@@ -86,8 +86,8 @@ class TestArtifactNames(unittest.TestCase):
         self.assertIn("run_manifest.json", runner)
         self.assertNotIn("super_matrix_paired_ratios.csv", readme)
 
-        self.assertIn("Artifacts generated in", readme)
-        section = readme.split("Artifacts generated in", 1)[1].split("Offline recovery", 1)[0]
+        self.assertIn("Artifacts are written under", readme)
+        section = readme.split("Artifacts are written under", 1)[1].split("\n\n", 1)[0]
         for name in (
             "SUPER_JOB_REPORT.md",
             "super_matrix_summary.csv",
@@ -240,14 +240,22 @@ class TestReadmeDocumentation(unittest.TestCase):
         self.assertRegex(section, r"(?i)(cannot substitute|does not replace)")
         self.assertNotIn("build/colab", section)
 
-    def test_readme_super_job_section(self):
+    def test_readme_benchmark_jobs_section(self):
         readme = read("README.md")
-        self.assertIn("### Super Job Variance Investigation Workflow", readme)
-        section = readme.split("### Super Job Variance Investigation Workflow", 1)[1].split("\n## ", 1)[0]
-        self.assertIn("./build.sh all", section)
-        self.assertIn("qsub job_harmony_super.pbs", section)
-        self.assertIn("benchmarks/analyze_super_matrix.py", section)
-        self.assertIn("--summarize-only", section)
+        self.assertIn("### PBS Benchmark Jobs", readme)
+        section = readme.split("### PBS Benchmark Jobs", 1)[1].split("\n## ", 1)[0]
+        for expected in (
+            "./build.sh all",
+            "qsub job_harmony_erad_hwtopolb.pbs",
+            "qsub job_harmony_balance_modes.pbs",
+            "kneighbor",
+            "leanmd",
+            "cardiac",
+            "-np 2, 4, 8",
+            "results/benchmark_run_<profile>_<JOBID>/np-<NP>/",
+        ):
+            self.assertIn(expected, section)
+        self.assertNotIn("job_harmony_super.pbs", section)
 
 
 class TestCoreFreezeBaselineConsistency(unittest.TestCase):

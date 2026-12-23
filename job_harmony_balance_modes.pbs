@@ -13,4 +13,4 @@
 
 set -euo pipefail
 HARMONY_ROOT="${HARMONY_ROOT:-${PBS_O_WORKDIR:-$(pwd)}}"
-exec bash "$HARMONY_ROOT/scripts/pbs/run_super_job.sh" balance_modes
+exec bash "$HARMONY_ROOT/scripts/pbs/run_benchmark_job.sh" balance_modes

@@ -59,7 +59,7 @@ done
 
 job_id="${PBS_JOBID:-manual_$(date +%Y%m%d_%H%M%S)}"
 job_id="${job_id//[^A-Za-z0-9._-]/_}"
-output_root="$HARMONY_ROOT/results/split_super_${profile}_${job_id}"
+output_root="$HARMONY_ROOT/results/benchmark_run_${profile}_${job_id}"
 mkdir -p "$output_root"
 nodefile_dir="$(mktemp -d "${TMPDIR:-/tmp}/harmony_${profile}.XXXXXX")"
 trap 'rm -rf -- "$nodefile_dir"' EXIT

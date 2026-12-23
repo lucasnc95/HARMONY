@@ -48,7 +48,7 @@ src/                   library (libharmony.a)
 tools/migration_profiler/  measures the migration cost (profiled policies)
 tools/harmony_plot.py  profiler graphs of a run from its execution report (gnuplot)
 tools/topo_probe/          measures PCIe and MPI latency/bandwidth (JSON output)
-benchmarks/                kNeighbor, LeanMD, Super Job matrix runner, telemetry probe, and analyzer
+benchmarks/                kNeighbor, LeanMD, benchmark matrix runner, telemetry probe, and analyzer
 colab/                     optional Google Colab Pre-Cluster Validation scripts and notebook
 examples/                  standalone applications, each with its own build.sh
   quickstart_stencil1d/  minimal example, checked against the CPU
@@ -58,8 +58,7 @@ examples/                  standalone applications, each with its own build.sh
   stencil2d/             2D stencils and a map kernel (ocean, lu, map): HARMONY vs. hand-written MPI+OpenCL
   run_checks.sh          builds and checks every example
 tests/                     C++ unit/preflight tests (tests/bin/test_*), Python harnesses, and check_invariants.sh
-docs/adr/                  Architectural Decision Records (Super Job & Pre-Cluster Validation)
-job_harmony_super.pbs          single-allocation PBS Super Job batch script
+docs/adr/                  Architectural Decision Records (HPC execution & Pre-Cluster Validation)
 job_harmony_erad_hwtopolb.pbs  focused ERAD vs. HWTOPOLB PBS job
 job_harmony_balance_modes.pbs  focused balance-mode PBS job
 GLOSSARY.md                domain ubiquitous language and prohibited synonyms
@@ -1026,7 +1025,7 @@ bash tests/run_tests.sh
 bash tests/check_invariants.sh
 ```
 
-## Pre-Cluster Validation and PBS Super Job Evaluation
+## Pre-Cluster Validation and HPC Benchmarking
 
 ### Pre-Cluster Validation on Google Colab (Optional)
 
@@ -1044,52 +1043,30 @@ Run Pre-Cluster Validation in two ways:
    - `bash colab/run_validation.sh`: Executes the 3-phase validation suite (Phase 1 R1-R5 unit tests, Phase 2 1- and 2-rank `tests/bin/test_async_halo_opencl`, Phase 3 short `bin/kneighbor` and `bin/leanmd` runs under `erad` and `hwtopolb`), writing logs and `colab_status.json`.
    - `bash colab/run_comparative_benchmarks.sh`: Runs scaled-for-Colab comparative baseline-vs-`adaptive` Pre-Cluster Validation across the scientific examples (`his`, `ocean`, `lu`, `map`, `cardiac`) plus `kneighbor` and `leanmd` using untimed warm-ups and paired Unprofiled Repetitions (Rotated Matrix or policy A/B/A Test), with optional `--baseline-ref` A/B worktree comparison; writes `comparative_summary.csv` and `comparative_summary.json`.
 
-### Super Job Variance Investigation Workflow
+### PBS Benchmark Jobs
 
-To evaluate multi-GPU load-balancing variance (`erad` vs. `hwtopolb`) on the HPC cluster while keeping the core runtime (`include/harmony/` and `src/`) frozen against the content manifest at `tests/core_freeze_manifest.json`, HARMONY provides a single-allocation PBS Super Job (`job_harmony_super.pbs`). It runs Preflight Verification, an untimed warm-up, a 5-repetition Rotated Matrix, an isolated A/B/A Test for seed 123, and multi-node GPU telemetry.
-
-1. **Pre-build on frontend** (compute-node compilation is strictly forbidden):
-   ```bash
-   ./build.sh all
-   ```
-2. **Submit Super Job**:
-   ```bash
-   qsub job_harmony_super.pbs
-   ```
-3. **Monitor job**:
-   ```bash
-   qstat -u $USER
-   ```
-
-4. **Artifacts generated in `results/variance_run_<JOBID>/`**:
-   - `SUPER_JOB_REPORT.md`: Markdown report with paired speedup ratios, dispersion analysis, and telemetry diagnostics.
-   - `super_matrix_summary.csv`: Aggregated per-sample wall times, loop durations, balance metrics, and boundary shifts.
-   - `super_matrix_paired.csv`: Paired comparison speedups (`erad` vs. `hwtopolb`) and repetition classification per seed.
-   - `hardware_telemetry.log`: Raw multi-node `nvidia-smi` telemetry snapshots.
-   - `hardware_telemetry.json`: Structured per-node and per-rank telemetry aggregated by `benchmarks/analyze_super_matrix.py`.
-   - `run_manifest.json`: Machine-readable manifest tracking every sample execution, seed schedule, and exit status.
-5. **Offline recovery command**:
-   Regenerate reports idempotently from raw CSVs and logs without re-running cluster workloads:
-   ```bash
-   python3 benchmarks/analyze_super_matrix.py --output-dir results/variance_run_<JOBID> --summarize-only
-   ```
-
-For shorter, focused runs, submit either split Super Job profile:
+Build the precompiled binaries on the frontend before submitting PBS jobs:
 
 ```bash
+./build.sh all
 qsub job_harmony_erad_hwtopolb.pbs
 qsub job_harmony_balance_modes.pbs
 ```
 
-The first compares ERAD with HWTOPOLB on `kneighbor` and `leanmd`; the second
-compares `off`, static/dynamic threshold, static/dynamic profiled, and adaptive
-balancing on `his`, `ocean`, `lu`, `map`, and `cardiac`. Both default to 20
-iterations, 2 repetitions, seed 123, and `-np 2, 4, 8`. The PBS allocation is
-restricted to `compute-0-2`, `compute-3-6`, and `compute-1-0`; the 4- and
-8-rank nodefiles include all three machines, while the 2-rank nodefile uses
-only `compute-0-2` and `compute-3-6`. Set `BENCH_NPS` to a space-separated
-subset of `2 4 8` to run selected process counts. Reports and manifests are
-written under `results/split_super_<profile>_<JOBID>/np-<NP>/`.
+`job_harmony_erad_hwtopolb.pbs` compares ERAD and HWTOPOLB on `kneighbor` and
+`leanmd`. `job_harmony_balance_modes.pbs` compares `off`, static/dynamic
+threshold, static/dynamic profiled, and adaptive balancing on `his`, `ocean`,
+`lu`, `map`, and `cardiac`.
+
+Both jobs default to 20 iterations, 2 repetitions, seed 123, and `-np 2, 4, 8`.
+The PBS allocation uses only `compute-0-2`, `compute-3-6`, and `compute-1-0`.
+The 2-rank nodefile uses the first two machines; the 4- and 8-rank nodefiles
+include all three. Set `BENCH_NPS` to a space-separated subset of `2 4 8` to
+select process counts.
+
+Artifacts are written under `results/benchmark_run_<profile>_<JOBID>/np-<NP>/`:
+`SUPER_JOB_REPORT.md`, `super_matrix_summary.csv`, `super_matrix_paired.csv`,
+`hardware_telemetry.log`, `hardware_telemetry.json`, and `run_manifest.json`.
 
 ## Amendment (2026-12-21 / Issue #44 & #45)
 
