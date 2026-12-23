@@ -214,10 +214,10 @@ resolve_workload_binary() {
             fi
             ;;
         ocean|lu|map)
-            if [[ -x "${examples_dir}/multi_kernel/bin/multi_kernel" ]]; then
-                echo "${examples_dir}/multi_kernel/bin/multi_kernel"
+            if [[ -x "${examples_dir}/stencil2d/bin/stencil2d" ]]; then
+                echo "${examples_dir}/stencil2d/bin/stencil2d"
             else
-                echo "${bin_dir}/multi_kernel"
+                echo "${bin_dir}/stencil2d"
             fi
             ;;
         cardiac)
@@ -640,16 +640,16 @@ execute_sample() {
             local exec_report_file="${output_dir}/${exec_report_basename}"
             local is_warmup=0
             [[ "$stage" == "warmup" ]] && is_warmup=1
-            local hx hy hz nx ny nz flop chains map_n c_time def_thr
+            local hx hy hz nx ny nz flop chains map_n cnx cny c_time def_thr
             case "$bench_scale" in
                 small)
-                    hx=8; hy=8; hz=40; nx=256; ny=256; nz=48; flop=4; chains=4; map_n=250003; c_time=20.0
+                    hx=8; hy=8; hz=40; nx=256; ny=256; nz=48; flop=4; chains=4; map_n=250003; cnx=4; cny=4; c_time=20.0
                     ;;
                 medium)
-                    hx=16; hy=16; hz=64; nx=512; ny=512; nz=64; flop=4; chains=4; map_n=1000003; c_time=40.0
+                    hx=16; hy=16; hz=64; nx=512; ny=512; nz=64; flop=4; chains=4; map_n=1000003; cnx=6; cny=6; c_time=40.0
                     ;;
                 large)
-                    hx=24; hy=24; hz=96; nx=1024; ny=1024; nz=96; flop=4; chains=4; map_n=2000003; c_time=80.0
+                    hx=24; hy=24; hz=96; nx=1024; ny=1024; nz=96; flop=4; chains=4; map_n=2000003; cnx=8; cny=8; c_time=80.0
                     ;;
             esac
             if [[ "$bench" == "his" ]]; then
@@ -672,8 +672,14 @@ execute_sample() {
                     --rebalance-interval "$bench_interval" --rebalance-threshold "$def_thr")
             elif [[ "$bench" == "cardiac" ]]; then
                 def_thr="${bench_rebalance_threshold:-0.01}"
-                cmd+=(--nx "$((hx / 2 > 0 ? hx / 2 : 4))" --ny "$((hy / 2 > 0 ? hy / 2 : 4))" --nz "$nz"
-                    --time "$c_time" --rebalance-interval "$bench_interval"
+                local c_interval
+                case "$bench_scale" in
+                    small) c_interval=20 ;;
+                    medium) c_interval=40 ;;
+                    large) c_interval=50 ;;
+                esac
+                cmd+=(--nx "$cnx" --ny "$cny" --nz "$nz"
+                    --time "$c_time" --rebalance-interval "$c_interval"
                     --rebalance-threshold "$def_thr" --check "$((is_warmup ? 0 : 1))")
             fi
             if [[ -n "$policy" ]]; then
