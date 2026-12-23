@@ -335,5 +335,164 @@ class TestBenchmarkNumericalVerification(unittest.TestCase):
         self.assertFalse(accept(float("-inf"), 1.0))
 
 
+class TestPolicyComparisonMode(unittest.TestCase):
+    """Tests run_super_matrix.sh + analyze_super_matrix.py adaptive policy comparison mode."""
+
+    def test_policy_mode_dry_run_validates_examples_and_policies(self):
+        with tempfile.TemporaryDirectory(prefix="test_policy_dry_") as tmp:
+            bin_dir = os.path.join(tmp, "bin")
+            ex_dir = os.path.join(tmp, "examples")
+            out_dir = os.path.join(tmp, "out")
+            os.makedirs(bin_dir, exist_ok=True)
+            for rel in (
+                os.path.join(bin_dir, "topo_probe"),
+                os.path.join(bin_dir, "kneighbor"),
+                os.path.join(bin_dir, "test_async_halo_opencl"),
+                os.path.join(ex_dir, "his", "bin", "his"),
+                os.path.join(ex_dir, "cardiac_tissue", "bin", "cardiac_tissue"),
+                os.path.join(ex_dir, "multi_kernel", "bin", "multi_kernel"),
+            ):
+                os.makedirs(os.path.dirname(rel), exist_ok=True)
+                with open(rel, "w", encoding="utf-8") as fh:
+                    fh.write("#!/usr/bin/env bash\nexit 0\n")
+                os.chmod(rel, 0o755)
+
+            proc = subprocess.run(
+                [
+                    "bash", os.path.join(ROOT_DIR, "benchmarks", "run_super_matrix.sh"),
+                    "--bin-dir", bin_dir,
+                    "--examples-dir", ex_dir,
+                    "--output-dir", out_dir,
+                    "--benchmarks", "kneighbor,his,ocean,cardiac",
+                    "--policies", "dynamic_threshold,dynamic_profiled,adaptive",
+                    "--algos", "erad",
+                    "--repetitions", "2",
+                    "--scale", "small",
+                    "--dry-run",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + "\n" + proc.stderr)
+            self.assertIn("Policy Comparison Mode", proc.stdout)
+            self.assertIn("policy_summary.csv", proc.stdout)
+            self.assertIn("policy_paired.csv", proc.stdout)
+
+    def test_policy_mode_runs_and_analyzes_adaptive_and_baselines(self):
+        import json
+
+        with tempfile.TemporaryDirectory(prefix="test_policy_exec_") as tmp:
+            bin_dir = os.path.join(tmp, "bin")
+            ex_dir = os.path.join(tmp, "examples")
+            out_dir = os.path.join(tmp, "out")
+            os.makedirs(bin_dir, exist_ok=True)
+
+            fake_bin = (
+                "#!/usr/bin/env python3\n"
+                "import json, os, sys\n"
+                "args = sys.argv[1:]\n"
+                "def opt(name, default=''):\n"
+                "    return args[args.index(name) + 1] if name in args else default\n"
+                "name = os.path.basename(sys.argv[0])\n"
+                "pol = opt('--balance-mode', 'adaptive')\n"
+                "strat = opt('--balance-strategy', '')\n"
+                "if strat and pol == 'dynamic':\n"
+                "    pol = f'dynamic_{strat}'\n"
+                "wall = 1.0 if pol == 'adaptive' else (2.0 if pol == 'dynamic_threshold' else 1.5)\n"
+                "rep_csv = opt('--report-csv')\n"
+                "if rep_csv:\n"
+                "    with open(rep_csv, 'w', encoding='utf-8') as f:\n"
+                "        f.write('#run,wall_s,iterations,mpi_processes,devices,warmup_probes,warmup_probes_applied,balance_attempts,balance_applied,bytes_moved,migration_s\\n')\n"
+                "        f.write(f'run,{wall},5,2,2,0,0,1,1,4096,0.01\\n')\n"
+                "out_csv = opt('--output-csv')\n"
+                "if out_csv:\n"
+                "    with open(out_csv, 'w', encoding='utf-8') as f:\n"
+                "        f.write('iteration,step_time_s,action,rebalanced,rebalance_gain,execution_mode\\n')\n"
+                "        for i in range(5):\n"
+                "            f.write(f'{i},{wall/5:.6f},compute,{1 if i==2 else 0},0.01,gpu_opencl\\n')\n"
+                "exec_rep = opt('--execution-report')\n"
+                "if exec_rep:\n"
+                "    results = {'Checksum': 'abcd1234'} if name == 'his' else {'Verification': 'passed (ref)'}\n"
+                "    with open(exec_rep, 'w', encoding='utf-8') as f:\n"
+                "        json.dump({\n"
+                "            'application': {'name': name, 'results': results},\n"
+                "            'run': {'wall_s': wall, 'iterations': 5, 'balancing_applied': 1, 'bytes_migrated': 4096, 'migration_s': 0.01},\n"
+                "        }, f)\n"
+                "print(f'[{name}] algo=erad mode=gpu_opencl total_time_s={wall:.6f} loop_time_s={wall*0.9:.6f} num_rebalances=1')\n"
+            )
+            for rel in (
+                os.path.join(bin_dir, "topo_probe"),
+                os.path.join(bin_dir, "kneighbor"),
+                os.path.join(bin_dir, "test_async_halo_opencl"),
+                os.path.join(ex_dir, "his", "bin", "his"),
+                os.path.join(ex_dir, "cardiac_tissue", "bin", "cardiac_tissue"),
+            ):
+                os.makedirs(os.path.dirname(rel), exist_ok=True)
+                with open(rel, "w", encoding="utf-8") as fh:
+                    fh.write(fake_bin)
+                os.chmod(rel, 0o755)
+
+            run_proc = subprocess.run(
+                [
+                    "bash", os.path.join(ROOT_DIR, "benchmarks", "run_super_matrix.sh"),
+                    "--bin-dir", bin_dir,
+                    "--examples-dir", ex_dir,
+                    "--output-dir", out_dir,
+                    "--benchmarks", "kneighbor,his,cardiac",
+                    "--policies", "dynamic_threshold,dynamic_profiled,adaptive",
+                    "--algos", "erad",
+                    "--repetitions", "2",
+                    "--seeds", "42",
+                    "--iterations", "5",
+                    "--scale", "small",
+                    "--launcher", "none",
+                    "--skip-preflight",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(run_proc.returncode, 0, run_proc.stdout + "\n" + run_proc.stderr)
+
+            with open(os.path.join(out_dir, "run_manifest.json"), encoding="utf-8") as fh:
+                manifest = json.load(fh)
+            self.assertEqual(manifest["parameters"]["mode"], "policy_comparison")
+            aba_b_logs = [
+                r["log_file"] for r in manifest["runs"]
+                if r["stage"] == "aba" and r["aba_slot"] == "B"
+            ]
+            self.assertEqual(len(aba_b_logs), len(set(aba_b_logs)))
+
+            analyze_proc = subprocess.run(
+                [
+                    "python3", os.path.join(ROOT_DIR, "benchmarks", "analyze_super_matrix.py"),
+                    "--output-dir", out_dir,
+                    "--iterations", "5",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(analyze_proc.returncode, 0, analyze_proc.stdout + "\n" + analyze_proc.stderr)
+
+            with open(os.path.join(out_dir, "policy_summary.csv"), encoding="utf-8", newline="") as fh:
+                s_rows = list(csv.DictReader(fh))
+            by_key = {(r["benchmark"], r["policy"]): r for r in s_rows}
+            self.assertEqual(int(by_key[("his", "adaptive")]["unverified_count"]), int(by_key[("his", "adaptive")]["n"]))
+            self.assertEqual(int(by_key[("cardiac", "adaptive")]["pass_count"]), int(by_key[("cardiac", "adaptive")]["n"]))
+            self.assertEqual(int(by_key[("kneighbor", "adaptive")]["pass_count"]), int(by_key[("kneighbor", "adaptive")]["n"]))
+
+            with open(os.path.join(out_dir, "policy_paired.csv"), encoding="utf-8", newline="") as fh:
+                p_rows = list(csv.DictReader(fh))
+            dt_pairs = [r for r in p_rows if r["baseline_policy"] == "dynamic_threshold" and r["stage"] == "matrix"]
+            self.assertTrue(dt_pairs)
+            self.assertAlmostEqual(float(dt_pairs[0]["speedup_vs_baseline"]), 2.0, places=3)
+
+            with open(os.path.join(out_dir, "SUPER_JOB_REPORT.md"), encoding="utf-8") as fh:
+                report_md = fh.read()
+            self.assertIn("## Policy Comparison Summary", report_md)
+
+
 if __name__ == "__main__":
     unittest.main()
