@@ -67,3 +67,11 @@ Following Issue #45 (granularity alignment in adaptive marginal elasticity guard
 ## Amendment (2026-12-23)
 
 Following repeated squash-merge failures, replaced the commit-ancestry-based runtime freeze baseline with per-file content hashes in `tests/core_freeze_manifest.json`. The guard now compares core file contents directly, so rewriting Git history does not require resealing the baseline. After an explicitly authorized Layer 1 runtime change, refresh the manifest with `python3 tests/check_core_freeze.py --write-baseline`.
+
+## Amendment (2026-12-23 / Split PBS Benchmark Jobs)
+
+Added two focused PBS batch entry points alongside `job_harmony_super.pbs`, sharing `scripts/pbs/run_benchmark_job.sh` and reusing `benchmarks/run_super_matrix.sh` and `benchmarks/analyze_super_matrix.py`:
+- `job_harmony_erad_hwtopolb.pbs` compares `erad` vs. `hwtopolb` on `kneighbor` and `leanmd`.
+- `job_harmony_balance_modes.pbs` compares `off`, `static_threshold`, `static_profiled`, `dynamic_threshold`, `dynamic_profiled`, and `adaptive` on `his`, `ocean`, `lu`, `map`, and `cardiac` (defaulting `BENCH_STATS_INTERVAL=1000` inside `run_benchmark_job.sh` without altering `run_super_matrix.sh`'s global default of `1`).
+- Both jobs run on a 3-node `3+3+2` allocation (`compute-0-2`, `compute-3-6`, `compute-1-0`) across `-np 2, 4, 8` with `ONE_RANK_PER_NODE=0`, executing `medium` first (3 measured repetitions, `N=1000000`) and then `large` (2 measured repetitions, `N=2000000`), excluding the untimed warm-up, writing per-NP/per-scale outputs under `np-<NP>/<scale>/`. They check upfront workload binaries, verify GPU/MIG visibility on `-np 8`, probe OpenCL/MPI preflight across allocated node pairs (including `compute-1-0` when `-np 4` or `8` is requested), and fall back from `prun` to `mpiexec --hostfile` if `prun` ignores an overridden `PBS_NODEFILE`.
+- `job_harmony_super.pbs` and its `--summarize-only` recovery workflow remain intact. The runtime core (`include/harmony/` and `src/`) remains frozen against `tests/core_freeze_manifest.json`. Multi-node execution on `compute-0-2`, `compute-3-6`, and `compute-1-0` remains **Unverified**.
