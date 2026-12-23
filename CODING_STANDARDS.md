@@ -7,7 +7,7 @@ Automated checks and mechanical invariants are enforced by `tests/check_invarian
 
 ## 1. Architectural Invariants & Core Freeze
 
-- **Frozen Runtime Core (`include/harmony/` and `src/`)**: The `include/harmony/` public headers and `src/` runtime implementation are 100% frozen against the post-Layer-1 baseline (`3e3a77f5955015d32d7ac2c351902d9ae9b11be9`). Under no circumstances should Layer 2 evaluation harnesses modify `include/harmony/` or `src/`. All variance investigation and performance evaluation harnesses must remain external.
+- **Frozen Runtime Core (`include/harmony/` and `src/`)**: The public headers and runtime implementation are frozen against the per-file SHA-256 values in `tests/core_freeze_manifest.json`. This content-based check is independent of commit ancestry and detects modified, missing, or added core files. Layer 2 evaluation harnesses must keep runtime changes external; refresh the manifest only for an explicitly authorized Layer 1 change with `python3 tests/check_core_freeze.py --write-baseline`.
 - **Minimal Driver Adjustments**: Benchmark drivers (`benchmarks/*.cpp`, `benchmarks/benchmark_common.hpp`) and preflight tests (`tests/test_*.cpp`) may only receive minimal, surgical modifications when explicitly authorized by an issue (e.g., isolating loop duration before validation, enforcing per-rank GPU counts).
 - **Frontend Build Only**: Never trigger compilation (`mpic++`, `mpicxx`, `./build.sh`) inside compute node jobs or batch execution scripts. Compute node scripts must verify prebuilt binaries in `bin/` and `tests/bin/` (built on the frontend via `./build.sh all`) and exit with an error if missing.
 
@@ -67,4 +67,4 @@ Always use terms as defined in [`GLOSSARY.md`](GLOSSARY.md):
 
 ## Amendment (2026-12-23)
 
-- Following the squash merge of PR #52, the frozen runtime core baseline is re-sealed at reachable master commit `3e3a77f5955015d32d7ac2c351902d9ae9b11be9`. The frozen runtime core is unchanged from the prior baseline.
+- Following repeated squash-merge failures, the history-dependent commit baseline was replaced with the content manifest at `tests/core_freeze_manifest.json`. The runtime core contents were unchanged.

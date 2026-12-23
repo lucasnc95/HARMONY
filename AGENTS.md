@@ -15,7 +15,7 @@ This is a single-context repository (`GLOSSARY.md` + `docs/adr/` at the repo roo
 ### Runtime layout & core freeze
 
 - Public runtime API headers live under `include/harmony/` (`namespace harmony`) and implementation sources under `src/`, compiled into `lib/libharmony.a`, `bin/`, and `tests/bin/` via `./build.sh all`.
-- Layer 2 evaluation and validation harnesses (`job_harmony_super.pbs`, `benchmarks/`, `colab/`) MUST NOT modify any files under `include/harmony/` or `src/` (frozen against baseline `3e3a77f5955015d32d7ac2c351902d9ae9b11be9`).
+- Layer 2 evaluation and validation harnesses (`job_harmony_super.pbs`, `benchmarks/`, `colab/`) MUST NOT modify any files under `include/harmony/` or `src/`; `tests/check_invariants.sh` enforces their content against `tests/core_freeze_manifest.json`, independent of Git history.
 
 ### Coding standards & review
 
@@ -39,4 +39,4 @@ Run `bash tests/check_invariants.sh` to verify frozen runtime core invariants, C
 
 ## Amendment (2026-12-23)
 
-- Following the squash merge of PR #52, the frozen runtime core baseline is re-sealed at reachable master commit `3e3a77f5955015d32d7ac2c351902d9ae9b11be9`. The frozen runtime core is unchanged from the prior baseline.
+- Following repeated squash-merge failures, the runtime freeze guard now compares source contents with `tests/core_freeze_manifest.json` instead of requiring a reachable baseline commit. Refresh the manifest only alongside an explicitly authorized Layer 1 runtime change, using `python3 tests/check_core_freeze.py --write-baseline`.
