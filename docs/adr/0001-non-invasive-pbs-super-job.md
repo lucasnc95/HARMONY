@@ -63,3 +63,7 @@ Following PR #34 code-review Layer 1 fixes (`src/impl/balancing.cpp`, `src/impl/
 Following Issue #45 (granularity alignment in adaptive marginal elasticity guard):
 - Re-sealed the frozen runtime core baseline across `tests/check_invariants.sh`, `tests/test_check_invariants.py`, `tests/test_docs_consistency.py`, `AGENTS.md`, `CODING_STANDARDS.md`, `README.md`, ADR-0001, ADR-0002, and ADR-0003 to `5136fa852dc3d71dac7b0367cb338e63d07eb174` (superseding `ed80f6475e9309216ce236fb4b7efead0fc1b7d8` and `28046720a6f2e1608dd0777a39a34dfbd59b0b08`).
 - All Layer 2 Super Job (`job_harmony_super.pbs`, `benchmarks/`) and Pre-Cluster Validation (`colab/`) harnesses remain prohibited from modifying `include/harmony/` or `src/` relative to `5136fa852dc3d71dac7b0367cb338e63d07eb174`. Multi-node PBS cluster performance remains **Unverified**.
+
+## Amendment (2026-12-23)
+
+Following the squash merge of PR #52, re-sealed the frozen runtime core baseline at reachable master commit `3e3a77f5955015d32d7ac2c351902d9ae9b11be9`. The frozen runtime core is unchanged from the prior baseline; the new SHA keeps the baseline reachable for ancestry checks.
