@@ -12,7 +12,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
-CORE_FREEZE_BASE="${HARMONY_CORE_FREEZE_BASE:-5136fa852dc3d71dac7b0367cb338e63d07eb174}"
+CORE_FREEZE_BASE="${HARMONY_CORE_FREEZE_BASE:-3e3a77f5955015d32d7ac2c351902d9ae9b11be9}"
 
 echo "=== 1. Checking Runtime Core Invariants (include/harmony/ and src/ freeze) ==="
 if git rev-parse --verify "${CORE_FREEZE_BASE}^{commit}" >/dev/null 2>&1; then

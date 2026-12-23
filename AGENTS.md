@@ -15,7 +15,7 @@ This is a single-context repository (`GLOSSARY.md` + `docs/adr/` at the repo roo
 ### Runtime layout & core freeze
 
 - Public runtime API headers live under `include/harmony/` (`namespace harmony`) and implementation sources under `src/`, compiled into `lib/libharmony.a`, `bin/`, and `tests/bin/` via `./build.sh all`.
-- Layer 2 evaluation and validation harnesses (`job_harmony_super.pbs`, `benchmarks/`, `colab/`) MUST NOT modify any files under `include/harmony/` or `src/` (frozen against baseline `5136fa852dc3d71dac7b0367cb338e63d07eb174`).
+- Layer 2 evaluation and validation harnesses (`job_harmony_super.pbs`, `benchmarks/`, `colab/`) MUST NOT modify any files under `include/harmony/` or `src/` (frozen against baseline `3e3a77f5955015d32d7ac2c351902d9ae9b11be9`).
 
 ### Coding standards & review
 
@@ -36,3 +36,7 @@ Run `bash tests/check_invariants.sh` to verify frozen runtime core invariants, C
 ## Amendment (2026-12-21 / Issue #44 & #45)
 
 - Following Issue #45 (granularity alignment, trailing-remainder handling, and sub-halo safety in the adaptive marginal elasticity guard, boundary cooldown, and last-partition halo pruning), the runtime core baseline enforced by `tests/check_invariants.sh` is re-sealed at `5136fa852dc3d71dac7b0367cb338e63d07eb174` (superseding `ed80f6475e9309216ce236fb4b7efead0fc1b7d8` and `28046720a6f2e1608dd0777a39a34dfbd59b0b08`).
+
+## Amendment (2026-12-23)
+
+- Following the squash merge of PR #52, the frozen runtime core baseline is re-sealed at reachable master commit `3e3a77f5955015d32d7ac2c351902d9ae9b11be9`. The frozen runtime core is unchanged from the prior baseline.

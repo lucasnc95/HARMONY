@@ -2,7 +2,7 @@
 
 To resolve severe dynamic load-balancing regressions on spatially localized workloads (`cardiac` 2-node dynamic slowdown from `192.81 s` to `331.45 s`), eliminate zero-cost intra-rank PCIe migration defects on single-node and hybrid-node runs, and remove brittle manual tuning parameters (`interval`, `threshold`, external `profiling_file`), future Layer 1 evolution of HARMONY's automatic balancer (`namespace harmony`) will follow a closed-loop **elasticity-guarded, coherence-bounded, AIMD-scheduled cost-benefit model** as specified in [`docs/load-balancing-analysis-and-spec.md`](../load-balancing-analysis-and-spec.md). Temporal capacity extrapolation, unsynchronized per-step host-timer triggers, and unbounded remaining-iteration gain amortization are explicitly rejected.
 
-> **Relationship to ADR-0001**: Per [`docs/adr/0001-non-invasive-pbs-super-job.md`](./0001-non-invasive-pbs-super-job.md), following the authorized Layer 1 adaptive load-balancing implementation (#26: #27–#30, #55), PR #34 review fixes, and Issue #45 granularity alignment in the adaptive marginal elasticity guard, `include/harmony/` and `src/` are re-sealed and 100% frozen against baseline `5136fa852dc3d71dac7b0367cb338e63d07eb174` (superseding `ed80f6475e9309216ce236fb4b7efead0fc1b7d8`, `28046720a6f2e1608dd0777a39a34dfbd59b0b08`, `858432d9d1736fa9ebb52c6caf43fdb09f695580`, and `4b53488899c8697c257f08fb3b22693da2b4c4ef`) for all Layer 2 evaluation harnesses.
+> **Relationship to ADR-0001**: Per [`docs/adr/0001-non-invasive-pbs-super-job.md`](./0001-non-invasive-pbs-super-job.md), following the authorized Layer 1 adaptive load-balancing implementation (#26: #27–#30, #55), PR #34 review fixes, and Issue #45 granularity alignment in the adaptive marginal elasticity guard, `include/harmony/` and `src/` are re-sealed and 100% frozen against baseline `3e3a77f5955015d32d7ac2c351902d9ae9b11be9` (superseding `ed80f6475e9309216ce236fb4b7efead0fc1b7d8`, `28046720a6f2e1608dd0777a39a34dfbd59b0b08`, `858432d9d1736fa9ebb52c6caf43fdb09f695580`, and `4b53488899c8697c257f08fb3b22693da2b4c4ef`) for all Layer 2 evaluation harnesses.
 
 ## Status
 
@@ -53,3 +53,7 @@ Following Issue #45 (granularity alignment, trailing-remainder handling, and sub
 - **Sub-halo & annotation safety**: Donor subtraction in `apply_marginal_elasticity_guard` protects re-admitted donors from dropping into `(0, max_halo_width)`, `all_frozen` checks `min_target < n_cur` after halo clamping, and `propose_adaptive_division` prunes sub-halo candidates unconditionally instead of relying on post-step emergency `rebalance_to()`.
 - **Offline validation (Verified)**: Synthetic C++ MPI regression tests (`test_adaptive_balance` across `-np 1` and `-np 2`, including trailing-remainder damping and last-partition halo pruning) and Python unit/invariant tests.
 - **Still Unverified**: Real-GPU execution of the updated elasticity guard on `cardiac` (and the full L4+CPU Pre-Cluster Validation matrix with retained per-step logs/telemetry) and multi-node PBS cluster performance remain **Unverified**.
+
+## Amendment (2026-12-23)
+
+Following the squash merge of PR #52, re-sealed the frozen runtime core baseline at reachable master commit `3e3a77f5955015d32d7ac2c351902d9ae9b11be9`. The frozen runtime core is unchanged from the prior baseline; the new SHA keeps the baseline reachable for ancestry checks.
