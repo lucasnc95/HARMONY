@@ -252,6 +252,7 @@ class TestReadmeDocumentation(unittest.TestCase):
             "leanmd",
             "cardiac",
             "-np 2, 4, 8",
+            "1000 iterations",
             "results/benchmark_run_<profile>_<JOBID>/np-<NP>/",
         ):
             self.assertIn(expected, section)

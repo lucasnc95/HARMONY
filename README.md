@@ -1058,7 +1058,8 @@ qsub job_harmony_balance_modes.pbs
 threshold, static/dynamic profiled, and adaptive balancing on `his`, `ocean`,
 `lu`, `map`, and `cardiac`.
 
-Both jobs default to 20 iterations, 2 repetitions, seed 123, and `-np 2, 4, 8`.
+Both jobs default to 20 iterations, 2 repetitions, seed 123, statistics every
+1000 iterations, and `-np 2, 4, 8`.
 The PBS allocation uses only `compute-0-2`, `compute-3-6`, and `compute-1-0`.
 The 2-rank nodefile uses the first two machines; the 4- and 8-rank nodefiles
 include all three. Set `BENCH_NPS` to a space-separated subset of `2 4 8` to
