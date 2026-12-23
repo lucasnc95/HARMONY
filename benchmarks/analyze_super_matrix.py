@@ -584,10 +584,54 @@ def _resolve_expected_iterations(default_expected, manifest_run, metadata):
     return default_expected
 
 
-def parse_run(log_path: Path, csv_path: Path, expected_iterations=100, metadata=None, manifest_run=None, report_csv_path: Path = None):
+def parse_execution_report_json(exec_report_path: Path):
+    """Parses HARMONY execution_report.json emitted by example workloads."""
+    if not exec_report_path or not exec_report_path.exists():
+        return None
+    try:
+        with open(exec_report_path, encoding="utf-8", errors="replace") as f:
+            data = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    return data
+
+
+def classify_policy_verification(exit_code, log_text: str, app_results: dict):
+    """Classifies verification outcome as PASS, UNVERIFIED, or FAIL."""
+    results = app_results if isinstance(app_results, dict) else {}
+    log_str = log_text or ""
+    detail_parts = [
+        f"{key}={results[key]}"
+        for key in ("Verification", "Checksum", "Conduction velocity", "Activated cells")
+        if results.get(key) not in (None, "")
+    ]
+    log_checksum_match = re.search(r"\bChecksum=([0-9a-zA-Z._+-]+)", log_str, re.IGNORECASE)
+    if not results.get("Checksum") and log_checksum_match:
+        detail_parts.append(f"Checksum={log_checksum_match.group(1)}")
+    if exit_code is not None:
+        detail_parts.append(f"exit_code={exit_code}")
+    verification_text = str(results.get("Verification", ""))
+    failed_log = bool(re.search(r"verification failed|non-finite|\bnan detected\b", log_str, re.IGNORECASE))
+    failed_result = "failed" in verification_text.lower()
+    if (exit_code is not None and exit_code != 0) or failed_result or failed_log:
+        return "FAIL", "; ".join(detail_parts) if detail_parts else "verification failed"
+    has_checksum = bool(results.get("Checksum")) or bool(log_checksum_match)
+    has_explicit_pass = bool(re.search(r"\b(pass|passed)\b", verification_text, re.IGNORECASE)) or bool(
+        re.search(r"\bverification\s*[:=]?\s*pass(ed)?\b", log_str, re.IGNORECASE)
+    )
+    if (has_checksum or bool(results)) and not has_explicit_pass:
+        return "UNVERIFIED", "; ".join(detail_parts) if detail_parts else "no quantitative verification result"
+    if exit_code == 0:
+        return "PASS", "; ".join(detail_parts) if detail_parts else "exit_code=0"
+    return "UNVERIFIED", "; ".join(detail_parts) if detail_parts else "missing exit metadata"
+
+
+def parse_run(log_path: Path, csv_path: Path, expected_iterations=100, metadata=None, manifest_run=None, report_csv_path: Path = None, execution_report_path: Path = None):
     """
-    Combines stdout log, per-iteration CSV, and upstream structured report CSV
-    into a unified run record. Respects manifest failure/timeout overrides.
+    Combines stdout log, per-iteration CSV, execution_report.json, and upstream
+    structured report CSV into a unified run record. Respects manifest overrides.
     """
     if manifest_run is None and metadata is not None:
         if isinstance(metadata, dict) and isinstance(metadata.get("manifest_run"), dict):
@@ -604,6 +648,15 @@ def parse_run(log_path: Path, csv_path: Path, expected_iterations=100, metadata=
     if report_csv_path is None:
         report_csv_path = _derive_report_path(log_path, csv_path, metadata)
     report_data = parse_timing_report_csv(report_csv_path) if report_csv_path and report_csv_path.exists() else None
+    exec_report = parse_execution_report_json(execution_report_path) if execution_report_path else None
+    exec_run = (exec_report.get("run") or {}) if exec_report else {}
+    app_results = ((exec_report.get("application") or {}).get("results") or {}) if exec_report else {}
+    log_text = ""
+    if log_path and log_path.exists():
+        try:
+            log_text = log_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            log_text = ""
 
     fname = (
         log_path.name if log_path
@@ -611,18 +664,26 @@ def parse_run(log_path: Path, csv_path: Path, expected_iterations=100, metadata=
     )
     bench, algo, seed, rep, stage, step = identify_run_attributes(fname, log_data, report_data)
 
+    policy = ""
+    aba_pair = ""
+    aba_slot = ""
     if metadata:
         bench = metadata.get("benchmark", bench)
         algo = metadata.get("algo") or metadata.get("algorithm") or algo
+        policy = str(metadata.get("policy") or "")
+        aba_pair = str(metadata.get("aba_pair") or "")
+        aba_slot = str(metadata.get("aba_slot") or "")
         seed = metadata.get("seed", seed)
         rep = metadata.get("repetition", rep)
         stage = metadata.get("stage", stage)
         if metadata.get("step") is not None:
             step = metadata.get("step")
 
+    exec_wall = exec_run.get("wall_s")
     report_wall = report_data["run"].get("wall_s") if (report_data and report_data.get("run")) else None
-    wall_s = log_data["total_time_s"] if log_data and log_data.get("total_time_s") is not None else report_wall
-    loop_s = log_data["loop_time_s"] if log_data and log_data.get("loop_time_s") is not None else report_wall
+    fallback_wall = exec_wall if exec_wall is not None else report_wall
+    wall_s = log_data["total_time_s"] if log_data and log_data.get("total_time_s") is not None else fallback_wall
+    loop_s = log_data["loop_time_s"] if log_data and log_data.get("loop_time_s") is not None else fallback_wall
 
     if metadata:
         if metadata.get("wall_s") is not None:
@@ -638,6 +699,8 @@ def parse_run(log_path: Path, csv_path: Path, expected_iterations=100, metadata=
 
     if csv_data:
         rebalance_count = csv_data["rebalance_count"]
+    elif exec_run and exec_run.get("balancing_applied") is not None:
+        rebalance_count = int(exec_run.get("balancing_applied", 0))
     elif report_data and report_data.get("run"):
         rebalance_count = report_data["run"].get("balance_applied", 0)
     elif log_data and log_data.get("num_rebalances") is not None:
@@ -648,6 +711,7 @@ def parse_run(log_path: Path, csv_path: Path, expected_iterations=100, metadata=
     t_compute_s = t_comm_s = t_bal_s = 0.0
     boundary_shifts = 0
     bytes_moved = 0
+    migration_s = 0.0
 
     if log_data and log_data.get("balance_metrics"):
         bm = log_data["balance_metrics"]
@@ -660,22 +724,30 @@ def parse_run(log_path: Path, csv_path: Path, expected_iterations=100, metadata=
                 boundary_shifts += abs(c.get("count", 0) - o.get("count", 0)) // 2
     elif report_data:
         t_compute_s, t_comm_s, t_bal_s, bytes_moved = _extract_report_phase_metrics(report_data)
+        if report_data.get("run"):
+            migration_s = float(report_data["run"].get("migration_s") or 0.0)
+    if exec_run:
+        if exec_run.get("bytes_migrated") is not None:
+            bytes_moved = int(exec_run.get("bytes_migrated") or 0)
+        if exec_run.get("migration_s") is not None:
+            migration_s = float(exec_run.get("migration_s") or 0.0)
 
     status = "SUCCESS"
-    if log_data is None and csv_data is None and report_data is None:
+    if log_data is None and csv_data is None and report_data is None and exec_report is None:
         status = "MISSING_ALL"
-    elif log_data is None and report_data is None:
+    elif log_data is None and report_data is None and exec_report is None:
         status = "MISSING_LOG"
     elif wall_s is None and loop_s is None:
         status = "FAILED"
-    elif csv_data is None and report_data is None:
+    elif csv_data is None and report_data is None and exec_report is None:
         status = "MISSING_CSV"
     else:
         actual_iters = (
             csv_data["step_count"] if csv_data
-            else (report_data["run"].get("iterations", 0) if report_data and report_data.get("run") else 0)
+            else (exec_run.get("iterations", 0) if exec_run
+                  else (report_data["run"].get("iterations", 0) if report_data and report_data.get("run") else 0))
         )
-        if expected_iterations and actual_iters < expected_iterations:
+        if expected_iterations and bench not in ("cardiac",) and actual_iters < expected_iterations:
             status = "PARTIAL"
         elif csv_data and any(m != "gpu_opencl" for m in csv_data["execution_modes"] if m):
             status = "CPU_FALLBACK"
@@ -683,6 +755,7 @@ def parse_run(log_path: Path, csv_path: Path, expected_iterations=100, metadata=
             if not any(d.get("type", "").upper() == "GPU" for d in report_data["devices"]):
                 status = "CPU_FALLBACK"
 
+    exit_code_num = None
     if manifest_run and isinstance(manifest_run, dict):
         m_status = str(manifest_run.get("status") or "").lower()
         exit_code = manifest_run.get("exit_code")
@@ -694,9 +767,14 @@ def parse_run(log_path: Path, csv_path: Path, expected_iterations=100, metadata=
         if m_status in ("failed", "timeout") or (exit_code_num is not None and exit_code_num != 0):
             status = "TIMEOUT" if (m_status == "timeout" or exit_code_num == 124) else "FAILED"
 
+    ver_status, ver_detail = classify_policy_verification(exit_code_num, log_text, app_results)
+
     return {
         "benchmark": bench,
         "algo": algo,
+        "policy": policy,
+        "aba_pair": aba_pair,
+        "aba_slot": aba_slot,
         "seed": seed,
         "repetition": rep,
         "step": step,
@@ -712,10 +790,15 @@ def parse_run(log_path: Path, csv_path: Path, expected_iterations=100, metadata=
         "T_balance_s": t_bal_s,
         "boundary_shifts": boundary_shifts,
         "bytes_moved": bytes_moved,
+        "migration_s": migration_s,
+        "exit_code": exit_code_num,
+        "verification_status": ver_status,
+        "verification_detail": ver_detail,
         "status": status,
         "log_path": str(log_path) if log_path else None,
         "csv_path": str(csv_path) if csv_path else None,
         "report_csv_path": str(report_csv_path) if report_csv_path else None,
+        "execution_report_path": str(execution_report_path) if execution_report_path else None,
         "log_data": log_data,
         "csv_data": csv_data,
         "report_data": report_data,
@@ -764,10 +847,12 @@ def discover_runs(output_dir: Path, expected_iterations=100):
             log_p = output_dir / item["log_file"] if item.get("log_file") else None
             csv_p = output_dir / item["csv_file"] if item.get("csv_file") else None
             rep_p = output_dir / item["report_csv_file"] if item.get("report_csv_file") else None
+            exec_p = output_dir / item["execution_report_file"] if item.get("execution_report_file") else None
             run_expected_iters = _resolve_expected_iterations(effective_expected_iterations, item, None)
             run = parse_run(
                 log_p, csv_p, run_expected_iters,
-                metadata=item, manifest_run=item, report_csv_path=rep_p
+                metadata=item, manifest_run=item, report_csv_path=rep_p,
+                execution_report_path=exec_p,
             )
             runs.append(run)
             for path_obj, seen_set in (
@@ -1052,6 +1137,104 @@ def compute_stage_breakdowns(runs):
     }
 
 
+def compute_policy_summary(runs):
+    """Aggregates per-(benchmark, algo, policy) metrics across timed matrix/aba runs."""
+    groups = {}
+    for r in runs:
+        pol = r.get("policy") or ""
+        if not pol or r.get("stage") == "warmup":
+            continue
+        key = (r["benchmark"], r["algo"], pol)
+        groups.setdefault(key, []).append(r)
+
+    rows = []
+    for (bench, algo, pol), items in sorted(groups.items()):
+        valid_walls = [r["wall_s"] for r in items if r.get("wall_s") is not None and r.get("status") not in ("FAILED", "TIMEOUT", "MISSING_ALL")]
+        migs = [r.get("rebalance_count", 0) for r in items if r.get("status") not in ("FAILED", "TIMEOUT", "MISSING_ALL")]
+        bmoves = [r.get("bytes_moved", 0) for r in items if r.get("status") not in ("FAILED", "TIMEOUT", "MISSING_ALL")]
+        mig_s = [r.get("migration_s", 0.0) for r in items if r.get("status") not in ("FAILED", "TIMEOUT", "MISSING_ALL")]
+        wall_med = statistics.median(valid_walls) if valid_walls else None
+        wall_mean = statistics.mean(valid_walls) if valid_walls else None
+        wall_cv = (statistics.stdev(valid_walls) / wall_mean) if (len(valid_walls) >= 2 and wall_mean and wall_mean > 0) else None
+        rows.append({
+            "benchmark": bench,
+            "algo": algo,
+            "policy": pol,
+            "n": len(items),
+            "pass_count": sum(1 for r in items if r.get("verification_status") == "PASS"),
+            "unverified_count": sum(1 for r in items if r.get("verification_status") == "UNVERIFIED"),
+            "fail_count": sum(1 for r in items if r.get("verification_status") == "FAIL"),
+            "wall_median_s": wall_med,
+            "wall_cv": wall_cv,
+            "wall_min_s": min(valid_walls) if valid_walls else None,
+            "wall_max_s": max(valid_walls) if valid_walls else None,
+            "migration_median": statistics.median(migs) if migs else None,
+            "bytes_moved_median": statistics.median(bmoves) if bmoves else None,
+            "migration_s_median": statistics.median(mig_s) if mig_s else None,
+        })
+    return rows
+
+
+def compute_policy_paired(runs):
+    """Computes paired baseline vs candidate (adaptive) wall-time ratios."""
+    policy_runs = [r for r in runs if r.get("policy") and r.get("stage") in ("matrix", "aba")]
+    if not policy_runs:
+        return []
+    pairs = []
+    # Matrix pairing by (benchmark, algo, repetition, seed)
+    mat_groups = {}
+    for r in policy_runs:
+        if r.get("stage") == "matrix":
+            mat_groups.setdefault((r["benchmark"], r["algo"], r.get("repetition"), r.get("seed")), {})[r["policy"]] = r
+    for (bench, algo, rep, seed), by_pol in sorted(mat_groups.items()):
+        if "adaptive" not in by_pol:
+            continue
+        cand = by_pol["adaptive"]
+        cw = cand.get("wall_s")
+        for bpol, base in sorted(by_pol.items()):
+            if bpol == "adaptive":
+                continue
+            bw = base.get("wall_s")
+            ratio = (bw / cw) if (bw is not None and cw is not None and cw > 0) else None
+            pairs.append({
+                "benchmark": bench,
+                "algo": algo,
+                "stage": "matrix",
+                "repetition": rep,
+                "seed": seed,
+                "baseline_policy": bpol,
+                "candidate_policy": "adaptive",
+                "baseline_wall_s": bw,
+                "candidate_wall_s": cw,
+                "speedup_vs_baseline": ratio,
+            })
+    # A/B/A pairing by (benchmark, algo, seed, aba_pair)
+    aba_groups = {}
+    for r in policy_runs:
+        if r.get("stage") == "aba" and r.get("aba_pair") and r.get("aba_slot"):
+            aba_groups.setdefault((r["benchmark"], r["algo"], r.get("seed"), r["aba_pair"]), {})[r["aba_slot"]] = r
+    for (bench, algo, seed, pair_name), slots in sorted(aba_groups.items()):
+        if "B" not in slots:
+            continue
+        cw = slots["B"].get("wall_s")
+        base_walls = [slots[s].get("wall_s") for s in ("A1", "A2") if s in slots and slots[s].get("wall_s") is not None]
+        bw = statistics.mean(base_walls) if base_walls else None
+        ratio = (bw / cw) if (bw is not None and cw is not None and cw > 0) else None
+        pairs.append({
+            "benchmark": bench,
+            "algo": algo,
+            "stage": "aba",
+            "repetition": "",
+            "seed": seed,
+            "baseline_policy": pair_name,
+            "candidate_policy": "adaptive",
+            "baseline_wall_s": bw,
+            "candidate_wall_s": cw,
+            "speedup_vs_baseline": ratio,
+        })
+    return pairs
+
+
 def generate_artifacts(output_dir: Path, runs, telemetry_records=None):
     """
     Generates super_matrix_summary.csv, super_matrix_paired.csv,
@@ -1117,6 +1300,55 @@ def generate_artifacts(output_dir: Path, runs, telemetry_records=None):
     if telemetry_records:
         with open(output_dir / "hardware_telemetry.json", "w", encoding="utf-8") as f:
             json.dump(telemetry_records, f, indent=2)
+
+    policy_summary = compute_policy_summary(runs)
+    policy_paired = compute_policy_paired(runs)
+    if policy_summary:
+        with open(output_dir / "policy_summary.csv", "w", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            writer.writerow([
+                "benchmark", "algo", "policy", "n", "pass_count", "unverified_count", "fail_count",
+                "wall_median_s", "wall_cv", "wall_min_s", "wall_max_s",
+                "migration_median", "bytes_moved_median", "migration_s_median",
+            ])
+            for row in policy_summary:
+                writer.writerow([
+                    row["benchmark"],
+                    row["algo"],
+                    row["policy"],
+                    row["n"],
+                    row["pass_count"],
+                    row["unverified_count"],
+                    row["fail_count"],
+                    f"{row['wall_median_s']:.6f}" if row["wall_median_s"] is not None else "",
+                    f"{row['wall_cv']:.4f}" if row["wall_cv"] is not None else "",
+                    f"{row['wall_min_s']:.6f}" if row["wall_min_s"] is not None else "",
+                    f"{row['wall_max_s']:.6f}" if row["wall_max_s"] is not None else "",
+                    f"{row['migration_median']:.2f}" if row["migration_median"] is not None else "",
+                    f"{row['bytes_moved_median']:.0f}" if row["bytes_moved_median"] is not None else "",
+                    f"{row['migration_s_median']:.6f}" if row["migration_s_median"] is not None else "",
+                ])
+    if policy_paired:
+        with open(output_dir / "policy_paired.csv", "w", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            writer.writerow([
+                "benchmark", "algo", "stage", "repetition", "seed",
+                "baseline_policy", "candidate_policy",
+                "baseline_wall_s", "candidate_wall_s", "speedup_vs_baseline",
+            ])
+            for p in policy_paired:
+                writer.writerow([
+                    p["benchmark"],
+                    p["algo"],
+                    p["stage"],
+                    p["repetition"] if p["repetition"] is not None else "",
+                    p["seed"],
+                    p["baseline_policy"],
+                    p["candidate_policy"],
+                    f"{p['baseline_wall_s']:.6f}" if p["baseline_wall_s"] is not None else "",
+                    f"{p['candidate_wall_s']:.6f}" if p["candidate_wall_s"] is not None else "",
+                    f"{p['speedup_vs_baseline']:.4f}" if p["speedup_vs_baseline"] is not None else "",
+                ])
 
     generate_markdown_report(output_dir / "SUPER_JOB_REPORT.md", runs, paired, telemetry_records, output_dir)
 
@@ -1428,6 +1660,23 @@ def generate_markdown_report(report_path: Path, runs, paired, telemetry_records,
 
     if telemetry_records:
         _render_telemetry_section(md, telemetry_records)
+
+    policy_summary = compute_policy_summary(runs)
+    if policy_summary:
+        md.append("## Policy Comparison Summary\n")
+        md.append("| Benchmark | Algo | Policy | n | PASS / UNVER / FAIL | Wall median (s) | CV | Migs med | Bytes med |")
+        md.append("|---|---|---|---:|---:|---:|---:|---:|---:|")
+        for row in policy_summary:
+            w_med = f"{row['wall_median_s']:.4f}" if row["wall_median_s"] is not None else "NA"
+            w_cv = f"{row['wall_cv']:.3f}" if row["wall_cv"] is not None else "NA"
+            m_med = f"{row['migration_median']:.1f}" if row["migration_median"] is not None else "NA"
+            b_med = f"{row['bytes_moved_median']:.0f}" if row["bytes_moved_median"] is not None else "NA"
+            md.append(
+                f"| `{row['benchmark']}` | `{row['algo']}` | `{row['policy']}` | {row['n']} | "
+                f"{row['pass_count']} / {row['unverified_count']} / {row['fail_count']} | "
+                f"{w_med} | {w_cv} | {m_med} | {b_med} |"
+            )
+        md.append("")
 
     md.extend([
         "## 8. Technical Evidence Assessment\n",
