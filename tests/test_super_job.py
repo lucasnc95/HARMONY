@@ -14,6 +14,7 @@ Verifies:
 """
 
 import csv
+import json
 import math
 import os
 import re
@@ -700,10 +701,11 @@ fi
         )
         env = self.env.copy()
         env.pop("BENCH_ITERATIONS", None)
+        env.pop("BENCH_REPETITIONS", None)
+        env.pop("BENCH_POLICIES", None)
         env["BENCH_NPS"] = "2"
         env["BENCH_BENCHMARKS"] = "kneighbor"
         env["BENCH_ALGOS"] = "erad"
-        env.pop("BENCH_POLICIES", None)
         proc = subprocess.run(
             ["bash", os.path.join(self.scripts_pbs_dir, "run_benchmark_job.sh"), "erad_hwtopolb"],
             env=env,
@@ -715,7 +717,27 @@ fi
         with open(self.call_log, encoding="utf-8") as fh:
             calls = fh.read()
         self.assertIn("--n 1000000", calls)
+        self.assertIn("--n 2000000", calls)
         self.assertIn("--iterations 100", calls)
+
+        out_root = os.path.join(self.work_dir, "results", "benchmark_run_erad_hwtopolb_999.frontend")
+        med_manifest = os.path.join(out_root, "np-2", "medium", "run_manifest.json")
+        large_manifest = os.path.join(out_root, "np-2", "large", "run_manifest.json")
+        self.assertTrue(os.path.isfile(med_manifest))
+        self.assertTrue(os.path.isfile(large_manifest))
+        with open(med_manifest, encoding="utf-8") as fh:
+            med_data = json.load(fh)
+        with open(large_manifest, encoding="utf-8") as fh:
+            large_data = json.load(fh)
+        self.assertEqual(med_data["parameters"]["repetitions"], 5)
+        self.assertEqual(large_data["parameters"]["repetitions"], 3)
+        self.assertEqual(med_data["parameters"]["scale"], "medium")
+        self.assertEqual(large_data["parameters"]["scale"], "large")
+        med_matrix = [r for r in med_data["runs"] if r["stage"] == "matrix" and r["algo"] == "erad"]
+        large_matrix = [r for r in large_data["runs"] if r["stage"] == "matrix" and r["algo"] == "erad"]
+        self.assertEqual(len(med_matrix), 5)
+        self.assertEqual(len(large_matrix), 3)
+        self.assertLess(calls.index("--n 1000000"), calls.index("--n 2000000"))
 
     def test_np2_only_skips_compute_1_0_preflight_pair(self):
         self._write_exec(

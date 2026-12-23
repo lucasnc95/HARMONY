@@ -91,8 +91,8 @@ class TestArtifactNames(unittest.TestCase):
 
         self.assertIn("Artifacts generated in", readme)
         super_section = readme.split("Artifacts generated in", 1)[1].split("Offline recovery", 1)[0]
-        self.assertIn("Per-NP artifacts", readme)
-        bench_section = readme.split("Per-NP artifacts", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("per-scale artifacts", readme)
+        bench_section = readme.split("per-scale artifacts", 1)[1].split("\n\n", 1)[0]
         for name in (
             "SUPER_JOB_REPORT.md",
             "super_matrix_summary.csv",
@@ -268,7 +268,7 @@ class TestReadmeDocumentation(unittest.TestCase):
             "cardiac",
             "-np 2, 4, 8",
             "BENCH_STATS_INTERVAL=1000",
-            "results/benchmark_run_<profile>_<JOBID>/np-<NP>/",
+            "results/benchmark_run_<profile>_<JOBID>/np-<NP>/<scale>/",
             "topo_metrics_cluster*.json",
         ):
             self.assertIn(expected, section)

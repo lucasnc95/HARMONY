@@ -34,14 +34,61 @@ if [[ "$profile" == "balance_modes" && -z "$policies" ]]; then
     policies="off,static_threshold,static_profiled,dynamic_threshold,dynamic_profiled,adaptive"
 fi
 iterations="${BENCH_ITERATIONS:-100}"
-repetitions="${BENCH_REPETITIONS:-2}"
 seeds="${BENCH_SEEDS:-123}"
-scale="${BENCH_SCALE:-medium}"
-bench_n="${BENCH_N:-1000000}"
+requested_scales="${BENCH_SCALES:-medium large}"
 bench_timeout="${BENCH_TIMEOUT_SECONDS:-180}"
 stats_interval="${BENCH_STATS_INTERVAL:-1000}"
 examples_dir="${BENCH_EXAMPLES_DIR:-$HARMONY_ROOT/examples}"
 requested_nps="${BENCH_NPS:-2 4 8}"
+
+read -r -a scale_values <<< "$requested_scales"
+if [[ ${#scale_values[@]} -eq 0 ]]; then
+    echo "Error: BENCH_SCALES must contain at least one of small, medium, or large" >&2
+    exit 1
+fi
+validated_scales=()
+for sc in "${scale_values[@]}"; do
+    case "$sc" in
+        small|medium|large) ;;
+        *)
+            echo "Error: BENCH_SCALES may contain only small, medium, and large; got '$sc'" >&2
+            exit 1
+            ;;
+    esac
+    case " ${validated_scales[*]} " in
+        *" $sc "*)
+            echo "Error: BENCH_SCALES contains duplicate value '$sc'" >&2
+            exit 1
+            ;;
+    esac
+    validated_scales+=("$sc")
+done
+
+repetitions_for_scale() {
+    local sc="$1"
+    if [[ -n "${BENCH_REPETITIONS:-}" ]]; then
+        echo "$BENCH_REPETITIONS"
+        return
+    fi
+    case "$sc" in
+        medium) echo "${BENCH_MEDIUM_REPETITIONS:-5}" ;;
+        large) echo "${BENCH_LARGE_REPETITIONS:-3}" ;;
+        small) echo "${BENCH_SMALL_REPETITIONS:-2}" ;;
+    esac
+}
+
+problem_n_for_scale() {
+    local sc="$1"
+    if [[ -n "${BENCH_N:-}" ]]; then
+        echo "$BENCH_N"
+        return
+    fi
+    case "$sc" in
+        medium) echo "${BENCH_MEDIUM_N:-1000000}" ;;
+        large) echo "${BENCH_LARGE_N:-2000000}" ;;
+        small) echo "${BENCH_SMALL_N:-250000}" ;;
+    esac
+}
 read -r -a np_values <<< "$requested_nps"
 if [[ ${#np_values[@]} -eq 0 ]]; then
     echo "Error: BENCH_NPS must contain at least one of 2, 4, or 8" >&2
@@ -347,10 +394,8 @@ runner_args=(
     --bin-dir "$bin_dir"
     --examples-dir "$examples_dir"
     --test-bin-dir "$(dirname "$halo_bin")"
-    --n "$bench_n"
     --iterations "$iterations"
     --seeds "$seeds"
-    --scale "$scale"
     --timeout "$bench_timeout"
     --stats-interval "$stats_interval"
     --skip-preflight
@@ -363,29 +408,41 @@ if [[ -n "${BENCH_REBALANCE_THRESHOLD:-}" ]]; then
 fi
 
 job_failed=0
-for np in "${validated_nps[@]}"; do
-    active_nodefile="$(nodefile_for_np "$np")"
-    export PBS_NODEFILE="$active_nodefile"
-    np_launcher="$(launcher_for_subset "$np" "$active_nodefile")"
-    echo "=== Running $profile with -np $np ==="
+for scale in "${validated_scales[@]}"; do
+    scale_reps="$(repetitions_for_scale "$scale")"
+    scale_n="$(problem_n_for_scale "$scale")"
+    for np in "${validated_nps[@]}"; do
+        active_nodefile="$(nodefile_for_np "$np")"
+        export PBS_NODEFILE="$active_nodefile"
+        np_launcher="$(launcher_for_subset "$np" "$active_nodefile")"
+        run_out_dir="$output_root/np-$np/$scale"
+        echo "=== Running $profile scale=$scale (reps=$scale_reps excluding warmup, n=$scale_n) with -np $np ==="
 
-    args=("${runner_args[@]}")
-    args+=(--launcher "$np_launcher" --output-dir "$output_root/np-$np" --benchmarks "$benchmarks" --repetitions "$repetitions")
-    if [[ -n "$policies" ]]; then
-        args+=(--policies "$policies")
-    fi
+        args=("${runner_args[@]}")
+        args+=(
+            --launcher "$np_launcher"
+            --scale "$scale"
+            --n "$scale_n"
+            --output-dir "$run_out_dir"
+            --benchmarks "$benchmarks"
+            --repetitions "$scale_reps"
+        )
+        if [[ -n "$policies" ]]; then
+            args+=(--policies "$policies")
+        fi
 
-    runner_exit_code=0
-    bash "$HARMONY_ROOT/benchmarks/run_super_matrix.sh" "${args[@]}" || runner_exit_code=$?
-    analyzer_exit_code=0
-    python3 "$HARMONY_ROOT/benchmarks/analyze_super_matrix.py" \
-        --output-dir "$output_root/np-$np" \
-        --iterations "$iterations" || analyzer_exit_code=$?
+        runner_exit_code=0
+        bash "$HARMONY_ROOT/benchmarks/run_super_matrix.sh" "${args[@]}" || runner_exit_code=$?
+        analyzer_exit_code=0
+        python3 "$HARMONY_ROOT/benchmarks/analyze_super_matrix.py" \
+            --output-dir "$run_out_dir" \
+            --iterations "$iterations" || analyzer_exit_code=$?
 
-    if [[ "$runner_exit_code" -ne 0 || "$analyzer_exit_code" -ne 0 ]]; then
-        echo "Error: -np $np failed (runner=$runner_exit_code, analyzer=$analyzer_exit_code)" >&2
-        job_failed=1
-    fi
+        if [[ "$runner_exit_code" -ne 0 || "$analyzer_exit_code" -ne 0 ]]; then
+            echo "Error: scale=$scale -np $np failed (runner=$runner_exit_code, analyzer=$analyzer_exit_code)" >&2
+            job_failed=1
+        fi
+    done
 done
 
 if [[ "$job_failed" -ne 0 ]]; then

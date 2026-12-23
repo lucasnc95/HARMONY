@@ -1088,26 +1088,30 @@ threshold, static/dynamic profiled, and adaptive balancing on `his`, `ocean`,
 `lu`, `map`, and `cardiac`.
 
 Both jobs keep the standard runner execution defaults (`BENCH_ITERATIONS=100`,
-`BENCH_SCALE=medium`, `BENCH_N=1000000`, `BENCH_TIMEOUT_SECONDS=180`,
-`BENCH_STATS_INTERVAL=1000`) and reduce only the number of runs (`2` repetitions,
-seed `123`) across `-np 2, 4, 8`. `BENCH_STATS_INTERVAL` applies to the example
-workloads in `job_harmony_balance_modes.pbs` (`kneighbor` and `leanmd` do not
-take `--stats-interval`); `cardiac` runs by simulated time (`--time` preset
-from `BENCH_SCALE`) rather than `--iterations`.
-`benchmarks/run_super_matrix.sh` keeps its own default `--stats-interval 1`.
+`BENCH_TIMEOUT_SECONDS=180`, `BENCH_STATS_INTERVAL=1000`, seed `123`) and run
+`medium` first (`5` measured repetitions, `N=1000000` for `kneighbor`/`leanmd`)
+followed by `large` (`3` measured repetitions, `N=2000000` for
+`kneighbor`/`leanmd`), excluding the untimed warm-up, across `-np 2, 4, 8`.
+`BENCH_STATS_INTERVAL` applies to the example workloads in
+`job_harmony_balance_modes.pbs` (`kneighbor` and `leanmd` do not take
+`--stats-interval`); `cardiac` runs by simulated time (`--time` preset from
+each scale) rather than `--iterations`. `benchmarks/run_super_matrix.sh` keeps
+its own default `--stats-interval 1`.
 
 The PBS allocation uses only `compute-0-2`, `compute-3-6`, and `compute-1-0`
 (`3+3+2` slots, `ngpus=1` per node; `compute-3-6` requests `mem=6gb` shared
 across 3 ranks at `-np 8`). The 2-rank nodefile uses `compute-0-2` and
 `compute-3-6`; the 4- and 8-rank nodefiles include all three, and preflight
 also probes `compute-0-2` + `compute-1-0` when `4` or `8` is requested. Set
-`BENCH_NPS` to a space-separated subset of `2 4 8` to select process counts.
-If OpenHPC `prun` ignores an overridden `PBS_NODEFILE`, `run_benchmark_job.sh`
-falls back to `mpiexec --hostfile` for `-np 2` and `-np 4`.
+`BENCH_NPS` to a space-separated subset of `2 4 8` to select process counts, or
+`BENCH_SCALES` to override `medium large`. If OpenHPC `prun` ignores an
+overridden `PBS_NODEFILE`, `run_benchmark_job.sh` falls back to
+`mpiexec --hostfile` for `-np 2` and `-np 4`.
 
 Shared preflight artifacts (`topo_metrics_cluster*.json`, `topo_probe*.stdout`)
-are written under `results/benchmark_run_<profile>_<JOBID>/`. Per-NP artifacts
-are written under `results/benchmark_run_<profile>_<JOBID>/np-<NP>/`:
+are written under `results/benchmark_run_<profile>_<JOBID>/`. Per-NP and
+per-scale artifacts are written under
+`results/benchmark_run_<profile>_<JOBID>/np-<NP>/<scale>/`:
 `SUPER_JOB_REPORT.md`, `super_matrix_summary.csv`, `super_matrix_paired.csv`,
 `hardware_telemetry.log`, `hardware_telemetry.json`, and `run_manifest.json`.
 

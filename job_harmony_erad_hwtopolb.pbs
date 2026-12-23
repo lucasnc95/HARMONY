@@ -1,11 +1,12 @@
 #!/bin/bash
 # HARMONY ERAD vs HWTOPOLB comparisons for kneighbor and leanmd.
-# Runs -np 2, 4, and 8; -np 4 and 8 use all three allocated machines.
+# Runs medium first (5 reps, N=1000000), then large (3 reps, N=2000000),
+# excluding the untimed warm-up, across -np 2, 4, and 8.
 # Note: kneighbor/leanmd do not accept --stats-interval.
 # Note: allocation shares 1 GPU per node across multiple ranks on -np 4 and -np 8
 #       (compute-3-6 requests mem=6gb for 3 ranks at -np 8).
 # Submit from the HARMONY directory: qsub job_harmony_erad_hwtopolb.pbs
-# Override repetitions or the process-count list with BENCH_REPETITIONS / BENCH_NPS.
+# Override scales, repetitions, or process counts with BENCH_SCALES / BENCH_REPETITIONS / BENCH_NPS.
 #PBS -N harmony_erad_hwtopolb
 #PBS -j oe
 #PBS -o harmony_erad_hwtopolb.out
