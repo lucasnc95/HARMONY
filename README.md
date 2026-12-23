@@ -59,7 +59,9 @@ examples/                  standalone applications, each with its own build.sh
   run_checks.sh          builds and checks every example
 tests/                     C++ unit/preflight tests (tests/bin/test_*), Python harnesses, and check_invariants.sh
 docs/adr/                  Architectural Decision Records (Super Job & Pre-Cluster Validation)
-job_harmony_super.pbs      single-allocation PBS Super Job batch script
+job_harmony_super.pbs          single-allocation PBS Super Job batch script
+job_harmony_erad_hwtopolb.pbs  focused ERAD vs. HWTOPOLB PBS job
+job_harmony_balance_modes.pbs  focused balance-mode PBS job
 GLOSSARY.md                domain ubiquitous language and prohibited synonyms
 CODING_STANDARDS.md        frozen core invariants, artifact names, and review standards
 ```
@@ -1058,6 +1060,7 @@ To evaluate multi-GPU load-balancing variance (`erad` vs. `hwtopolb`) on the HPC
    ```bash
    qstat -u $USER
    ```
+
 4. **Artifacts generated in `results/variance_run_<JOBID>/`**:
    - `SUPER_JOB_REPORT.md`: Markdown report with paired speedup ratios, dispersion analysis, and telemetry diagnostics.
    - `super_matrix_summary.csv`: Aggregated per-sample wall times, loop durations, balance metrics, and boundary shifts.
@@ -1070,6 +1073,23 @@ To evaluate multi-GPU load-balancing variance (`erad` vs. `hwtopolb`) on the HPC
    ```bash
    python3 benchmarks/analyze_super_matrix.py --output-dir results/variance_run_<JOBID> --summarize-only
    ```
+
+For shorter, focused runs, submit either split Super Job profile:
+
+```bash
+qsub job_harmony_erad_hwtopolb.pbs
+qsub job_harmony_balance_modes.pbs
+```
+
+The first compares ERAD with HWTOPOLB on `kneighbor` and `leanmd`; the second
+compares `off`, static/dynamic threshold, static/dynamic profiled, and adaptive
+balancing on `his`, `ocean`, `lu`, `map`, and `cardiac`. Both default to 20
+iterations, 2 repetitions, seed 123, and `-np 2, 4, 8`. The PBS allocation is
+restricted to `compute-0-2`, `compute-3-6`, and `compute-1-0`; the 4- and
+8-rank nodefiles include all three machines, while the 2-rank nodefile uses
+only `compute-0-2` and `compute-3-6`. Set `BENCH_NPS` to a space-separated
+subset of `2 4 8` to run selected process counts. Reports and manifests are
+written under `results/split_super_<profile>_<JOBID>/np-<NP>/`.
 
 ## Amendment (2026-12-21 / Issue #44 & #45)
 

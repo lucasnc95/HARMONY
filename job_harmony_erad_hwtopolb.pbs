@@ -1,0 +1,15 @@
+#!/bin/bash
+# HARMONY ERAD vs HWTOPOLB comparisons for kneighbor and leanmd.
+# Runs -np 2, 4, and 8; -np 4 and 8 use all three allocated machines.
+# Submit from the HARMONY directory: qsub job_harmony_erad_hwtopolb.pbs
+# Override repetitions or the process-count list with BENCH_REPETITIONS / BENCH_NPS.
+#PBS -N harmony_erad_hwtopolb
+#PBS -j oe
+#PBS -o harmony_erad_hwtopolb.out
+#PBS -l walltime=02:00:00
+#PBS -l select=1:host=compute-0-2:ncpus=32:mpiprocs=3:ngpus=1:mem=28gb+1:host=compute-3-6:ncpus=24:mpiprocs=3:ngpus=1:mem=6gb+1:vnode=compute-1-0[0]:ncpus=64:mpiprocs=2:ngpus=1:mem=32gb
+#PBS -l place=scatter
+
+set -euo pipefail
+HARMONY_ROOT="${HARMONY_ROOT:-${PBS_O_WORKDIR:-$(pwd)}}"
+exec bash "$HARMONY_ROOT/scripts/pbs/run_super_job.sh" erad_hwtopolb
