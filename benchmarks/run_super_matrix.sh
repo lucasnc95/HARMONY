@@ -25,7 +25,7 @@ bench_algos="${BENCH_ALGOS:-}"
 bench_repetitions="${BENCH_REPETITIONS:-5}"
 bench_scale="${BENCH_SCALE:-medium}"
 bench_rebalance_threshold="${BENCH_REBALANCE_THRESHOLD:-}"
-bench_stats_interval="${BENCH_STATS_INTERVAL:-1000}"
+bench_stats_interval="${BENCH_STATS_INTERVAL:-1}"
 dry_run="${DRY_RUN:-0}"
 skip_preflight="${BENCH_SKIP_PREFLIGHT:-0}"
 mpi_launcher="${MPI_LAUNCHER:-}"
@@ -48,7 +48,7 @@ Options:
   --repetitions <INT>           Number of matrix repetitions (default: 5)
   --scale <small|medium|large>  Size preset for example workloads (default: medium)
   --rebalance-threshold <FLOAT> Optional threshold override for example workloads
-  --stats-interval <INT>        Statistics interval for example workloads (default: 1000)
+  --stats-interval <INT>        Statistics interval for example workloads (default: 1)
   --n <INT>                     Global problem size N for kneighbor/leanmd (default: 1000000)
   --iterations <INT>            Number of iterations per benchmark run (default: 100)
   --balance-interval <INT>      Interval between rebalance steps (default: 10)

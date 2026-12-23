@@ -44,6 +44,9 @@ class TestGlossaryVocabulary(unittest.TestCase):
             ("docs", "adr", "0001-non-invasive-pbs-super-job.md"),
             ("docs", "adr", "0002-colab-pre-cluster-validation.md"),
             ("job_harmony_super.pbs",),
+            ("job_harmony_erad_hwtopolb.pbs",),
+            ("job_harmony_balance_modes.pbs",),
+            ("scripts", "pbs", "run_benchmark_job.sh"),
             ("benchmarks", "run_super_matrix.sh"),
             ("benchmarks", "telemetry_probe.sh"),
             ("benchmarks", "analyze_super_matrix.py"),
@@ -86,8 +89,10 @@ class TestArtifactNames(unittest.TestCase):
         self.assertIn("run_manifest.json", runner)
         self.assertNotIn("super_matrix_paired_ratios.csv", readme)
 
-        self.assertIn("Artifacts are written under", readme)
-        section = readme.split("Artifacts are written under", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("Artifacts generated in", readme)
+        super_section = readme.split("Artifacts generated in", 1)[1].split("Offline recovery", 1)[0]
+        self.assertIn("Per-NP artifacts", readme)
+        bench_section = readme.split("Per-NP artifacts", 1)[1].split("\n\n", 1)[0]
         for name in (
             "SUPER_JOB_REPORT.md",
             "super_matrix_summary.csv",
@@ -96,7 +101,8 @@ class TestArtifactNames(unittest.TestCase):
             "hardware_telemetry.json",
             "run_manifest.json",
         ):
-            self.assertIn(name, section, f"{name} missing from README artifact list")
+            self.assertIn(name, super_section, f"{name} missing from Super Job README artifact list")
+            self.assertIn(name, bench_section, f"{name} missing from PBS Benchmark Jobs README artifact list")
 
 
 class TestRefactoredStandardsAndGlossary(unittest.TestCase):
@@ -240,6 +246,15 @@ class TestReadmeDocumentation(unittest.TestCase):
         self.assertRegex(section, r"(?i)(cannot substitute|does not replace)")
         self.assertNotIn("build/colab", section)
 
+    def test_readme_super_job_section(self):
+        readme = read("README.md")
+        self.assertIn("### Super Job Variance Investigation Workflow", readme)
+        section = readme.split("### Super Job Variance Investigation Workflow", 1)[1].split("\n### ", 1)[0]
+        self.assertIn("./build.sh all", section)
+        self.assertIn("qsub job_harmony_super.pbs", section)
+        self.assertIn("benchmarks/analyze_super_matrix.py", section)
+        self.assertIn("--summarize-only", section)
+
     def test_readme_benchmark_jobs_section(self):
         readme = read("README.md")
         self.assertIn("### PBS Benchmark Jobs", readme)
@@ -252,8 +267,9 @@ class TestReadmeDocumentation(unittest.TestCase):
             "leanmd",
             "cardiac",
             "-np 2, 4, 8",
-            "1000 iterations",
+            "BENCH_STATS_INTERVAL=1000",
             "results/benchmark_run_<profile>_<JOBID>/np-<NP>/",
+            "topo_metrics_cluster*.json",
         ):
             self.assertIn(expected, section)
         self.assertNotIn("job_harmony_super.pbs", section)

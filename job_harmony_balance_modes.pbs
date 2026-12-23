@@ -2,6 +2,10 @@
 # HARMONY balance-mode comparisons for his, ocean, lu, map, and cardiac.
 # Compares off, static/dynamic threshold, static/dynamic profiled, and adaptive.
 # Runs -np 2, 4, and 8; -np 4 and 8 use all three allocated machines.
+# Note: BENCH_STATS_INTERVAL defaults to 1000 for example workloads; cardiac runs
+#       by simulated time (--time preset from BENCH_SCALE) instead of --iterations.
+# Note: allocation shares 1 GPU per node across multiple ranks on -np 4 and -np 8
+#       (compute-3-6 requests mem=6gb for 3 ranks at -np 8).
 # Submit from the HARMONY directory: qsub job_harmony_balance_modes.pbs
 # Override repetitions or the process-count list with BENCH_REPETITIONS / BENCH_NPS.
 #PBS -N harmony_balance_modes

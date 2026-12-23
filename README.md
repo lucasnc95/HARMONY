@@ -1043,9 +1043,38 @@ Run Pre-Cluster Validation in two ways:
    - `bash colab/run_validation.sh`: Executes the 3-phase validation suite (Phase 1 R1-R5 unit tests, Phase 2 1- and 2-rank `tests/bin/test_async_halo_opencl`, Phase 3 short `bin/kneighbor` and `bin/leanmd` runs under `erad` and `hwtopolb`), writing logs and `colab_status.json`.
    - `bash colab/run_comparative_benchmarks.sh`: Runs scaled-for-Colab comparative baseline-vs-`adaptive` Pre-Cluster Validation across the scientific examples (`his`, `ocean`, `lu`, `map`, `cardiac`) plus `kneighbor` and `leanmd` using untimed warm-ups and paired Unprofiled Repetitions (Rotated Matrix or policy A/B/A Test), with optional `--baseline-ref` A/B worktree comparison; writes `comparative_summary.csv` and `comparative_summary.json`.
 
+### Super Job Variance Investigation Workflow
+
+To evaluate multi-GPU load-balancing variance (`erad` vs. `hwtopolb`) on the HPC cluster while keeping the core runtime (`include/harmony/` and `src/`) frozen against `tests/core_freeze_manifest.json`, HARMONY provides a single-allocation PBS Super Job (`job_harmony_super.pbs`). It runs Preflight Verification, an untimed warm-up, a 5-repetition Rotated Matrix, an isolated A/B/A Test for seed 123, and multi-node GPU telemetry.
+
+1. **Pre-build on frontend** (compute-node compilation is strictly forbidden):
+   ```bash
+   ./build.sh all
+   ```
+2. **Submit Super Job**:
+   ```bash
+   qsub job_harmony_super.pbs
+   ```
+3. **Monitor job**:
+   ```bash
+   qstat -u $USER
+   ```
+4. **Artifacts generated in `results/variance_run_<JOBID>/`**:
+   - `SUPER_JOB_REPORT.md`: Markdown report with paired speedup ratios, dispersion analysis, and telemetry diagnostics.
+   - `super_matrix_summary.csv`: Aggregated per-sample wall times, loop durations, balance metrics, and boundary shifts.
+   - `super_matrix_paired.csv`: Paired comparison speedups (`erad` vs. `hwtopolb`) and repetition classification per seed.
+   - `hardware_telemetry.log`: Raw multi-node `nvidia-smi` telemetry snapshots.
+   - `hardware_telemetry.json`: Structured per-node and per-rank telemetry aggregated by `benchmarks/analyze_super_matrix.py`.
+   - `run_manifest.json`: Machine-readable manifest tracking every sample execution, seed schedule, and exit status.
+5. **Offline recovery command**:
+   Regenerate reports idempotently from raw CSVs and logs without re-running cluster workloads:
+   ```bash
+   python3 benchmarks/analyze_super_matrix.py --output-dir results/variance_run_<JOBID> --summarize-only
+   ```
+
 ### PBS Benchmark Jobs
 
-Build the precompiled binaries on the frontend before submitting PBS jobs:
+Build the precompiled binaries on the frontend before submitting focused PBS benchmark jobs:
 
 ```bash
 ./build.sh all
@@ -1058,14 +1087,26 @@ qsub job_harmony_balance_modes.pbs
 threshold, static/dynamic profiled, and adaptive balancing on `his`, `ocean`,
 `lu`, `map`, and `cardiac`.
 
-Both jobs default to 20 iterations, 2 repetitions, seed 123, statistics every
-1000 iterations, and `-np 2, 4, 8`.
-The PBS allocation uses only `compute-0-2`, `compute-3-6`, and `compute-1-0`.
-The 2-rank nodefile uses the first two machines; the 4- and 8-rank nodefiles
-include all three. Set `BENCH_NPS` to a space-separated subset of `2 4 8` to
-select process counts.
+Both jobs default to 20 iterations, 2 repetitions, seed 123, `BENCH_SCALE=small`,
+`BENCH_N=250000`, `BENCH_TIMEOUT_SECONDS=180`, `BENCH_STATS_INTERVAL=1000`, and
+`-np 2, 4, 8`. `BENCH_STATS_INTERVAL` applies to the example workloads in
+`job_harmony_balance_modes.pbs` (`kneighbor` and `leanmd` do not take
+`--stats-interval`); `cardiac` runs by simulated time (`--time` preset from
+`BENCH_SCALE`) rather than `--iterations`. `benchmarks/run_super_matrix.sh`
+keeps its own default `--stats-interval 1`.
 
-Artifacts are written under `results/benchmark_run_<profile>_<JOBID>/np-<NP>/`:
+The PBS allocation uses only `compute-0-2`, `compute-3-6`, and `compute-1-0`
+(`3+3+2` slots, `ngpus=1` per node; `compute-3-6` requests `mem=6gb` shared
+across 3 ranks at `-np 8`). The 2-rank nodefile uses `compute-0-2` and
+`compute-3-6`; the 4- and 8-rank nodefiles include all three, and preflight
+also probes `compute-0-2` + `compute-1-0` when `4` or `8` is requested. Set
+`BENCH_NPS` to a space-separated subset of `2 4 8` to select process counts.
+If OpenHPC `prun` ignores an overridden `PBS_NODEFILE`, `run_benchmark_job.sh`
+falls back to `mpiexec --hostfile` for `-np 2` and `-np 4`.
+
+Shared preflight artifacts (`topo_metrics_cluster*.json`, `topo_probe*.stdout`)
+are written under `results/benchmark_run_<profile>_<JOBID>/`. Per-NP artifacts
+are written under `results/benchmark_run_<profile>_<JOBID>/np-<NP>/`:
 `SUPER_JOB_REPORT.md`, `super_matrix_summary.csv`, `super_matrix_paired.csv`,
 `hardware_telemetry.log`, `hardware_telemetry.json`, and `run_manifest.json`.
 

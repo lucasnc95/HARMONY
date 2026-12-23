@@ -22,6 +22,8 @@ fi
 
 HARMONY_ROOT="${HARMONY_ROOT:-$PBS_O_WORKDIR}"
 cd "$PBS_O_WORKDIR"
+# Pin LIMC / OpenHPC modules consistently with job_harmony_super.pbs (never purge).
+MODULES="${MODULES:-gnu13/13.2.0 openmpi5/5.0.5 prun/2.2}"
 export ONE_RANK_PER_NODE=0
 # shellcheck disable=SC1091
 source "$HARMONY_ROOT/scripts/pbs/job_env.sh"
@@ -37,72 +39,14 @@ seeds="${BENCH_SEEDS:-123}"
 scale="${BENCH_SCALE:-small}"
 bench_n="${BENCH_N:-250000}"
 bench_timeout="${BENCH_TIMEOUT_SECONDS:-180}"
+stats_interval="${BENCH_STATS_INTERVAL:-1000}"
+examples_dir="${BENCH_EXAMPLES_DIR:-$HARMONY_ROOT/examples}"
 requested_nps="${BENCH_NPS:-2 4 8}"
 read -r -a np_values <<< "$requested_nps"
 if [[ ${#np_values[@]} -eq 0 ]]; then
     echo "Error: BENCH_NPS must contain at least one of 2, 4, or 8" >&2
     exit 1
 fi
-
-bin_dir="$HARMONY_ROOT/bin"
-halo_bin="$HARMONY_ROOT/tests/bin/test_async_halo_opencl"
-if [[ ! -x "$halo_bin" && -x "$bin_dir/test_async_halo_opencl" ]]; then
-    halo_bin="$bin_dir/test_async_halo_opencl"
-fi
-for binary in "$bin_dir/topo_probe" "$halo_bin"; do
-    if [[ ! -x "$binary" ]]; then
-        echo "Error: Missing prebuilt binary: $binary" >&2
-        echo "Build on the frontend using: ./build.sh all" >&2
-        exit 1
-    fi
-done
-
-job_id="${PBS_JOBID:-manual_$(date +%Y%m%d_%H%M%S)}"
-job_id="${job_id//[^A-Za-z0-9._-]/_}"
-output_root="$HARMONY_ROOT/results/benchmark_run_${profile}_${job_id}"
-mkdir -p "$output_root"
-nodefile_dir="$(mktemp -d "${TMPDIR:-/tmp}/harmony_${profile}.XXXXXX")"
-trap 'rm -rf -- "$nodefile_dir"' EXIT
-allocation_nodefile="$PBS_NODEFILE"
-
-make_nodefile() {
-    local np="$1"
-    local target="$2"
-    awk -v np="$np" '
-        {
-            host = $0
-            sub(/\..*/, "", host)
-            sub(/\[.*/, "", host)
-            if (host != "compute-0-2" && host != "compute-3-6" && host != "compute-1-0") {
-                invalid = 1
-            }
-            counts[host]++
-            lines[host, counts[host]] = $0
-            all[NR] = $0
-        }
-        END {
-            if (invalid || counts["compute-0-2"] != 3 ||
-                counts["compute-3-6"] != 3 || counts["compute-1-0"] != 2) {
-                print "Error: expected PBS slots 3+3+2 on compute-0-2, compute-3-6, compute-1-0" > "/dev/stderr"
-                exit 1
-            }
-            if (np == 2) {
-                print lines["compute-0-2", 1]
-                print lines["compute-3-6", 1]
-            } else if (np == 4) {
-                print lines["compute-0-2", 1]
-                print lines["compute-0-2", 2]
-                print lines["compute-3-6", 1]
-                print lines["compute-1-0", 1]
-            } else if (np == 8) {
-                for (i = 1; i <= NR; i++) print all[i]
-            } else {
-                print "Error: BENCH_NPS supports only 2, 4, and 8" > "/dev/stderr"
-                exit 1
-            }
-        }
-    ' "$allocation_nodefile" > "$target"
-}
 
 validated_nps=()
 for np in "${np_values[@]}"; do
@@ -122,10 +66,202 @@ for np in "${np_values[@]}"; do
     validated_nps+=("$np")
 done
 
+preflight_budget="${PREFLIGHT_BUDGET_SECONDS:-60}"
+if ! [[ "$preflight_budget" =~ ^[1-9][0-9]*$ ]]; then
+    echo "Error: PREFLIGHT_BUDGET_SECONDS must be a positive integer" >&2
+    exit 1
+fi
+
+bin_dir="$HARMONY_ROOT/bin"
+halo_bin="$HARMONY_ROOT/tests/bin/test_async_halo_opencl"
+if [[ ! -x "$halo_bin" && -x "$bin_dir/test_async_halo_opencl" ]]; then
+    halo_bin="$bin_dir/test_async_halo_opencl"
+fi
+
+resolve_workload_binary() {
+    local wl="$1"
+    case "$wl" in
+        kneighbor|leanmd)
+            echo "$bin_dir/$wl"
+            ;;
+        his)
+            if [[ -x "$examples_dir/his/bin/his" ]]; then
+                echo "$examples_dir/his/bin/his"
+            else
+                echo "$bin_dir/his"
+            fi
+            ;;
+        ocean|lu|map)
+            if [[ -x "$examples_dir/stencil2d/bin/stencil2d" ]]; then
+                echo "$examples_dir/stencil2d/bin/stencil2d"
+            else
+                echo "$bin_dir/stencil2d"
+            fi
+            ;;
+        cardiac)
+            if [[ -x "$examples_dir/cardiac_tissue/bin/cardiac_tissue" ]]; then
+                echo "$examples_dir/cardiac_tissue/bin/cardiac_tissue"
+            else
+                echo "$bin_dir/cardiac_tissue"
+            fi
+            ;;
+        *)
+            echo ""
+            ;;
+    esac
+}
+
+verify_required_binaries() {
+    local required=("$bin_dir/topo_probe" "$halo_bin")
+    local cleaned="${benchmarks//,/ }"
+    local wl=""
+    local wl_bin=""
+    local -a wl_list=()
+    read -r -a wl_list <<< "$cleaned"
+    for wl in "${wl_list[@]}"; do
+        wl_bin="$(resolve_workload_binary "$wl")"
+        if [[ -z "$wl_bin" ]]; then
+            echo "Error: Unsupported benchmark '$wl'" >&2
+            exit 1
+        fi
+        required+=("$wl_bin")
+    done
+    local binary=""
+    for binary in "${required[@]}"; do
+        if [[ ! -x "$binary" ]]; then
+            echo "Error: Missing prebuilt binary: $binary" >&2
+            echo "Build on the frontend using: ./build.sh all" >&2
+            exit 1
+        fi
+    done
+}
+
+verify_required_binaries
+
+read -r -a launcher_cmd <<< "$LAUNCHER"
+if [[ ${#launcher_cmd[@]} -eq 0 ]]; then
+    echo "Error: LAUNCHER must not be empty" >&2
+    exit 1
+fi
+
+job_id="${PBS_JOBID:-manual_$(date +%Y%m%d_%H%M%S)}"
+job_id="${job_id//[^A-Za-z0-9._-]/_}"
+output_root="$HARMONY_ROOT/results/benchmark_run_${profile}_${job_id}"
+mkdir -p "$output_root"
+nodefile_dir="$(mktemp -d "${TMPDIR:-/tmp}/harmony_${profile}.XXXXXX")"
+trap 'rm -rf -- "$nodefile_dir"' EXIT
+allocation_nodefile="$PBS_NODEFILE"
+
+# Expected PBS slot distribution: 3+3+2 across the three permitted nodes.
+make_nodefile() {
+    local mode="$1"
+    local target="$2"
+    awk -v mode="$mode" '
+        {
+            host = $0
+            sub(/\..*/, "", host)
+            sub(/\[.*/, "", host)
+            if (host != "compute-0-2" && host != "compute-3-6" && host != "compute-1-0") {
+                invalid = 1
+            }
+            counts[host]++
+            lines[host, counts[host]] = $0
+            all[NR] = $0
+        }
+        END {
+            if (invalid || counts["compute-0-2"] != 3 ||
+                counts["compute-3-6"] != 3 || counts["compute-1-0"] != 2) {
+                print "Error: expected PBS slots 3+3+2 on compute-0-2, compute-3-6, compute-1-0" > "/dev/stderr"
+                exit 1
+            }
+            if (mode == "2") {
+                print lines["compute-0-2", 1]
+                print lines["compute-3-6", 1]
+            } else if (mode == "2-alt") {
+                print lines["compute-0-2", 1]
+                print lines["compute-1-0", 1]
+            } else if (mode == "4") {
+                print lines["compute-0-2", 1]
+                print lines["compute-0-2", 2]
+                print lines["compute-3-6", 1]
+                print lines["compute-1-0", 1]
+            } else if (mode == "8") {
+                for (i = 1; i <= NR; i++) print all[i]
+            } else {
+                print "Error: unsupported nodefile mode: " mode > "/dev/stderr"
+                exit 1
+            }
+        }
+    ' "$allocation_nodefile" > "$target"
+}
+
 np2_nodefile="$nodefile_dir/nodefile.2"
+np2_alt_nodefile="$nodefile_dir/nodefile.2-alt"
+np4_nodefile="$nodefile_dir/nodefile.4"
 np8_nodefile="$nodefile_dir/nodefile.8"
-make_nodefile 2 "$np2_nodefile"
-make_nodefile 8 "$np8_nodefile"
+make_nodefile "2" "$np2_nodefile"
+make_nodefile "8" "$np8_nodefile"
+
+needs_compute_1_0=0
+for np in "${validated_nps[@]}"; do
+    case "$np" in
+        4) make_nodefile "4" "$np4_nodefile"; needs_compute_1_0=1 ;;
+        8) needs_compute_1_0=1 ;;
+    esac
+done
+if [[ "$needs_compute_1_0" -eq 1 ]]; then
+    make_nodefile "2-alt" "$np2_alt_nodefile"
+fi
+
+nodefile_for_np() {
+    case "$1" in
+        2) echo "$np2_nodefile" ;;
+        4) echo "$np4_nodefile" ;;
+        8) echo "$np8_nodefile" ;;
+        *)
+            echo "Error: BENCH_NPS supports only 2, 4, and 8" >&2
+            exit 1
+            ;;
+    esac
+}
+
+# Detect whether OpenHPC prun honors an overridden PBS_NODEFILE.
+# Some OpenPBS prun builds pass --hostfile /var/spool/pbs/aux/$PBS_JOBID directly.
+use_mpiexec_hostfile=0
+mpiexec_prefix_cmd=()
+if [[ "$(basename "${launcher_cmd[0]}")" == "prun" ]]; then
+    probe_out="$(PBS_NODEFILE="$np2_nodefile" "${launcher_cmd[@]}" bash -c 'echo __HARMONY_RANK__' 2>/dev/null || true)"
+    observed_ranks="$(printf '%s\n' "$probe_out" | grep -c '^__HARMONY_RANK__$' || true)"
+    if [[ "$observed_ranks" -gt 2 ]]; then
+        mpiexec_bin=""
+        if [[ -n "${MPI_DIR:-}" && -x "${MPI_DIR}/bin/mpiexec" ]]; then
+            mpiexec_bin="${MPI_DIR}/bin/mpiexec"
+            mpiexec_prefix_cmd=("$mpiexec_bin" "--prefix" "$MPI_DIR" "-x" "LD_LIBRARY_PATH")
+        elif command -v mpiexec >/dev/null 2>&1; then
+            mpiexec_bin="$(command -v mpiexec)"
+            if "$mpiexec_bin" --version 2>&1 | grep -qi 'Open MPI'; then
+                mpiexec_prefix_cmd=("$mpiexec_bin" "-x" "LD_LIBRARY_PATH")
+            else
+                mpiexec_prefix_cmd=("$mpiexec_bin")
+            fi
+        else
+            echo "Error: prun ignored overridden PBS_NODEFILE (launched $observed_ranks ranks instead of 2) and mpiexec is not available" >&2
+            exit 1
+        fi
+        echo "Warning: prun launched $observed_ranks ranks for a 2-rank PBS_NODEFILE; using ${mpiexec_prefix_cmd[*]} --hostfile" >&2
+        use_mpiexec_hostfile=1
+    fi
+fi
+
+launcher_for_subset() {
+    local np="$1"
+    local nodefile="$2"
+    if [[ "$use_mpiexec_hostfile" -eq 1 && "$np" -ne 8 ]]; then
+        printf '%s' "${mpiexec_prefix_cmd[*]} --hostfile $nodefile -np $np"
+    else
+        printf '%s' "$LAUNCHER"
+    fi
+}
 
 echo "=== Checking GPU/MIG visibility on the full allocation ==="
 export PBS_NODEFILE="$np8_nodefile"
@@ -134,24 +270,35 @@ if ! run_mpi bash "$HARMONY_ROOT/scripts/pbs/rank_wrapper.sh" --check-gpus -- tr
     exit 1
 fi
 
-echo "=== Preflight on -np 2 ==="
-export PBS_NODEFILE="$np2_nodefile"
-preflight_budget="${PREFLIGHT_BUDGET_SECONDS:-60}"
-if ! [[ "$preflight_budget" =~ ^[1-9][0-9]*$ ]]; then
-    echo "Error: PREFLIGHT_BUDGET_SECONDS must be a positive integer" >&2
-    exit 1
-fi
 preflight_deadline=$((SECONDS + preflight_budget))
-remaining=$((preflight_deadline - SECONDS))
-read -r -a launcher_cmd <<< "$LAUNCHER"
-if [[ ${#launcher_cmd[@]} -eq 0 ]]; then
-    echo "Error: LAUNCHER must not be empty" >&2
-    exit 1
-fi
-timeout "${remaining}s" "${launcher_cmd[@]}" bash "$HARMONY_ROOT/scripts/pbs/rank_wrapper.sh" -- \
-    "$bin_dir/topo_probe" --output-json "$output_root/topo_metrics_cluster.json" \
-    > "$output_root/topo_probe.stdout"
-python3 - "$output_root/topo_metrics_cluster.json" "$output_root/topo_probe.stdout" <<'PY'
+preflight_remaining() {
+    local remaining=$((preflight_deadline - SECONDS))
+    if [[ "$remaining" -lt 1 ]]; then
+        echo "Error: preflight budget of ${preflight_budget}s exhausted before $1" >&2
+        exit 1
+    fi
+    echo "$remaining"
+}
+
+run_preflight_pair() {
+    local label="$1"
+    local nodefile="$2"
+    local topo_json="$3"
+    local topo_stdout="$4"
+    local pair_launcher=""
+    local -a pair_cmd=()
+
+    export PBS_NODEFILE="$nodefile"
+    pair_launcher="$(launcher_for_subset 2 "$nodefile")"
+    read -r -a pair_cmd <<< "$pair_launcher"
+
+    local remaining
+    remaining="$(preflight_remaining "topology probe ($label)")"
+    echo "=== Preflight on -np 2 ($label, ${remaining}s left) ==="
+    timeout "${remaining}s" "${pair_cmd[@]}" bash "$HARMONY_ROOT/scripts/pbs/rank_wrapper.sh" -- \
+        "$bin_dir/topo_probe" --output-json "$topo_json" \
+        > "$topo_stdout"
+    python3 - "$topo_json" "$topo_stdout" <<'PY'
 import json
 import sys
 
@@ -184,23 +331,28 @@ if counts is None or len(counts) != 2 or any(count != 1 for count in counts):
     sys.stderr.write(f"Preflight error: expected one OpenCL GPU on each of two ranks, got {counts}\n")
     sys.exit(1)
 PY
-remaining=$((preflight_deadline - SECONDS))
-if [[ "$remaining" -lt 1 ]]; then
-    echo "Error: preflight budget of ${preflight_budget}s exhausted before asynchronous halo test" >&2
-    exit 1
+    remaining="$(preflight_remaining "asynchronous halo test ($label)")"
+    timeout "${remaining}s" "${pair_cmd[@]}" bash "$HARMONY_ROOT/scripts/pbs/rank_wrapper.sh" -- \
+        "$halo_bin" --require-gpu --timeout-seconds "$remaining"
+}
+
+run_preflight_pair "compute-0-2,compute-3-6" "$np2_nodefile" \
+    "$output_root/topo_metrics_cluster.json" "$output_root/topo_probe.stdout"
+if [[ "$needs_compute_1_0" -eq 1 ]]; then
+    run_preflight_pair "compute-0-2,compute-1-0" "$np2_alt_nodefile" \
+        "$output_root/topo_metrics_cluster_compute-1-0.json" "$output_root/topo_probe_compute-1-0.stdout"
 fi
-timeout "${remaining}s" "${launcher_cmd[@]}" bash "$HARMONY_ROOT/scripts/pbs/rank_wrapper.sh" -- \
-    "$halo_bin" --require-gpu --timeout-seconds "$remaining"
 
 runner_args=(
     --bin-dir "$bin_dir"
+    --examples-dir "$examples_dir"
     --test-bin-dir "$(dirname "$halo_bin")"
     --n "$bench_n"
     --iterations "$iterations"
     --seeds "$seeds"
     --scale "$scale"
     --timeout "$bench_timeout"
-    --launcher "$LAUNCHER"
+    --stats-interval "$stats_interval"
     --skip-preflight
 )
 if [[ -n "${BENCH_ALGOS:-}" ]]; then
@@ -209,19 +361,16 @@ fi
 if [[ -n "${BENCH_REBALANCE_THRESHOLD:-}" ]]; then
     runner_args+=(--rebalance-threshold "$BENCH_REBALANCE_THRESHOLD")
 fi
-if [[ -n "${BENCH_STATS_INTERVAL:-}" ]]; then
-    runner_args+=(--stats-interval "$BENCH_STATS_INTERVAL")
-fi
 
 job_failed=0
 for np in "${validated_nps[@]}"; do
-    active_nodefile="$nodefile_dir/nodefile.$np"
-    make_nodefile "$np" "$active_nodefile"
+    active_nodefile="$(nodefile_for_np "$np")"
     export PBS_NODEFILE="$active_nodefile"
+    np_launcher="$(launcher_for_subset "$np" "$active_nodefile")"
     echo "=== Running $profile with -np $np ==="
 
     args=("${runner_args[@]}")
-    args+=(--output-dir "$output_root/np-$np" --benchmarks "$benchmarks" --repetitions "$repetitions")
+    args+=(--launcher "$np_launcher" --output-dir "$output_root/np-$np" --benchmarks "$benchmarks" --repetitions "$repetitions")
     if [[ -n "$policies" ]]; then
         args+=(--policies "$policies")
     fi
