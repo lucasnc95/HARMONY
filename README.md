@@ -59,7 +59,8 @@ examples/                  standalone applications, each with its own build.sh
   run_checks.sh          builds and checks every example
 tests/                     C++ unit/preflight tests (tests/bin/test_*), Python harnesses, and check_invariants.sh
 docs/adr/                  Architectural Decision Records (HPC execution & Pre-Cluster Validation)
-job_harmony_super.pbs      single-allocation PBS Super Job batch script
+job_harmony_erad_hwtopolb.pbs  focused ERAD vs. HWTOPOLB PBS job
+job_harmony_balance_modes.pbs  focused balance-mode PBS job
 GLOSSARY.md                domain ubiquitous language and prohibited synonyms
 CODING_STANDARDS.md        frozen core invariants, artifact names, and review standards
 ```
@@ -1070,6 +1071,51 @@ To evaluate multi-GPU load-balancing variance (`erad` vs. `hwtopolb`) on the HPC
    ```bash
    python3 benchmarks/analyze_super_matrix.py --output-dir results/variance_run_<JOBID> --summarize-only
    ```
+
+### PBS Benchmark Jobs
+
+Build the precompiled binaries on the frontend before submitting focused PBS benchmark jobs:
+
+```bash
+./build.sh all
+qsub job_harmony_erad_hwtopolb.pbs
+qsub job_harmony_balance_modes.pbs
+```
+
+`job_harmony_erad_hwtopolb.pbs` compares ERAD and HWTOPOLB on `kneighbor` and
+`leanmd`. `job_harmony_balance_modes.pbs` compares `off`, static/dynamic
+threshold, static/dynamic profiled, and adaptive balancing on `his`, `ocean`,
+`lu`, `map`, and `cardiac`.
+
+Both jobs keep the standard runner execution defaults (`BENCH_ITERATIONS=100`,
+`BENCH_TIMEOUT_SECONDS=180`, `BENCH_STATS_INTERVAL=1000`, seed `123`) and run
+`medium` first (`3` measured repetitions, `N=1000000` for `kneighbor`/`leanmd`)
+followed by `large` (`2` measured repetitions, `N=2000000` for
+`kneighbor`/`leanmd`), excluding the untimed warm-up, across `-np 2, 4, 8`.
+`job_harmony_erad_hwtopolb.pbs` requests `walltime=02:00:00` and
+`job_harmony_balance_modes.pbs` requests `walltime=06:00:00`.
+`BENCH_STATS_INTERVAL` applies to the example workloads in
+`job_harmony_balance_modes.pbs` (`kneighbor` and `leanmd` do not take
+`--stats-interval`); `cardiac` runs by simulated time (`--time` preset from
+each scale) rather than `--iterations`. `benchmarks/run_super_matrix.sh` keeps
+its own default `--stats-interval 1`.
+
+The PBS allocation uses only `compute-0-2`, `compute-3-6`, and `compute-1-0`
+(`3+3+2` slots, `ngpus=1` per node; `compute-3-6` requests `mem=6gb` shared
+across 3 ranks at `-np 8`). The 2-rank nodefile uses `compute-0-2` and
+`compute-3-6`; the 4- and 8-rank nodefiles include all three, and preflight
+also probes `compute-0-2` + `compute-1-0` when `4` or `8` is requested. Set
+`BENCH_NPS` to a space-separated subset of `2 4 8` to select process counts, or
+`BENCH_SCALES` to override `medium large`. If OpenHPC `prun` ignores an
+overridden `PBS_NODEFILE`, `run_benchmark_job.sh` falls back to
+`mpiexec --hostfile` for `-np 2` and `-np 4`.
+
+Shared preflight artifacts (`topo_metrics_cluster*.json`, `topo_probe*.stdout`)
+are written under `results/benchmark_run_<profile>_<JOBID>/`. Per-NP and
+per-scale artifacts are written under
+`results/benchmark_run_<profile>_<JOBID>/np-<NP>/<scale>/`:
+`SUPER_JOB_REPORT.md`, `super_matrix_summary.csv`, `super_matrix_paired.csv`,
+`hardware_telemetry.log`, `hardware_telemetry.json`, and `run_manifest.json`.
 
 ## Amendment (2026-12-21 / Issue #44 & #45)
 

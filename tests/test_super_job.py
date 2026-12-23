@@ -14,6 +14,7 @@ Verifies:
 """
 
 import csv
+import json
 import math
 import os
 import re
@@ -492,6 +493,278 @@ class TestPolicyComparisonMode(unittest.TestCase):
             with open(os.path.join(out_dir, "SUPER_JOB_REPORT.md"), encoding="utf-8") as fh:
                 report_md = fh.read()
             self.assertIn("## Policy Comparison Summary", report_md)
+
+
+class TestSplitBenchmarkJobs(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.work_dir = self.tmpdir.name
+        self.bin_dir = os.path.join(self.work_dir, "bin")
+        self.test_bin_dir = os.path.join(self.work_dir, "tests", "bin")
+        self.examples_dir = os.path.join(self.work_dir, "examples")
+        self.mock_bin_dir = os.path.join(self.work_dir, "mock_bin")
+        self.scripts_pbs_dir = os.path.join(self.work_dir, "scripts", "pbs")
+        self.benchmarks_dir = os.path.join(self.work_dir, "benchmarks")
+        for path in (
+            self.bin_dir,
+            self.test_bin_dir,
+            self.mock_bin_dir,
+            self.scripts_pbs_dir,
+            self.benchmarks_dir,
+            os.path.join(self.examples_dir, "his", "bin"),
+            os.path.join(self.examples_dir, "stencil2d", "bin"),
+            os.path.join(self.examples_dir, "cardiac_tissue", "bin"),
+        ):
+            os.makedirs(path, exist_ok=True)
+
+        for name in ("job_env.sh", "rank_wrapper.sh", "run_benchmark_job.sh"):
+            dst = os.path.join(self.scripts_pbs_dir, name)
+            shutil.copy2(os.path.join(ROOT_DIR, "scripts", "pbs", name), dst)
+            os.chmod(dst, 0o755)
+        for name in ("run_super_matrix.sh", "analyze_super_matrix.py", "telemetry_probe.sh"):
+            dst = os.path.join(self.benchmarks_dir, name)
+            shutil.copy2(os.path.join(ROOT_DIR, "benchmarks", name), dst)
+            if name.endswith(".sh"):
+                os.chmod(dst, 0o755)
+
+        self.nodefile = os.path.join(self.work_dir, "pbs_nodefile")
+        with open(self.nodefile, "w", encoding="utf-8") as fh:
+            fh.write(
+                "compute-0-2\ncompute-0-2\ncompute-0-2\n"
+                "compute-3-6\ncompute-3-6\ncompute-3-6\n"
+                "compute-1-0[0]\ncompute-1-0[0]\n"
+            )
+
+        self.call_log = os.path.join(self.work_dir, "calls.log")
+        self._write_exec(
+            os.path.join(self.bin_dir, "topo_probe"),
+            """#!/usr/bin/env bash
+out=""
+while [[ $# -gt 0 ]]; do
+    if [[ "$1" == "--output-json" ]]; then out="$2"; shift 2; else shift; fi
+done
+printf '{"synthetic":false,"pcie_latency_ns":[1,2],"mpi_latency_ns":[1,2,3,4]}\\n' > "$out"
+echo "rank_device_counts=1,1"
+""",
+        )
+        self._write_exec(
+            os.path.join(self.test_bin_dir, "test_async_halo_opencl"),
+            "#!/usr/bin/env bash\nexit 0\n",
+        )
+        for rel in (
+            ("bin", "kneighbor"),
+            ("bin", "leanmd"),
+            ("examples", "his", "bin", "his"),
+            ("examples", "stencil2d", "bin", "stencil2d"),
+            ("examples", "cardiac_tissue", "bin", "cardiac_tissue"),
+        ):
+            self._write_exec(
+                os.path.join(self.work_dir, *rel),
+                f"""#!/usr/bin/env bash
+echo "{rel[-1]} $*" >> "{self.call_log}"
+report=""
+exec_report=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --report-csv) report="$2"; shift 2 ;;
+        --execution-report) exec_report="$2"; shift 2 ;;
+        *) shift ;;
+    esac
+done
+if [[ -n "$report" ]]; then
+    printf '#run,wall_s,iterations,mpi_processes,devices,warmup_probes,warmup_probes_applied,balance_attempts,balance_attempts_applied,bytes_moved\\nrun,0.01,20,2,2,0,0,0,0,0\\n' > "$report"
+fi
+if [[ -n "$exec_report" ]]; then
+    printf '{{"summary":{{"wall_s":0.01}}}}\\n' > "$exec_report"
+fi
+exit 0
+""",
+            )
+
+        self.env = os.environ.copy()
+        self.env.update({
+            "PATH": self.mock_bin_dir + os.pathsep + self.env.get("PATH", ""),
+            "PBS_O_WORKDIR": self.work_dir,
+            "PBS_NODEFILE": self.nodefile,
+            "PBS_JOBID": "999.frontend",
+            "HARMONY_ROOT": self.work_dir,
+            "MODULES": "",
+            "LAUNCHER": "prun",
+            "BENCH_ITERATIONS": "20",
+            "BENCH_REPETITIONS": "1",
+            "BENCH_SEEDS": "123",
+            "BENCH_BENCHMARKS": "his",
+            "BENCH_POLICIES": "adaptive",
+        })
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def _write_exec(self, path, content):
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        os.chmod(path, 0o755)
+
+    def test_runner_keeps_default_stats_interval_one(self):
+        proc = subprocess.run(
+            ["bash", os.path.join(ROOT_DIR, "benchmarks", "run_super_matrix.sh"), "--help"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("--stats-interval <INT>", proc.stdout)
+        self.assertIn("(default: 1)", proc.stdout)
+
+    def test_missing_workload_binary_fails_before_preflight(self):
+        os.remove(os.path.join(self.examples_dir, "his", "bin", "his"))
+        self._write_exec(
+            os.path.join(self.mock_bin_dir, "prun"),
+            f"""#!/usr/bin/env bash
+echo "prun $*" >> "{self.call_log}"
+exit 0
+""",
+        )
+        proc = subprocess.run(
+            ["bash", os.path.join(self.scripts_pbs_dir, "run_benchmark_job.sh"), "balance_modes"],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("Missing prebuilt binary", proc.stderr)
+        self.assertIn("his", proc.stderr)
+        self.assertFalse(os.path.exists(self.call_log), "prun must not be called when workload binary is missing")
+
+    def test_prun_ignoring_pbs_nodefile_falls_back_to_mpiexec_and_preflights_compute_1_0(self):
+        self._write_exec(
+            os.path.join(self.mock_bin_dir, "prun"),
+            f"""#!/usr/bin/env bash
+echo "prun $*" >> "{self.call_log}"
+if [[ "$*" == *"__HARMONY_RANK__"* ]]; then
+    for _ in 1 2 3 4 5 6 7 8; do echo "__HARMONY_RANK__"; done
+    exit 0
+fi
+"$@"
+""",
+        )
+        self._write_exec(
+            os.path.join(self.mock_bin_dir, "mpiexec"),
+            f"""#!/usr/bin/env bash
+if [[ "${{1:-}}" == "--version" ]]; then
+    echo "mpiexec (OpenRTE) Open MPI 5.0.5"
+    exit 0
+fi
+echo "mpiexec $*" >> "{self.call_log}"
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -x|--hostfile|-np|--prefix) shift 2 ;;
+        --) shift; break ;;
+        *) break ;;
+    esac
+done
+"$@"
+""",
+        )
+        env = self.env.copy()
+        env["BENCH_NPS"] = "2 4"
+        proc = subprocess.run(
+            ["bash", os.path.join(self.scripts_pbs_dir, "run_benchmark_job.sh"), "balance_modes"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + "\n" + proc.stderr)
+        out_root = os.path.join(self.work_dir, "results", "benchmark_run_balance_modes_999.frontend")
+        self.assertTrue(os.path.isfile(os.path.join(out_root, "topo_metrics_cluster.json")))
+        self.assertTrue(os.path.isfile(os.path.join(out_root, "topo_metrics_cluster_compute-1-0.json")))
+        with open(self.call_log, encoding="utf-8") as fh:
+            calls = fh.read()
+        self.assertIn("mpiexec -x LD_LIBRARY_PATH --hostfile", calls)
+        self.assertIn("-np 2", calls)
+        self.assertIn("-np 4", calls)
+        self.assertIn("--stats-interval 1000", calls)
+
+    def test_default_execution_parameters_match_standard_runner(self):
+        self._write_exec(
+            os.path.join(self.mock_bin_dir, "prun"),
+            f"""#!/usr/bin/env bash
+if [[ "$*" == *"__HARMONY_RANK__"* ]]; then
+    n=$(wc -l < "$PBS_NODEFILE")
+    for ((i=0; i<n; i++)); do echo "__HARMONY_RANK__"; done
+    exit 0
+fi
+"$@"
+""",
+        )
+        env = self.env.copy()
+        env.pop("BENCH_ITERATIONS", None)
+        env.pop("BENCH_REPETITIONS", None)
+        env.pop("BENCH_POLICIES", None)
+        env["BENCH_NPS"] = "2"
+        env["BENCH_BENCHMARKS"] = "kneighbor"
+        env["BENCH_ALGOS"] = "erad"
+        proc = subprocess.run(
+            ["bash", os.path.join(self.scripts_pbs_dir, "run_benchmark_job.sh"), "erad_hwtopolb"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + "\n" + proc.stderr)
+        with open(self.call_log, encoding="utf-8") as fh:
+            calls = fh.read()
+        self.assertIn("--n 1000000", calls)
+        self.assertIn("--n 2000000", calls)
+        self.assertIn("--iterations 100", calls)
+
+        out_root = os.path.join(self.work_dir, "results", "benchmark_run_erad_hwtopolb_999.frontend")
+        med_manifest = os.path.join(out_root, "np-2", "medium", "run_manifest.json")
+        large_manifest = os.path.join(out_root, "np-2", "large", "run_manifest.json")
+        self.assertTrue(os.path.isfile(med_manifest))
+        self.assertTrue(os.path.isfile(large_manifest))
+        with open(med_manifest, encoding="utf-8") as fh:
+            med_data = json.load(fh)
+        with open(large_manifest, encoding="utf-8") as fh:
+            large_data = json.load(fh)
+        self.assertEqual(med_data["parameters"]["repetitions"], 3)
+        self.assertEqual(large_data["parameters"]["repetitions"], 2)
+        self.assertEqual(med_data["parameters"]["scale"], "medium")
+        self.assertEqual(large_data["parameters"]["scale"], "large")
+        med_matrix = [r for r in med_data["runs"] if r["stage"] == "matrix" and r["algo"] == "erad"]
+        large_matrix = [r for r in large_data["runs"] if r["stage"] == "matrix" and r["algo"] == "erad"]
+        self.assertEqual(len(med_matrix), 3)
+        self.assertEqual(len(large_matrix), 2)
+        self.assertLess(calls.index("--n 1000000"), calls.index("--n 2000000"))
+
+    def test_np2_only_skips_compute_1_0_preflight_pair(self):
+        self._write_exec(
+            os.path.join(self.mock_bin_dir, "prun"),
+            f"""#!/usr/bin/env bash
+if [[ "$*" == *"__HARMONY_RANK__"* ]]; then
+    n=$(wc -l < "$PBS_NODEFILE")
+    for ((i=0; i<n; i++)); do echo "__HARMONY_RANK__"; done
+    exit 0
+fi
+echo "prun np=$(wc -l < "$PBS_NODEFILE") $*" >> "{self.call_log}"
+"$@"
+""",
+        )
+        env = self.env.copy()
+        env["BENCH_NPS"] = "2"
+        proc = subprocess.run(
+            ["bash", os.path.join(self.scripts_pbs_dir, "run_benchmark_job.sh"), "balance_modes"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + "\n" + proc.stderr)
+        out_root = os.path.join(self.work_dir, "results", "benchmark_run_balance_modes_999.frontend")
+        self.assertTrue(os.path.isfile(os.path.join(out_root, "topo_metrics_cluster.json")))
+        self.assertFalse(os.path.exists(os.path.join(out_root, "topo_metrics_cluster_compute-1-0.json")))
 
 
 if __name__ == "__main__":
