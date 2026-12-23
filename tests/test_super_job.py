@@ -350,7 +350,7 @@ class TestPolicyComparisonMode(unittest.TestCase):
                 os.path.join(bin_dir, "test_async_halo_opencl"),
                 os.path.join(ex_dir, "his", "bin", "his"),
                 os.path.join(ex_dir, "cardiac_tissue", "bin", "cardiac_tissue"),
-                os.path.join(ex_dir, "multi_kernel", "bin", "multi_kernel"),
+                os.path.join(ex_dir, "stencil2d", "bin", "stencil2d"),
             ):
                 os.makedirs(os.path.dirname(rel), exist_ok=True)
                 with open(rel, "w", encoding="utf-8") as fh:
