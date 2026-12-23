@@ -71,8 +71,8 @@ repetitions_for_scale() {
         return
     fi
     case "$sc" in
-        medium) echo "${BENCH_MEDIUM_REPETITIONS:-5}" ;;
-        large) echo "${BENCH_LARGE_REPETITIONS:-3}" ;;
+        medium) echo "${BENCH_MEDIUM_REPETITIONS:-3}" ;;
+        large) echo "${BENCH_LARGE_REPETITIONS:-2}" ;;
         small) echo "${BENCH_SMALL_REPETITIONS:-2}" ;;
     esac
 }

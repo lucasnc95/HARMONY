@@ -1089,9 +1089,11 @@ threshold, static/dynamic profiled, and adaptive balancing on `his`, `ocean`,
 
 Both jobs keep the standard runner execution defaults (`BENCH_ITERATIONS=100`,
 `BENCH_TIMEOUT_SECONDS=180`, `BENCH_STATS_INTERVAL=1000`, seed `123`) and run
-`medium` first (`5` measured repetitions, `N=1000000` for `kneighbor`/`leanmd`)
-followed by `large` (`3` measured repetitions, `N=2000000` for
+`medium` first (`3` measured repetitions, `N=1000000` for `kneighbor`/`leanmd`)
+followed by `large` (`2` measured repetitions, `N=2000000` for
 `kneighbor`/`leanmd`), excluding the untimed warm-up, across `-np 2, 4, 8`.
+`job_harmony_erad_hwtopolb.pbs` requests `walltime=02:00:00` and
+`job_harmony_balance_modes.pbs` requests `walltime=06:00:00`.
 `BENCH_STATS_INTERVAL` applies to the example workloads in
 `job_harmony_balance_modes.pbs` (`kneighbor` and `leanmd` do not take
 `--stats-interval`); `cardiac` runs by simulated time (`--time` preset from

@@ -1,6 +1,6 @@
 #!/bin/bash
 # HARMONY ERAD vs HWTOPOLB comparisons for kneighbor and leanmd.
-# Runs medium first (5 reps, N=1000000), then large (3 reps, N=2000000),
+# Runs medium first (3 reps, N=1000000), then large (2 reps, N=2000000),
 # excluding the untimed warm-up, across -np 2, 4, and 8.
 # Note: kneighbor/leanmd do not accept --stats-interval.
 # Note: allocation shares 1 GPU per node across multiple ranks on -np 4 and -np 8

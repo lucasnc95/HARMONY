@@ -729,14 +729,14 @@ fi
             med_data = json.load(fh)
         with open(large_manifest, encoding="utf-8") as fh:
             large_data = json.load(fh)
-        self.assertEqual(med_data["parameters"]["repetitions"], 5)
-        self.assertEqual(large_data["parameters"]["repetitions"], 3)
+        self.assertEqual(med_data["parameters"]["repetitions"], 3)
+        self.assertEqual(large_data["parameters"]["repetitions"], 2)
         self.assertEqual(med_data["parameters"]["scale"], "medium")
         self.assertEqual(large_data["parameters"]["scale"], "large")
         med_matrix = [r for r in med_data["runs"] if r["stage"] == "matrix" and r["algo"] == "erad"]
         large_matrix = [r for r in large_data["runs"] if r["stage"] == "matrix" and r["algo"] == "erad"]
-        self.assertEqual(len(med_matrix), 5)
-        self.assertEqual(len(large_matrix), 3)
+        self.assertEqual(len(med_matrix), 3)
+        self.assertEqual(len(large_matrix), 2)
         self.assertLess(calls.index("--n 1000000"), calls.index("--n 2000000"))
 
     def test_np2_only_skips_compute_1_0_preflight_pair(self):
