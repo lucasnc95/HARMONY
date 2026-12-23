@@ -66,4 +66,4 @@ Following Issue #45 (granularity alignment in adaptive marginal elasticity guard
 
 ## Amendment (2026-12-23)
 
-Following the squash merge of PR #52, re-sealed the frozen runtime core baseline at reachable master commit `3e3a77f5955015d32d7ac2c351902d9ae9b11be9`. The frozen runtime core is unchanged from the prior baseline; the new SHA keeps the baseline reachable for ancestry checks.
+Following repeated squash-merge failures, replaced the commit-ancestry-based runtime freeze baseline with per-file content hashes in `tests/core_freeze_manifest.json`. The guard now compares core file contents directly, so rewriting Git history does not require resealing the baseline. After an explicitly authorized Layer 1 runtime change, refresh the manifest with `python3 tests/check_core_freeze.py --write-baseline`.

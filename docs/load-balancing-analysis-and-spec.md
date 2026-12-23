@@ -4,7 +4,7 @@
 
 This specification documents empirical findings from the five multi-device paper benchmarks (`his`, `ocean`, `lu`, `map`, `cardiac`), catalogs structural failure hypotheses in the current HARMONY load-balancing model, records accepted and rejected improvement strategies with their mathematical and computational foundations, and defines strict **DO** and **DO NOT** engineering rules for future Layer 1 runtime evolution.
 
-> **Governance Boundary**: Per [`CODING_STANDARDS.md`](../CODING_STANDARDS.md) and [`docs/adr/0001-non-invasive-pbs-super-job.md`](./adr/0001-non-invasive-pbs-super-job.md), `include/harmony/` and `src/` remain 100% frozen against baseline `3e3a77f5955015d32d7ac2c351902d9ae9b11be9` during Layer 2 evaluation. Implementing any runtime change specified here requires an explicit Layer 1 issue and ADR amendment; see [`docs/adr/0003-adaptive-load-balancing-design-constraints.md`](./adr/0003-adaptive-load-balancing-design-constraints.md).
+> **Governance Boundary**: Per [`CODING_STANDARDS.md`](../CODING_STANDARDS.md) and [`docs/adr/0001-non-invasive-pbs-super-job.md`](./adr/0001-non-invasive-pbs-super-job.md), `include/harmony/` and `src/` remain frozen against the per-file content manifest at `tests/core_freeze_manifest.json` during Layer 2 evaluation. Implementing any runtime change specified here requires an explicit Layer 1 issue and ADR amendment; see [`docs/adr/0003-adaptive-load-balancing-design-constraints.md`](./adr/0003-adaptive-load-balancing-design-constraints.md).
 
 ---
 
@@ -217,4 +217,4 @@ When a Layer 1 runtime branch implements `S1`–`S5` and `S9`–`S10`, verificat
 
 ## Amendment (2026-12-23)
 
-- Following the squash merge of PR #52, the frozen runtime core baseline is re-sealed at reachable master commit `3e3a77f5955015d32d7ac2c351902d9ae9b11be9`. The frozen runtime core is unchanged from the prior baseline.
+- Following repeated squash-merge failures, the history-dependent commit baseline was replaced with `tests/core_freeze_manifest.json`, which pins frozen runtime file contents independently of Git ancestry.

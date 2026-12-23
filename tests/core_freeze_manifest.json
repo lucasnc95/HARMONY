@@ -1,0 +1,31 @@
+{
+  "files": {
+    "include/harmony/algorithms.hpp": "00588024090e295c947832cceb01bd48f268a9edbf1bd66266cebb5ddc4e0366",
+    "include/harmony/runtime.hpp": "c5089a2c5936f02c983efada1164b85e5be51079f096352a1aa682fa894e8f25",
+    "include/harmony/topo_metrics_io.hpp": "f60eec7da4c54b23aaaeff4f2d47baa502132cfa736657b613dab8b8781e90fa",
+    "include/harmony/types.hpp": "85e58aae8916d88a3d316d6e978de029439058251cc4e74dc843a9d90a99b1a6",
+    "src/build.sh": "a7d5a07c528964d54c5465f78ac5e9837f169027763d34711897977419671663",
+    "src/detail/checks.hpp": "34444dd2cbe26b9f9179bc5b8a906aac49ef7cb862ef959f6b885d74d2bc0a40",
+    "src/detail/format.cpp": "8cd82d8269ecee7be4f0c115d659349ef7fb62c17b6025c7e00a24b13f89d380",
+    "src/detail/format.hpp": "48f7e354d7eef90419ac0d9e26fbf9e2cad2e10da01d8078cc5c4d63118d2576",
+    "src/detail/load_math.cpp": "0a055017aaca88d8b93882cbc41b903689c2252ad7751e3e5c2e445451351459",
+    "src/detail/load_math.hpp": "b779ecb7d09dbc1777b8735683f1c648ea398bf35e1b0e1e3b23d3ce67837f42",
+    "src/detail/opencl_resources.cpp": "72df34d88a1615c9b4f39d17ab683da6e7c188a5c7d16051ce7730f8add92485",
+    "src/detail/opencl_resources.hpp": "63be6e5b7f30b6123981825a74c9a58efbbc6a1873c05d2c9b50518f84eeea4b",
+    "src/impl/balancing.cpp": "78cd121e3f0bad5da8e88b77b5a745353b488b50549675703b72bb7de3fc8468",
+    "src/impl/communication.cpp": "dbddce188eb496666711d8d864857007e957ae1b45c9e687eb326eecc0fabd58",
+    "src/impl/devices.cpp": "7436098a1f5e09710c73d588787087304231e054ca56c05a6710fc3bd3921ab3",
+    "src/impl/events.cpp": "1d696b712c3b8b942a7d1d6d1ebcc52ffe282d067ded9b2cecc7a8468a4a29d6",
+    "src/impl/execution.cpp": "cfde6987eb2d40d2e550550a6d695302b4e1bdf99bb0e2d17c6158f10f3f2cb9",
+    "src/impl/execution_report.cpp": "ee56b7f48f4645b07236087abedec7aaea53527a8c91a4f5a46668bce2676cf9",
+    "src/impl/halo.cpp": "06e0e2e13b17d53edadae26108c721092f4665d321d8f788ec1ff84c2af46b31",
+    "src/impl/logging.cpp": "1825942b40da2db7ff1978a5916c5017cd68801112e8b3305ce1056748c60be0",
+    "src/impl/partitioning.cpp": "add02ae25dd2db5e0677313bad81e9df78e18b970eda9a361650c0b722009ded",
+    "src/impl/redistribution.cpp": "a82abf62208824200a0cafb248b5482683b659b41a022781583e829dfb9190a2",
+    "src/impl/resources.cpp": "3ba5a4c673109a1615a8f80311b84338fa13d74af33c7ea3a61a44de578af809",
+    "src/impl/timing.cpp": "93fb2ccfe8ce6dc98743ff76e096aa7e1f95d0b969233b35e687f9f23d60bdbc",
+    "src/runtime.cpp": "5742ceeaf423650f0e5b4019ab44be931a820506653128050df2e1c81b3055c2",
+    "src/runtime_impl.hpp": "59535b0f375d4ab14fb48ed86dab8a3833bc91fbc7a659ad84dee751d0c74d9a"
+  },
+  "schema_version": 1
+}

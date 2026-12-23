@@ -2,37 +2,118 @@
 
 import glob
 import os
-import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 CHECK_INVARIANTS_PATH = os.path.join(ROOT_DIR, "tests", "check_invariants.sh")
+CORE_FREEZE_CHECK_PATH = os.path.join(ROOT_DIR, "tests", "check_core_freeze.py")
+CORE_FREEZE_MANIFEST_PATH = os.path.join(ROOT_DIR, "tests", "core_freeze_manifest.json")
 
 
-def _load_core_freeze_base():
-    """Read the canonical CORE_FREEZE_BASE SHA from tests/check_invariants.sh."""
-    with open(CHECK_INVARIANTS_PATH, encoding="utf-8") as handle:
-        script = handle.read()
-    match = re.search(
-        r'^CORE_FREEZE_BASE="\$\{HARMONY_CORE_FREEZE_BASE:-([0-9a-f]{40})\}"',
-        script,
-        re.M,
-    )
-    if not match:
-        raise RuntimeError(
-            "Default CORE_FREEZE_BASE assignment missing in tests/check_invariants.sh"
+class TestCoreFreezeManifest(unittest.TestCase):
+    """Verify that core freeze checks depend on file contents, not Git ancestry."""
+
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.repo_dir = self.temp_dir.name
+
+        for rel_path in ("include/harmony", "src"):
+            shutil.copytree(
+                os.path.join(ROOT_DIR, rel_path),
+                os.path.join(self.repo_dir, rel_path),
+            )
+
+        tests_dir = os.path.join(self.repo_dir, "tests")
+        os.makedirs(tests_dir)
+        shutil.copy2(CORE_FREEZE_CHECK_PATH, tests_dir)
+        shutil.copy2(CORE_FREEZE_MANIFEST_PATH, tests_dir)
+
+        subprocess.run(["git", "init", "--quiet"], cwd=self.repo_dir, check=True)
+        subprocess.run(
+            ["git", "add", "include/harmony", "src"],
+            cwd=self.repo_dir,
+            check=True,
         )
-    return match.group(1)
+        commit_env = os.environ.copy()
+        commit_env.update(
+            {
+                "GIT_AUTHOR_NAME": "Core freeze test",
+                "GIT_AUTHOR_EMAIL": "core-freeze-test@example.invalid",
+                "GIT_COMMITTER_NAME": "Core freeze test",
+                "GIT_COMMITTER_EMAIL": "core-freeze-test@example.invalid",
+            }
+        )
+        subprocess.run(
+            ["git", "commit", "--quiet", "-m", "Synthetic squashed baseline"],
+            cwd=self.repo_dir,
+            check=True,
+            env=commit_env,
+        )
 
+    def _run_check(self):
+        return subprocess.run(
+            [sys.executable, os.path.join("tests", "check_core_freeze.py")],
+            cwd=self.repo_dir,
+            capture_output=True,
+            text=True,
+        )
 
-EXPECTED_CORE_FREEZE_BASE = _load_core_freeze_base()
+    def test_squashed_history_passes_without_original_baseline_commit(self):
+        result = self._run_check()
+        self.assertEqual(
+            result.returncode,
+            0,
+            f"Expected exit 0, got {result.returncode}.\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}",
+        )
+        self.assertIn("matches the content manifest", result.stdout)
 
+    def test_modified_core_file_fails_against_manifest(self):
+        header_path = os.path.join(self.repo_dir, "include", "harmony", "types.hpp")
+        with open(header_path, "a", encoding="utf-8") as handle:
+            handle.write("\n// simulated core header modification\n")
+
+        result = self._run_check()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("include/harmony/types.hpp", result.stderr)
+
+    def test_untracked_core_file_fails_against_manifest(self):
+        untracked_path = os.path.join(self.repo_dir, "src", "simulated_untracked.cpp")
+        with open(untracked_path, "w", encoding="utf-8") as handle:
+            handle.write("// simulated untracked core file\n")
+
+        result = self._run_check()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("src/simulated_untracked.cpp", result.stderr)
+
+    def test_missing_core_file_fails_against_manifest(self):
+        header_path = os.path.join(self.repo_dir, "include", "harmony", "types.hpp")
+        os.remove(header_path)
+
+        result = self._run_check()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("include/harmony/types.hpp", result.stderr)
+
+    def test_line_endings_do_not_change_manifest(self):
+        header_path = os.path.join(self.repo_dir, "include", "harmony", "types.hpp")
+        with open(header_path, "rb") as handle:
+            content = handle.read().replace(b"\r\n", b"\n")
+        with open(header_path, "wb") as handle:
+            handle.write(content.replace(b"\n", b"\r\n"))
+
+        result = self._run_check()
+        self.assertEqual(
+            result.returncode,
+            0,
+            f"Expected exit 0, got {result.returncode}.\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}",
+        )
 
 class TestCheckInvariantsCli(unittest.TestCase):
-    """Verify tests/check_invariants.sh baseline resolution and core-freeze enforcement."""
+    """Verify tests/check_invariants.sh uses the content-manifest guard."""
 
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
@@ -47,8 +128,13 @@ class TestCheckInvariantsCli(unittest.TestCase):
 
         # Copy the live script under test so working-tree changes are exercised.
         repo_check_script = os.path.join(self.repo_dir, "tests", "check_invariants.sh")
-        shutil.copy2(CHECK_INVARIANTS_PATH, repo_check_script)
+        with open(CHECK_INVARIANTS_PATH, encoding="utf-8") as handle:
+            script_text = handle.read()
+        with open(repo_check_script, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(script_text)
         os.chmod(repo_check_script, 0o755)
+        shutil.copy2(CORE_FREEZE_CHECK_PATH, os.path.join(self.repo_dir, "tests"))
+        shutil.copy2(CORE_FREEZE_MANIFEST_PATH, os.path.join(self.repo_dir, "tests"))
 
         # Stub out C++ builds, C++ tests, and prebuilt benchmark runs inside the
         # isolated clone so CLI tests focus on git core-freeze and glossary checks.
@@ -75,13 +161,12 @@ class TestCheckInvariantsCli(unittest.TestCase):
 
     @staticmethod
     def _write_executable_stub(path: str):
-        with open(path, "w", encoding="utf-8") as handle:
+        with open(path, "w", encoding="utf-8", newline="\n") as handle:
             handle.write("#!/usr/bin/env bash\nexit 0\n")
         os.chmod(path, 0o755)
 
     def _run_check_invariants(self, env_overrides=None):
         env = os.environ.copy()
-        env.pop("HARMONY_CORE_FREEZE_BASE", None)
         if env_overrides:
             env.update(env_overrides)
         return subprocess.run(
@@ -92,8 +177,7 @@ class TestCheckInvariantsCli(unittest.TestCase):
             env=env,
         )
 
-    def test_default_env_resolves_master_baseline_and_passes(self):
-        """Unset HARMONY_CORE_FREEZE_BASE resolves the master freeze baseline and passes."""
+    def test_default_manifest_matches_and_passes(self):
         result = self._run_check_invariants()
         self.assertEqual(
             result.returncode,
@@ -101,19 +185,11 @@ class TestCheckInvariantsCli(unittest.TestCase):
             f"Expected exit 0, got {result.returncode}.\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}",
         )
         self.assertIn(
-            f"PASS: include/harmony/ and src/ runtime core are 100% frozen against {EXPECTED_CORE_FREEZE_BASE}.",
+            "PASS: Runtime core matches the content manifest",
             result.stdout,
         )
 
-    def test_missing_baseline_override_fails_with_error(self):
-        """Non-existent HARMONY_CORE_FREEZE_BASE fails with a missing-commit diagnostic."""
-        result = self._run_check_invariants(
-            {"HARMONY_CORE_FREEZE_BASE": "0000000000000000000000000000000000000000"}
-        )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("not found in git history", result.stderr)
-
-    def test_modified_tracked_core_header_fails_with_default_baseline(self):
+    def test_modified_tracked_core_header_fails_against_manifest(self):
         """Modifying a file under include/harmony/ triggers core-freeze failure."""
         header_path = os.path.join(self.repo_dir, "include", "harmony", "types.hpp")
         with open(header_path, "a", encoding="utf-8") as handle:
@@ -121,10 +197,10 @@ class TestCheckInvariantsCli(unittest.TestCase):
 
         result = self._run_check_invariants()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Modifications detected in frozen runtime core", result.stderr)
+        self.assertIn("Frozen runtime core differs from", result.stderr)
         self.assertIn("include/harmony/types.hpp", result.stderr)
 
-    def test_untracked_core_source_fails_with_default_baseline(self):
+    def test_untracked_core_source_fails_against_manifest(self):
         """Adding an untracked file under src/ triggers core-freeze failure."""
         untracked_path = os.path.join(self.repo_dir, "src", "simulated_untracked.cpp")
         with open(untracked_path, "w", encoding="utf-8") as handle:
@@ -132,20 +208,17 @@ class TestCheckInvariantsCli(unittest.TestCase):
 
         result = self._run_check_invariants()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Modifications detected in frozen runtime core", result.stderr)
+        self.assertIn("Frozen runtime core differs from", result.stderr)
         self.assertIn("simulated_untracked.cpp", result.stderr)
 
-    def test_head_baseline_override_succeeds(self):
-        """Explicit HARMONY_CORE_FREEZE_BASE=HEAD override remains supported."""
-        result = self._run_check_invariants({"HARMONY_CORE_FREEZE_BASE": "HEAD"})
+    def test_unavailable_legacy_commit_override_does_not_break_manifest(self):
+        result = self._run_check_invariants(
+            {"HARMONY_CORE_FREEZE_BASE": "0000000000000000000000000000000000000000"}
+        )
         self.assertEqual(
             result.returncode,
             0,
             f"Expected exit 0, got {result.returncode}.\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}",
-        )
-        self.assertIn(
-            "PASS: include/harmony/ and src/ runtime core are 100% frozen against HEAD.",
-            result.stdout,
         )
 
 

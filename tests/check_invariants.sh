@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Invariants and automated guardrail check for HARMONY Super Job, Pre-Cluster Validation, and runtime core.
 # Ensures that:
-# 1. include/harmony/ and src/ runtime core remain 100% frozen against post-Layer-1 baseline.
+# 1. include/harmony/ and src/ runtime core match their content manifest.
 # 2. C++ library/tests build cleanly and all C++ tests pass.
 # 3. All offline Python unit and integration tests pass cleanly.
 # 4. Prebuilt benchmark runner verifies without recompilation.
@@ -12,22 +12,17 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
-CORE_FREEZE_BASE="${HARMONY_CORE_FREEZE_BASE:-3e3a77f5955015d32d7ac2c351902d9ae9b11be9}"
-
 echo "=== 1. Checking Runtime Core Invariants (include/harmony/ and src/ freeze) ==="
-if git rev-parse --verify "${CORE_FREEZE_BASE}^{commit}" >/dev/null 2>&1; then
-    core_diff="$(git diff "${CORE_FREEZE_BASE}" -- include/harmony/ src/ || true)"
-    core_untracked="$(git ls-files --others --exclude-standard -- include/harmony/ src/ || true)"
-    if [[ -n "$core_diff" || -n "$core_untracked" ]]; then
-        echo "ERROR: Modifications detected in frozen runtime core (include/harmony/ or src/) against ${CORE_FREEZE_BASE}!" >&2
-        [[ -n "$core_diff" ]] && echo "$core_diff" >&2
-        [[ -n "$core_untracked" ]] && echo "Untracked core files:"$'\n'"$core_untracked" >&2
-        exit 1
-    fi
-    echo "PASS: include/harmony/ and src/ runtime core are 100% frozen against ${CORE_FREEZE_BASE}."
-else
-    echo "ERROR: Core freeze baseline commit ${CORE_FREEZE_BASE} not found in git history." >&2
+if ! python3 tests/check_core_freeze.py; then
     exit 1
+fi
+
+if git rev-parse --verify HEAD^2 >/dev/null 2>&1; then
+    GLOSSARY_DIFF_BASE="HEAD^1"
+elif git rev-parse --verify HEAD^ >/dev/null 2>&1; then
+    GLOSSARY_DIFF_BASE="HEAD^"
+else
+    GLOSSARY_DIFF_BASE="$(git hash-object -t tree /dev/null)"
 fi
 
 echo "=== 2. Building and Running C++ Test Suite ==="
@@ -41,12 +36,12 @@ echo "=== 4. Verifying Prebuilt Benchmark Script Guard ==="
 bash tests/test_compare_prebuilt.sh
 
 echo "=== 5. Checking Domain Glossary Terminology Guard ==="
-python3 - "$CORE_FREEZE_BASE" << 'PY'
+python3 - "$GLOSSARY_DIFF_BASE" << 'PY'
 import re
 import subprocess
 import sys
 
-base_commit = sys.argv[1]
+diff_base = sys.argv[1]
 
 # Parse _Avoid_: terms dynamically from GLOSSARY.md plus orchestration variant
 avoid_terms = set()
@@ -60,7 +55,7 @@ with open("GLOSSARY.md", encoding="utf-8") as glossary:
 avoid_terms.update({"orchestration", "legacy log", "old run"})
 
 diff_cmd = [
-    "git", "diff", base_commit, "--",
+    "git", "diff", diff_base, "--",
     "*.md", "*.py", "*.sh", "*.pbs", "*.ipynb",
     ":!GLOSSARY.md",
     ":!CODING_STANDARDS.md",

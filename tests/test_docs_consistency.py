@@ -8,34 +8,14 @@ namespace, modular library layout (include/harmony/, src/, ./build.sh, bin/, tes
 Super Job workflow, and Pre-Cluster Validation operational boundaries.
 """
 
+import json
 import os
 import re
 import subprocess
+import sys
 import unittest
 
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-# Split so grep checks for the obsolete prefix report zero matches repo-wide.
-STALE_CORE_FREEZE_BASE = "623d" + "220e" + "538a9a027a2d0eb575e7cc079972a3c3"
-
-
-def _load_core_freeze_base():
-    """Read the canonical CORE_FREEZE_BASE SHA from tests/check_invariants.sh."""
-    path = os.path.join(ROOT_DIR, "tests", "check_invariants.sh")
-    with open(path, encoding="utf-8") as handle:
-        script = handle.read()
-    match = re.search(
-        r'^CORE_FREEZE_BASE="\$\{HARMONY_CORE_FREEZE_BASE:-([0-9a-f]{40})\}"',
-        script,
-        re.M,
-    )
-    if not match:
-        raise RuntimeError(
-            "Default CORE_FREEZE_BASE assignment missing in tests/check_invariants.sh"
-        )
-    return match.group(1)
-
-
-EXPECTED_CORE_FREEZE_BASE = _load_core_freeze_base()
 
 
 def read(*parts):
@@ -141,7 +121,8 @@ class TestRefactoredStandardsAndGlossary(unittest.TestCase):
         self.assertIn("bin/", standards)
         self.assertIn("tests/bin/", standards)
         self.assertIn("./build.sh all", standards)
-        self.assertIn(EXPECTED_CORE_FREEZE_BASE, standards)
+        self.assertIn("tests/core_freeze_manifest.json", standards)
+        self.assertIn("content manifest", standards)
         self.assertNotIn("dcl/", standards)
         self.assertNotIn("cluster_build.sh", standards)
         self.assertNotIn("build/cluster", standards)
@@ -164,18 +145,12 @@ class TestAdrConsistency(unittest.TestCase):
         self.assertIn("./build.sh all", content)
         self.assertIn("scripts/pbs/job_env.sh", content)
         self.assertIn("scripts/pbs/rank_wrapper.sh", content)
-        self.assertIn(EXPECTED_CORE_FREEZE_BASE, content)
+        self.assertIn("tests/core_freeze_manifest.json", content)
         self.assertRegex(content, r"## Amendment \(2026-11-\d{2}\)")
         self.assertIn("## Amendment (2026-12-18)", content)
-        amendment_2026_12_18 = content.split("## Amendment (2026-12-18)", 1)[1]
-        self.assertIn(EXPECTED_CORE_FREEZE_BASE, amendment_2026_12_18)
-        self.assertIn("JSON stats", amendment_2026_12_18)
+        self.assertIn("JSON stats", content)
         self.assertIn("## Amendment (2026-12-20)", content)
-        amendment_2026_12_20 = content.split("## Amendment (2026-12-20)", 1)[1]
-        self.assertIn(EXPECTED_CORE_FREEZE_BASE, amendment_2026_12_20)
         self.assertIn("## Amendment (2026-12-21 / Issue #44 & #45)", content)
-        amendment_2026_12_21 = content.split("## Amendment (2026-12-21 / Issue #44 & #45)", 1)[1]
-        self.assertIn(EXPECTED_CORE_FREEZE_BASE, amendment_2026_12_21)
 
     def test_adr_0002_exists_and_reflects_refactored_colab_layout(self):
         adr_path = os.path.join(ROOT_DIR, "docs", "adr", "0002-colab-pre-cluster-validation.md")
@@ -215,11 +190,8 @@ class TestAdrConsistency(unittest.TestCase):
         self.assertNotIn("C++20", content)
         self.assertIn("## Amendment (2026-12-18)", content)
         self.assertIn("## Amendment (2026-12-20)", content)
-        amendment_2026_12_20 = content.split("## Amendment (2026-12-20)", 1)[1]
-        self.assertIn(EXPECTED_CORE_FREEZE_BASE, amendment_2026_12_20)
         self.assertIn("## Amendment (2026-12-21 / Issue #44 & #45)", content)
-        amendment_2026_12_21 = content.split("## Amendment (2026-12-21 / Issue #44 & #45)", 1)[1]
-        self.assertIn(EXPECTED_CORE_FREEZE_BASE, amendment_2026_12_21)
+        self.assertIn("tests/core_freeze_manifest.json", content)
 
 
 class TestReadmeDocumentation(unittest.TestCase):
@@ -279,91 +251,32 @@ class TestReadmeDocumentation(unittest.TestCase):
 
 
 class TestCoreFreezeBaselineConsistency(unittest.TestCase):
-    BASELINE_FILES = (
-        ("AGENTS.md",),
-        ("CODING_STANDARDS.md",),
-        ("README.md",),
-        ("docs", "adr", "0001-non-invasive-pbs-super-job.md"),
-        ("docs", "adr", "0002-colab-pre-cluster-validation.md"),
-        ("docs", "adr", "0003-adaptive-load-balancing-design-constraints.md"),
-        ("docs", "load-balancing-analysis-and-spec.md"),
-        ("tests", "check_invariants.sh"),
-    )
-
-    def test_baseline_references_match_master_and_reject_stale_hash(self):
-        """All baseline-referencing docs and scripts reference EXPECTED_CORE_FREEZE_BASE and omit the stale hash."""
-        stale_prefix = STALE_CORE_FREEZE_BASE[:8]
-        amendment_heading = "## Amendment (2026-12-21 / Issue #44 & #45)"
-        for parts in self.BASELINE_FILES:
-            rel_path = "/".join(parts)
-            with self.subTest(file=rel_path):
-                content = read(*parts)
-                self.assertIn(EXPECTED_CORE_FREEZE_BASE, content)
-                self.assertNotIn(STALE_CORE_FREEZE_BASE, content)
-                self.assertNotIn(stale_prefix, content)
-                if parts != ("tests", "check_invariants.sh"):
-                    self.assertIn(amendment_heading, content)
-                    amendment_part = content.split(amendment_heading, 1)[1]
-                    self.assertIn(EXPECTED_CORE_FREEZE_BASE, amendment_part)
-
-    def test_no_stale_core_freeze_hash_anywhere_in_tracked_files(self):
-        """Scan all tracked files so obsolete baseline SHAs cannot linger outside BASELINE_FILES."""
-        stale_prefix = STALE_CORE_FREEZE_BASE[:8]
-        tracked = subprocess.check_output(
-            ["git", "ls-files"],
-            cwd=ROOT_DIR,
-            text=True,
-        ).splitlines()
-        offenders = []
-        for rel_path in tracked:
-            if rel_path == "tests/test_docs_consistency.py":
-                continue
-            full_path = os.path.join(ROOT_DIR, rel_path)
-            if not os.path.isfile(full_path):
-                continue
-            with open(full_path, encoding="utf-8", errors="ignore") as handle:
-                for line_no, line in enumerate(handle, 1):
-                    if STALE_CORE_FREEZE_BASE in line or stale_prefix in line:
-                        offenders.append(f"{rel_path}:{line_no}")
-        self.assertEqual(offenders, [])
-
-    def test_check_invariants_default_baseline_resolves_in_git_history(self):
-        """Default CORE_FREEZE_BASE in tests/check_invariants.sh matches EXPECTED_CORE_FREEZE_BASE and is an ancestor of HEAD."""
-        script = read("tests", "check_invariants.sh")
-        match = re.search(
-            r'^CORE_FREEZE_BASE="\$\{HARMONY_CORE_FREEZE_BASE:-([0-9a-f]{40})\}"',
-            script,
-            re.M,
+    def test_manifest_is_the_single_source_of_truth(self):
+        manifest = json.loads(read("tests", "core_freeze_manifest.json"))
+        self.assertEqual(manifest["schema_version"], 1)
+        self.assertTrue(manifest["files"])
+        self.assertTrue(
+            all(
+                path.startswith(("include/harmony/", "src/"))
+                for path in manifest["files"]
+            )
         )
-        self.assertIsNotNone(match, "Default CORE_FREEZE_BASE assignment missing in tests/check_invariants.sh")
-        default_sha = match.group(1)
-        self.assertEqual(default_sha, EXPECTED_CORE_FREEZE_BASE)
+        check_script = read("tests", "check_invariants.sh")
+        self.assertIn("python3 tests/check_core_freeze.py", check_script)
+        self.assertNotIn("CORE_FREEZE_BASE", check_script)
 
-        rev = subprocess.run(
-            ["git", "rev-parse", "--verify", f"{default_sha}^{{commit}}"],
+    def test_current_runtime_matches_manifest(self):
+        result = subprocess.run(
+            [sys.executable, os.path.join("tests", "check_core_freeze.py")],
             cwd=ROOT_DIR,
             capture_output=True,
             text=True,
             check=False,
         )
         self.assertEqual(
-            rev.returncode,
+            result.returncode,
             0,
-            f"Default CORE_FREEZE_BASE {default_sha} does not resolve in local git history: {rev.stderr}",
-        )
-        self.assertEqual(rev.stdout.strip(), EXPECTED_CORE_FREEZE_BASE)
-
-        ancestor = subprocess.run(
-            ["git", "merge-base", "--is-ancestor", default_sha, "HEAD"],
-            cwd=ROOT_DIR,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(
-            ancestor.returncode,
-            0,
-            f"Default CORE_FREEZE_BASE {default_sha} is not an ancestor of HEAD: {ancestor.stderr}",
+            f"Expected exit 0, got {result.returncode}.\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}",
         )
 
 

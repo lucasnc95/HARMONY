@@ -30,7 +30,7 @@ We adopt an optional Pre-Cluster Validation testbed located in the `colab/` dire
    - `colab/harmony_colab.ipynb`: Provides a self-contained notebook interface with a 1-click execution flow for developers to clone, bootstrap, build, and validate changes directly from GitHub.
 
 3. **Core Runtime Freeze**:
-   - The core runtime in `include/harmony/` and `src/` remains 100% frozen and untouched (baseline `3e3a77f5955015d32d7ac2c351902d9ae9b11be9`, updated by `## Amendment (2026-12-20)`, `## Amendment (2026-12-21)`, `## Amendment (2026-12-21 / Issue #44 & #45)`, and `## Amendment (2026-12-23)` below). All validation scripts and notebook drivers operate purely as external callers.
+   - The core runtime in `include/harmony/` and `src/` remains frozen against the content manifest in `tests/core_freeze_manifest.json`; all validation scripts and notebook drivers operate purely as external callers.
 
 ## Consequences
 
@@ -68,8 +68,8 @@ Following Issue #45 (granularity alignment in adaptive marginal elasticity guard
 
 - `colab/build.sh` builds `lib/libharmony.a`, `bin/topo_probe`, `bin/migration_profiler`, `bin/kneighbor`, `bin/leanmd`, the expanded C++ test binaries in `tests/bin/`, and (with `--examples` or `--all`) the scientific examples.
 - `colab/run_validation.sh` executes Phase 1 (unit tests), Phase 2 (1- and 2-rank async halo integration), Probe Integration, Hardware Profiling (`topo_probe` measured + `migration_profiler`), Phase 3 (fast benchmarks with hardware telemetry), and optional Phase 4 (scientific examples and VTK snapshots), while `colab/run_comparative_benchmarks.sh` handles comparative baseline-vs-`adaptive` runs.
-- `tests/check_invariants.sh` is the single machine-readable source of truth for `CORE_FREEZE_BASE` (`tests/test_check_invariants.py` and `tests/test_docs_consistency.py` read it directly instead of duplicating the literal SHA); historical `## Amendment` sections remain intact.
+- `tests/core_freeze_manifest.json` is the single machine-readable source of truth for frozen runtime file contents. `tests/check_core_freeze.py` verifies it without relying on commit ancestry; refresh it only alongside an explicitly authorized Layer 1 runtime change.
 
 ## Amendment (2026-12-23)
 
-Following the squash merge of PR #52, re-sealed the frozen runtime core baseline in this ADR to reachable master commit `3e3a77f5955015d32d7ac2c351902d9ae9b11be9`. The frozen runtime core is unchanged from the prior baseline; the new SHA keeps the baseline reachable for ancestry checks.
+Following repeated squash-merge failures, replaced the history-dependent runtime baseline with per-file content hashes in `tests/core_freeze_manifest.json`; Layer 2 validation remains external to the runtime core.
