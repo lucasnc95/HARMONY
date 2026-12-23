@@ -1087,13 +1087,14 @@ qsub job_harmony_balance_modes.pbs
 threshold, static/dynamic profiled, and adaptive balancing on `his`, `ocean`,
 `lu`, `map`, and `cardiac`.
 
-Both jobs default to 20 iterations, 2 repetitions, seed 123, `BENCH_SCALE=small`,
-`BENCH_N=250000`, `BENCH_TIMEOUT_SECONDS=180`, `BENCH_STATS_INTERVAL=1000`, and
-`-np 2, 4, 8`. `BENCH_STATS_INTERVAL` applies to the example workloads in
-`job_harmony_balance_modes.pbs` (`kneighbor` and `leanmd` do not take
-`--stats-interval`); `cardiac` runs by simulated time (`--time` preset from
-`BENCH_SCALE`) rather than `--iterations`. `benchmarks/run_super_matrix.sh`
-keeps its own default `--stats-interval 1`.
+Both jobs keep the standard runner execution defaults (`BENCH_ITERATIONS=100`,
+`BENCH_SCALE=medium`, `BENCH_N=1000000`, `BENCH_TIMEOUT_SECONDS=180`,
+`BENCH_STATS_INTERVAL=1000`) and reduce only the number of runs (`2` repetitions,
+seed `123`) across `-np 2, 4, 8`. `BENCH_STATS_INTERVAL` applies to the example
+workloads in `job_harmony_balance_modes.pbs` (`kneighbor` and `leanmd` do not
+take `--stats-interval`); `cardiac` runs by simulated time (`--time` preset
+from `BENCH_SCALE`) rather than `--iterations`.
+`benchmarks/run_super_matrix.sh` keeps its own default `--stats-interval 1`.
 
 The PBS allocation uses only `compute-0-2`, `compute-3-6`, and `compute-1-0`
 (`3+3+2` slots, `ngpus=1` per node; `compute-3-6` requests `mem=6gb` shared

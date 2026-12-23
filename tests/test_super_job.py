@@ -686,6 +686,37 @@ done
         self.assertIn("-np 4", calls)
         self.assertIn("--stats-interval 1000", calls)
 
+    def test_default_execution_parameters_match_standard_runner(self):
+        self._write_exec(
+            os.path.join(self.mock_bin_dir, "prun"),
+            f"""#!/usr/bin/env bash
+if [[ "$*" == *"__HARMONY_RANK__"* ]]; then
+    n=$(wc -l < "$PBS_NODEFILE")
+    for ((i=0; i<n; i++)); do echo "__HARMONY_RANK__"; done
+    exit 0
+fi
+"$@"
+""",
+        )
+        env = self.env.copy()
+        env.pop("BENCH_ITERATIONS", None)
+        env["BENCH_NPS"] = "2"
+        env["BENCH_BENCHMARKS"] = "kneighbor"
+        env["BENCH_ALGOS"] = "erad"
+        env.pop("BENCH_POLICIES", None)
+        proc = subprocess.run(
+            ["bash", os.path.join(self.scripts_pbs_dir, "run_benchmark_job.sh"), "erad_hwtopolb"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + "\n" + proc.stderr)
+        with open(self.call_log, encoding="utf-8") as fh:
+            calls = fh.read()
+        self.assertIn("--n 1000000", calls)
+        self.assertIn("--iterations 100", calls)
+
     def test_np2_only_skips_compute_1_0_preflight_pair(self):
         self._write_exec(
             os.path.join(self.mock_bin_dir, "prun"),
