@@ -1,0 +1,229 @@
+#!/bin/bash
+#----------------------------------------------------------------------------
+# HARMONY paper tests with the adaptive balancing mode, scenario n2 (2 nodes):
+#   compute-0-2  32 cores, RTX A2000, 28 GB
+#   compute-3-6  24 cores, RTX 2000 Ada, 6 GB (free memory of the node: 6.5 GB)
+#
+# Every benchmark (his, ocean, lu, map, cardiac) in double precision on all
+# the devices of the nodes, 10 runs each, with --balance-mode adaptive and
+# the warm-up probe at iteration 10. Sizes, run lengths and the other options
+# are those of the earlier runs: one core of each CPU device left to its MPI
+# process, overlapped halo exchange and the migration profile of the scenario.
+#
+# Submit from the HARMONY directory (order: n3, n2, n1):
+#   qsub scripts/pbs/adaptive_n2.pbs
+#   qsub -v BENCHES=lu scripts/pbs/adaptive_n2.pbs         # one benchmark
+#
+# Variables (qsub -v):
+#   BENCHES  benchmarks, separated by ':'                  (his:ocean:lu:map:cardiac)
+#   RUNS     runs per benchmark                            (10)
+#   OUT_DIR  results directory                             (results/paper_v2)
+#   CHECK    1 = before the measured runs, 20 iterations of each benchmark;
+#            the job stops if one fails                    (1)
+#   MONITOR  1 = CPU and GPU use of the nodes during each run (1)
+#
+# Results: $OUT_DIR/<bench>/double/n2/adaptive/
+#   info.txt, timings.txt, check.log, run_<N>.log, report_run<N>.csv,
+#   report_run<N>.json (tools/harmony_plot.py), monitor_run<N>_<host>_*
+# Self-contained except for scripts/pbs/rank_wrapper.sh (GPU check, monitor).
+#----------------------------------------------------------------------------
+#PBS -N HARMONY_adaptive_n2
+#PBS -j oe
+#PBS -l select=1:host=compute-0-2:ncpus=32:ngpus=1:mem=28gb:mpiprocs=1+1:host=compute-3-6:ncpus=24:ngpus=1:mem=6gb:mpiprocs=1
+#PBS -l place=scatter
+
+set -euo pipefail
+
+SCENARIO=n2
+CONFIG=adaptive
+BENCHES=${BENCHES:-his:ocean:lu:map:cardiac}
+RUNS=${RUNS:-10}
+OUT_DIR=${OUT_DIR:-results/paper_v2}
+CHECK=${CHECK:-1}
+MONITOR=${MONITOR:-1}
+BENCHES=${BENCHES//:/ }
+
+PRECISION=double
+WARMUP=10            # warm-up probe at iteration 10
+CPU_HOST_CORES=1     # cores of each CPU device left to its MPI process
+HALO_SYNC=overlap
+CHECK_ITERATIONS=20  # check runs: warm-up probe at iteration 10
+
+# ---- Benchmarks (double precision, sizes of the earlier runs) ---------------
+
+# app_of <bench>: executable
+app_of() {
+    case "$1" in
+        his)          echo "$HARMONY_ROOT/examples/his/bin/his" ;;
+        ocean|lu|map) echo "$HARMONY_ROOT/examples/stencil2d/bin/stencil2d" ;;
+        cardiac)      echo "$HARMONY_ROOT/examples/cardiac_tissue/bin/cardiac_tissue" ;;
+        *) return 1 ;;
+    esac
+}
+
+# problem_of <bench>: problem size and fixed options
+problem_of() {
+    case "$1" in
+        his)     echo "--x 128 --y 128 --z 1280 --gather-final 0" ;;
+        ocean)   echo "--impl harmony --gather 0 --kernel ocean --nx 8192 --ny 20480" ;;
+        lu)      echo "--impl harmony --gather 0 --kernel lu --nx 8192 --ny 20480 --flop-repeat 16 --chains 4" ;;
+        map)     echo "--impl harmony --gather 0 --kernel map --n 167772160 --flop-repeat 16 --chains 4" ;;
+        cardiac) echo "--nx 128 --ny 128 --nz 384 --dx 0.02 --dt 0.05" ;;
+    esac
+}
+
+# iterations_of <bench>: iterations (cardiac: time steps of 0.05 ms, 5 ms)
+iterations_of() {
+    case "$1" in
+        his|ocean) echo 10000 ;;
+        lu|map)    echo 1000 ;;
+        cardiac)   echo 100 ;;
+    esac
+}
+
+# length_of <bench> <iterations>: option that sets the run length
+length_of() {
+    case "$1" in
+        his)          echo "--iterations $2" ;;
+        ocean|lu|map) echo "--iters $2" ;;
+        cardiac)      echo "--time $(awk -v n="$2" 'BEGIN { printf "%g", n * 0.05 }')" ;;
+    esac
+}
+
+# options_of <bench> <iterations>: every option of a run
+options_of() {
+    echo "$(problem_of "$1") $(length_of "$1" "$2") --precision $PRECISION" \
+         "--device all --cpu-host-cores $CPU_HOST_CORES --balance-mode adaptive" \
+         "--balance-warmup $WARMUP --halo-sync $HALO_SYNC --profiling-file $PROFILE"
+}
+
+# error_of <log>: error message of a failed run
+error_of() {
+    grep -h -m 1 -E '^error:|what\(\)' "$1" 2> /dev/null || echo "see $1"
+}
+
+# ---- Environment ------------------------------------------------------------
+
+cd "${PBS_O_WORKDIR:-$(pwd)}"
+HARMONY_ROOT=$(pwd)
+WRAPPER="$HARMONY_ROOT/scripts/pbs/rank_wrapper.sh"
+PROFILE="$OUT_DIR/profiles/$SCENARIO.txt"
+
+set +u   # Lmod reads unset variables
+if ! type module > /dev/null 2>&1; then
+    for init in /etc/profile.d/lmod.sh /opt/ohpc/admin/lmod/lmod/init/bash; do
+        # shellcheck disable=SC1090
+        if [ -f "$init" ]; then source "$init"; break; fi
+    done
+fi
+module load gnu13 openmpi5 || { echo "error: could not load the modules gnu13 openmpi5" >&2; exit 1; }
+command -v prun > /dev/null 2>&1 || module load prun > /dev/null 2>&1 || true
+set -u
+command -v prun > /dev/null 2>&1 || { echo "error: prun not found (OpenHPC module 'prun')" >&2; exit 1; }
+
+# OpenCL runtime of the cluster's older jobs (only where it exists).
+if [ -d /share/apps/AMDAPPSDK-3.0/lib/x86_64 ]; then
+    export LD_LIBRARY_PATH=/share/apps/AMDAPPSDK-3.0/lib/x86_64/:${LD_LIBRARY_PATH:-}
+fi
+
+# No CPU binding: each MPI process, and its OpenCL CPU device, may use every
+# core PBS gave it (Open MPI would otherwise pin it to one core).
+export OMPI_MCA_hwloc_base_binding_policy=none      # Open MPI <= 4
+export PRTE_MCA_hwloc_default_binding_policy=none   # Open MPI 5
+
+for bench in $BENCHES; do
+    app=$(app_of "$bench") || { echo "error: unknown benchmark '$bench' (his, ocean, lu, map or cardiac)" >&2; exit 1; }
+    [ -x "$app" ] || { echo "error: $app not found (build the examples first)" >&2; exit 1; }
+done
+[ -x "$WRAPPER" ] || { echo "error: $WRAPPER not found" >&2; exit 1; }
+
+echo "Job ${PBS_JOBID:-local}, scenario $SCENARIO"
+echo "  Nodes:           $(sort -u "$PBS_NODEFILE" | tr '\n' ' ')"
+echo "  MPI processes:   $(wc -l < "$PBS_NODEFILE")"
+echo "  Balancing:       --balance-mode adaptive, warm-up probe at iteration $WARMUP"
+echo "  Benchmarks:      $BENCHES ($PRECISION)"
+echo "  Runs:            $RUNS per benchmark"
+echo "  Results:         $OUT_DIR/<bench>/$PRECISION/$SCENARIO/$CONFIG/"
+
+# ---- Rank check and migration profile ---------------------------------------
+
+echo ""
+echo "Rank check (CPUs, memory and GPUs of each MPI process):"
+prun "$WRAPPER" --check-gpus -- true < /dev/null \
+    || { echo "error: GPU check failed; no test was run" >&2; exit 3; }
+
+mkdir -p "$OUT_DIR/profiles"
+if [ ! -s "$PROFILE" ] && [ -s "results/paper/profiles/$SCENARIO.txt" ]; then
+    cp "results/paper/profiles/$SCENARIO.txt" "$PROFILE"   # profile of the earlier runs
+fi
+if [ ! -s "$PROFILE" ]; then
+    echo "Measuring the migration profile"
+    prun "$WRAPPER" -- "$HARMONY_ROOT/bin/migration_profiler" "$PROFILE" \
+        < /dev/null > "$OUT_DIR/profiles/$SCENARIO.log" 2>&1 \
+        || echo "warning: migration profiler failed (see $OUT_DIR/profiles/$SCENARIO.log)" >&2
+fi
+echo "Migration profile: $PROFILE"
+
+# ---- Check: a short run of every benchmark ----------------------------------
+
+if [ "$CHECK" = "1" ]; then
+    echo ""
+    echo "Check: $CHECK_ITERATIONS iterations of each benchmark (warm-up probe at $WARMUP)"
+    failed=0
+    for bench in $BENCHES; do
+        dir="$OUT_DIR/$bench/$PRECISION/$SCENARIO/$CONFIG"
+        mkdir -p "$dir"
+        start=$SECONDS
+        # shellcheck disable=SC2046
+        if prun "$(app_of "$bench")" $(options_of "$bench" "$CHECK_ITERATIONS") \
+            < /dev/null > "$dir/check.log" 2>&1; then
+            printf '  %-8s ok (%d s)\n' "$bench" $((SECONDS - start))
+        else
+            printf '  %-8s FAILED: %s\n' "$bench" "$(error_of "$dir/check.log")"
+            failed=1
+        fi
+    done
+    if [ "$failed" = "1" ]; then
+        echo "error: a check failed; no measured run was started (see check.log in the result directories)" >&2
+        exit 2
+    fi
+fi
+
+# ---- Measured runs ----------------------------------------------------------
+
+for bench in $BENCHES; do
+    app=$(app_of "$bench")
+    iterations=$(iterations_of "$bench")
+    dir="$OUT_DIR/$bench/$PRECISION/$SCENARIO/$CONFIG"
+    options=$(options_of "$bench" "$iterations")
+    echo ""
+    echo "$bench ($PRECISION), scenario $SCENARIO: $iterations iterations, warm-up $WARMUP"
+    mkdir -p "$dir"
+    : > "$dir/timings.txt"
+    {
+        echo "benchmark=$bench precision=$PRECISION scenario=$SCENARIO config=$CONFIG"
+        echo "nodes=$(sort -u "$PBS_NODEFILE" | tr '\n' ' ')"
+        echo "iterations=$iterations warmup=$WARMUP runs=$RUNS stats=off"
+        echo "command=$app $options"
+        echo "started=$(date '+%F %T')"
+    } > "$dir/info.txt"
+
+    for run in $(seq 1 "$RUNS"); do
+        monitor=()
+        [ "$MONITOR" = "1" ] && monitor=("--monitor=$dir/monitor_run$run")
+        # < /dev/null: the launcher would otherwise read the input of this script.
+        # shellcheck disable=SC2086
+        if prun "$WRAPPER" ${monitor[@]+"${monitor[@]}"} -- "$app" $options \
+            --timing-file "$dir/timings.txt" --report-csv "$dir/report_run$run.csv" \
+            --execution-report "$dir/report_run$run.json" \
+            < /dev/null > "$dir/run_$run.log" 2>&1; then
+            echo "  run $run: $(tail -n 1 "$dir/timings.txt") s"
+        else
+            echo "  run $run: FAILED: $(error_of "$dir/run_$run.log")"
+        fi
+    done
+    echo "finished=$(date '+%F %T')" >> "$dir/info.txt"
+done
+
+echo ""
+echo "Finished: $(date '+%F %T')"
