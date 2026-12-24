@@ -918,5 +918,92 @@ class TestComparativeNotebookWorkflow(unittest.TestCase):
             self.assertFalse(ns["cmp_summary"]["available"])
 
 
+class TestPaperScaleClusterParity(unittest.TestCase):
+    def test_paper_scale_matches_pbs_cluster_parameters_and_passes_profiling_to_adaptive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_dir = Path(tmp) / "paper_dry"
+            fake_launcher = Path(tmp) / "fake_mpirun"
+            fake_launcher.write_text("#!/usr/bin/env bash\nexit 99\n", encoding="utf-8")
+            fake_launcher.chmod(0o755)
+            profile_path = Path(tmp) / "n1.txt"
+            profile_path.write_text("max_volume m b\n1048576 1e-9 1e-4\n", encoding="utf-8")
+
+            res = subprocess.run(
+                [
+                    "bash",
+                    str(RUNNER_SCRIPT),
+                    "--dry-run",
+                    "--runs-dir", str(runs_dir),
+                    "--scale", "paper",
+                    "--workloads", "his,ocean,lu,map,cardiac",
+                    "--policies", "dynamic_threshold,dynamic_profiled,adaptive",
+                    "--order", "aba",
+                    "--repetitions", "1",
+                    "--profiling-file", str(profile_path),
+                    "--launcher", str(fake_launcher),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + "\n" + res.stderr)
+            manifest = json.loads((runs_dir / "comparative_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["config"]["scale"], "paper")
+            self.assertEqual(manifest["config"]["ranks"], [1])
+            self.assertEqual(manifest["config"]["stencil_impl"], "harmony")
+            self.assertEqual(manifest["config"]["stats_interval"], 0)
+
+            timed = [s for s in manifest["samples"] if s["timed"]]
+            by_wp = {(s["workload"], s["policy"]): s["command"] for s in timed}
+
+            his_prof = by_wp[("his", "dynamic_profiled")]
+            his_adap = by_wp[("his", "adaptive")]
+            his_thr = by_wp[("his", "dynamic_threshold")]
+            for cmd in (his_prof, his_adap):
+                self.assertIn("--x", cmd)
+                self.assertEqual(cmd[cmd.index("--x") + 1], "128")
+                self.assertEqual(cmd[cmd.index("--y") + 1], "128")
+                self.assertEqual(cmd[cmd.index("--z") + 1], "1280")
+                self.assertEqual(cmd[cmd.index("--iterations") + 1], "10000")
+                self.assertEqual(cmd[cmd.index("--rebalance-interval") + 1], "1000")
+                self.assertEqual(cmd[cmd.index("--balance-warmup") + 1], "10")
+                self.assertEqual(cmd[cmd.index("--precision") + 1], "double")
+                self.assertEqual(cmd[cmd.index("--gather-final") + 1], "0")
+                self.assertEqual(cmd[cmd.index("--cpu-host-cores") + 1], "1")
+                self.assertEqual(cmd[cmd.index("--halo-sync") + 1], "overlap")
+                self.assertEqual(cmd[cmd.index("--profiling-file") + 1], str(profile_path))
+                self.assertNotIn("--stats-interval", cmd)
+            self.assertNotIn("--profiling-file", his_thr)
+
+            ocean_cmd = by_wp[("ocean", "adaptive")]
+            self.assertEqual(ocean_cmd[ocean_cmd.index("--impl") + 1], "harmony")
+            self.assertEqual(ocean_cmd[ocean_cmd.index("--nx") + 1], "8192")
+            self.assertEqual(ocean_cmd[ocean_cmd.index("--ny") + 1], "20480")
+            self.assertEqual(ocean_cmd[ocean_cmd.index("--iters") + 1], "10000")
+            self.assertEqual(ocean_cmd[ocean_cmd.index("--gather") + 1], "0")
+            self.assertEqual(ocean_cmd[ocean_cmd.index("--precision") + 1], "double")
+
+            lu_cmd = by_wp[("lu", "adaptive")]
+            self.assertEqual(lu_cmd[lu_cmd.index("--iters") + 1], "1000")
+            self.assertEqual(lu_cmd[lu_cmd.index("--flop-repeat") + 1], "16")
+            self.assertEqual(lu_cmd[lu_cmd.index("--chains") + 1], "4")
+
+            map_cmd = by_wp[("map", "adaptive")]
+            self.assertEqual(map_cmd[map_cmd.index("--n") + 1], "167772160")
+            self.assertEqual(map_cmd[map_cmd.index("--iters") + 1], "1000")
+            self.assertEqual(map_cmd[map_cmd.index("--flop-repeat") + 1], "16")
+            self.assertEqual(map_cmd[map_cmd.index("--chains") + 1], "4")
+
+            cardiac_cmd = by_wp[("cardiac", "adaptive")]
+            self.assertEqual(cardiac_cmd[cardiac_cmd.index("--nx") + 1], "128")
+            self.assertEqual(cardiac_cmd[cardiac_cmd.index("--ny") + 1], "128")
+            self.assertEqual(cardiac_cmd[cardiac_cmd.index("--nz") + 1], "384")
+            self.assertEqual(cardiac_cmd[cardiac_cmd.index("--dx") + 1], "0.02")
+            self.assertEqual(cardiac_cmd[cardiac_cmd.index("--dt") + 1], "0.05")
+            self.assertEqual(cardiac_cmd[cardiac_cmd.index("--time") + 1], "5.0")
+            self.assertEqual(cardiac_cmd[cardiac_cmd.index("--check") + 1], "0")
+            self.assertEqual(cardiac_cmd[cardiac_cmd.index("--precision") + 1], "double")
+
+
 if __name__ == "__main__":
     unittest.main()

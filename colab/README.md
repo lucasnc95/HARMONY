@@ -68,6 +68,26 @@ bash colab/run_comparative_benchmarks.sh --mode full \
 Full matrix; default repetitions = 5. Filters `--workloads`, `--ranks`,
 `--policies` control cost and avoid Colab timeouts.
 
+### Cluster PBS parity mode (`--scale paper`)
+
+```bash
+bash colab/run_comparative_benchmarks.sh --mode full \
+    --scale paper --workloads his,ocean,lu,map,cardiac \
+    --policies off,static_threshold,static_profiled,dynamic_threshold,dynamic_profiled,adaptive \
+    --ranks 1 --order aba --repetitions 3
+```
+
+`--scale paper` mirrors the double-precision domain sizes, iteration counts,
+warm-up (`10`), rebalance interval (10% of iterations), threshold (`0.01`),
+`--cpu-host-cores 1`, `--halo-sync overlap`, `--gather-final 0` / `--gather 0`,
+`--impl harmony`, and `--stats-interval 0` used by `scripts/pbs/paper_cases.sh`,
+`scripts/pbs/paper_run.sh`, and `scripts/pbs/adaptive_n*.pbs`. In live runs
+without an explicit `--profiling-file`, the runner measures the migration
+profile with `bin/migration_profiler` once and passes `--profiling-file` to both
+`*_profiled` and `adaptive` policies. Individual overrides (`--precision`,
+`--cpu-host-cores`, `--halo-sync`, `--gather-final`) are also available for all
+scales.
+
 ### Resume (cross-session)
 
 ```bash

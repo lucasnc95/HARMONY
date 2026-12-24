@@ -70,7 +70,9 @@ BASELINE_POLICIES: Tuple[str, ...] = (
 )
 VALID_DEVICES: Tuple[str, ...] = ("all", "gpu", "cpu")
 VALID_ORDERS: Tuple[str, ...] = ("rotated", "aba")
-VALID_SCALES: Tuple[str, ...] = ("small", "medium", "large")
+VALID_SCALES: Tuple[str, ...] = ("small", "medium", "large", "paper")
+VALID_PRECISIONS: Tuple[str, ...] = ("float", "double")
+VALID_HALO_SYNCS: Tuple[str, ...] = ("overlap", "local", "global")
 VALID_ALGOS: Tuple[str, ...] = ("erad", "hwtopolb")
 VALID_STENCIL_IMPLS: Tuple[str, ...] = ("harmony", "both")
 
@@ -173,6 +175,41 @@ SCALE_PRESETS: Dict[str, Dict[str, Dict[str, Any]]] = {
             "flop_repeat": 4, "threshold": 0.0001,
         },
         "cardiac": {"nx": 8, "ny": 8, "nz": 96, "time": 80.0, "interval": 50, "warmup": 10, "threshold": 0.01},
+        "kneighbor": {"n": 200000, "iterations": 80, "interval": 10, "warmup": 10},
+        "leanmd": {"n": 200000, "iterations": 80, "interval": 10, "warmup": 10},
+    },
+    "paper": {
+        # Cluster PBS parity preset matching scripts/pbs/paper_cases.sh,
+        # scripts/pbs/paper_run.sh, and scripts/pbs/adaptive_n*.pbs (double).
+        "his": {
+            "x": 128, "y": 128, "z": 1280, "iterations": 10000, "interval": 1000,
+            "warmup": 10, "threshold": 0.01, "precision": "double",
+            "gather_final": 0, "cpu_host_cores": 1, "halo_sync": "overlap",
+        },
+        "ocean": {
+            "nx": 8192, "ny": 20480, "iterations": 10000, "interval": 1000,
+            "warmup": 10, "threshold": 0.01, "precision": "double",
+            "gather_final": 0, "stencil_impl": "harmony",
+            "cpu_host_cores": 1, "halo_sync": "overlap",
+        },
+        "lu": {
+            "nx": 8192, "ny": 20480, "iterations": 1000, "interval": 100,
+            "warmup": 10, "flop_repeat": 16, "chains": 4, "threshold": 0.01,
+            "precision": "double", "gather_final": 0, "stencil_impl": "harmony",
+            "cpu_host_cores": 1, "halo_sync": "overlap",
+        },
+        "map": {
+            "n": 167772160, "iterations": 1000, "interval": 100,
+            "warmup": 10, "flop_repeat": 16, "chains": 4, "threshold": 0.01,
+            "precision": "double", "gather_final": 0, "stencil_impl": "harmony",
+            "cpu_host_cores": 1, "halo_sync": "overlap",
+        },
+        "cardiac": {
+            "nx": 128, "ny": 128, "nz": 384, "dx": 0.02, "dt": 0.05,
+            "time": 5.0, "interval": 10, "warmup": 10, "threshold": 0.01,
+            "check": 0, "precision": "double",
+            "cpu_host_cores": 1, "halo_sync": "overlap",
+        },
         "kneighbor": {"n": 200000, "iterations": 80, "interval": 10, "warmup": 10},
         "leanmd": {"n": 200000, "iterations": 80, "interval": 10, "warmup": 10},
     },
@@ -343,9 +380,18 @@ def _build_command(
     interval_override: Optional[int],
     warmup_iters_override: Optional[int],
     n_override: Optional[int],
+    precision: Optional[str] = None,
+    cpu_host_cores: Optional[int] = None,
+    halo_sync: Optional[str] = None,
+    gather_final: Optional[int] = None,
 ) -> Tuple[List[str], Dict[str, str]]:
     """Build MPI command line and expected artifact paths for one sample."""
     spec = dict(SCALE_PRESETS[scale][workload])
+    eff_precision = precision if precision else spec.get("precision")
+    eff_cpu_host_cores = cpu_host_cores if cpu_host_cores is not None else spec.get("cpu_host_cores")
+    eff_halo_sync = halo_sync if halo_sync else spec.get("halo_sync")
+    eff_gather = gather_final if gather_final is not None else spec.get("gather_final")
+    eff_stencil_impl = "harmony" if eff_gather == 0 else stencil_impl
     iters = iterations_override if iterations_override is not None else spec.get("iterations", 0)
     if is_warmup:
         if workload == "cardiac":
@@ -381,24 +427,31 @@ def _build_command(
                 "--balance-warmup", str(warmup_probe),
                 "--rebalance-threshold", str(spec["threshold"]),
             ])
+            if eff_gather is not None:
+                cmd.extend(["--gather-final", str(eff_gather)])
         elif workload in ("ocean", "lu", "map"):
             cmd.extend([
-                "--impl", stencil_impl,
+                "--impl", eff_stencil_impl,
                 "--kernel", workload,
                 "--iters", str(iters),
                 "--rebalance-interval", str(interval),
                 "--balance-warmup", str(warmup_probe),
                 "--rebalance-threshold", str(spec["threshold"]),
             ])
+            if eff_gather is not None:
+                cmd.extend(["--gather", str(eff_gather)])
             if workload == "map":
                 n_val = n_override if n_override is not None else spec["n"]
                 cmd.extend(["--n", str(n_val), "--flop-repeat", str(spec["flop_repeat"])])
+                if "chains" in spec:
+                    cmd.extend(["--chains", str(spec["chains"])])
             else:
                 cmd.extend(["--nx", str(spec["nx"]), "--ny", str(spec["ny"])])
                 if workload == "lu":
                     cmd.extend(["--flop-repeat", str(spec["flop_repeat"]), "--chains", str(spec["chains"])])
         elif workload == "cardiac":
             cardiac_time = float(spec["time"])
+            cardiac_check = "0" if (is_warmup or spec.get("check", 1) == 0) else "1"
             cmd.extend([
                 "--nx", str(spec["nx"]),
                 "--ny", str(spec["ny"]),
@@ -407,17 +460,28 @@ def _build_command(
                 "--rebalance-interval", str(interval),
                 "--balance-warmup", str(warmup_probe),
                 "--rebalance-threshold", str(spec["threshold"]),
-                "--check", "0" if is_warmup else "1",
+                "--check", cardiac_check,
             ])
+            if "dx" in spec:
+                cmd.extend(["--dx", str(spec["dx"])])
+            if "dt" in spec:
+                cmd.extend(["--dt", str(spec["dt"])])
 
+        if eff_precision:
+            cmd.extend(["--precision", str(eff_precision)])
         cmd.extend(POLICY_TO_EXAMPLE_ARGS[policy])
+        cmd.extend(["--device", device])
+        if eff_cpu_host_cores is not None:
+            cmd.extend(["--cpu-host-cores", str(eff_cpu_host_cores)])
+        if eff_halo_sync:
+            cmd.extend(["--halo-sync", str(eff_halo_sync)])
+        if stats_interval > 0:
+            cmd.extend(["--stats-interval", str(stats_interval)])
         cmd.extend([
-            "--device", device,
-            "--stats-interval", str(max(1, stats_interval)),
             "--report-csv", report_csv,
             "--execution-report", execution_report,
         ])
-        if profiling_file and policy.endswith("_profiled"):
+        if profiling_file and (policy.endswith("_profiled") or policy == "adaptive"):
             cmd.extend(["--profiling-file", profiling_file])
     else:
         artifacts["output_csv"] = output_csv
@@ -434,7 +498,7 @@ def _build_command(
             "--output-csv", output_csv,
             "--report-csv", report_csv,
         ])
-        if profiling_file and policy.endswith("_profiled"):
+        if profiling_file and (policy.endswith("_profiled") or policy == "adaptive"):
             cmd.extend(["--profiling-file", profiling_file])
 
     return cmd, artifacts
@@ -544,6 +608,10 @@ def build_comparative_manifest(
     interval_override: Optional[int] = None,
     warmup_iters_override: Optional[int] = None,
     n_override: Optional[int] = None,
+    precision: Optional[str] = None,
+    cpu_host_cores: Optional[int] = None,
+    halo_sync: Optional[str] = None,
+    gather_final: Optional[int] = None,
     # Issue #40 additions.
     mode: str = DEFAULT_MODE,
     resume: bool = False,
@@ -604,6 +672,14 @@ def build_comparative_manifest(
         raise ValueError(f"Unknown scale '{scale}' (expected one of: {', '.join(VALID_SCALES)})")
     if stencil_impl not in VALID_STENCIL_IMPLS:
         raise ValueError(f"Unknown stencil_impl '{stencil_impl}' (expected one of: {', '.join(VALID_STENCIL_IMPLS)})")
+    if precision is not None and precision not in VALID_PRECISIONS:
+        raise ValueError(f"Unknown precision '{precision}' (expected one of: {', '.join(VALID_PRECISIONS)})")
+    if halo_sync is not None and halo_sync not in VALID_HALO_SYNCS:
+        raise ValueError(f"Unknown halo_sync '{halo_sync}' (expected one of: {', '.join(VALID_HALO_SYNCS)})")
+    if gather_final is not None and gather_final not in (0, 1):
+        raise ValueError("gather_final must be 0 or 1")
+    if cpu_host_cores is not None and cpu_host_cores < 0:
+        raise ValueError("cpu_host_cores must be >= 0")
     if repetitions < 1:
         raise ValueError("repetitions must be >= 1")
     vs = visible_slots if visible_slots is not None else detect_visible_slots()
@@ -701,6 +777,10 @@ def build_comparative_manifest(
                     interval_override=interval_override,
                     warmup_iters_override=warmup_iters_override,
                     n_override=n_override,
+                    precision=precision,
+                    cpu_host_cores=cpu_host_cores,
+                    halo_sync=halo_sync,
+                    gather_final=gather_final,
                 )
                 samples.append({
                     "run_index": run_index,
@@ -763,6 +843,10 @@ def build_comparative_manifest(
                             interval_override=interval_override,
                             warmup_iters_override=warmup_iters_override,
                             n_override=n_override,
+                            precision=precision,
+                            cpu_host_cores=cpu_host_cores,
+                            halo_sync=halo_sync,
+                            gather_final=gather_final,
                         )
                         samples.append({
                             "run_index": run_index,
@@ -884,6 +968,10 @@ def build_comparative_manifest(
             "launcher": launcher,
             "stats_interval": stats_interval,
             "stencil_impl": stencil_impl,
+            "precision": precision or "",
+            "cpu_host_cores": cpu_host_cores,
+            "halo_sync": halo_sync or "",
+            "gather_final": gather_final,
             "profiling_file": profiling_file or "",
             "baseline_ref": baseline_ref or "",
             "candidate_ref": candidate_ref,
@@ -1745,6 +1833,10 @@ def _cmd_plan(args: argparse.Namespace) -> int:
         interval_override=args.interval,
         warmup_iters_override=args.warmup_iters,
         n_override=args.n,
+        precision=args.precision or None,
+        cpu_host_cores=args.cpu_host_cores,
+        halo_sync=args.halo_sync or None,
+        gather_final=args.gather_final,
         mode=args.mode,
         resume=args.resume,
         allow_cross_session=args.allow_cross_session,
@@ -1815,6 +1907,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     plan_p.add_argument("--interval", type=int, default=None)
     plan_p.add_argument("--warmup-iters", type=int, default=None)
     plan_p.add_argument("--n", type=int, default=None)
+    plan_p.add_argument("--precision", default="", choices=("", *VALID_PRECISIONS))
+    plan_p.add_argument("--cpu-host-cores", type=int, default=None)
+    plan_p.add_argument("--halo-sync", default="", choices=("", *VALID_HALO_SYNCS))
+    plan_p.add_argument("--gather-final", type=int, default=None, choices=(0, 1))
     # Issue #40: resume / gate / telemetry / profiling-ref options.
     plan_p.add_argument("--resume", action="store_true",
                         help="Checkpoint/resume: skip completed (ref,workload,rank) units.")

@@ -40,7 +40,13 @@ REPETITIONS="${REPETITIONS:-}"
 SCALE="${SCALE:-small}"
 SEED="${SEED:-42}"
 STATS_INTERVAL="${STATS_INTERVAL:-10}"
+STATS_INTERVAL_SET=0
 STENCIL_IMPL="${STENCIL_IMPL:-both}"
+STENCIL_IMPL_SET=0
+PRECISION="${PRECISION:-}"
+CPU_HOST_CORES="${CPU_HOST_CORES:-}"
+HALO_SYNC="${HALO_SYNC:-}"
+GATHER_FINAL="${GATHER_FINAL:-}"
 PROFILING_FILE="${PROFILING_FILE:-}"
 BASELINE_REF="${BASELINE_REF:-}"
 CANDIDATE_REF="${CANDIDATE_REF:-HEAD}"
@@ -256,11 +262,33 @@ while [[ $# -gt 0 ]]; do
         --stats-interval)
             require_arg "$1" "$#"
             STATS_INTERVAL="$2"
+            STATS_INTERVAL_SET=1
             shift 2
             ;;
         --stencil-impl)
             require_arg "$1" "$#"
             STENCIL_IMPL="$2"
+            STENCIL_IMPL_SET=1
+            shift 2
+            ;;
+        --precision)
+            require_arg "$1" "$#"
+            PRECISION="$2"
+            shift 2
+            ;;
+        --cpu-host-cores)
+            require_arg "$1" "$#"
+            CPU_HOST_CORES="$2"
+            shift 2
+            ;;
+        --halo-sync)
+            require_arg "$1" "$#"
+            HALO_SYNC="$2"
+            shift 2
+            ;;
+        --gather-final)
+            require_arg "$1" "$#"
+            GATHER_FINAL="$2"
             shift 2
             ;;
         --profiling-file)
@@ -332,15 +360,19 @@ Options:
   --algo <erad|hwtopolb>        Balance algorithm for kneighbor/leanmd (default: erad)
   --order <rotated|aba>         Unprofiled Repetition order: Rotated Matrix or policy A/B/A Test (default: rotated)
   --repetitions <N>             Number of timed Unprofiled Repetitions (smoke=2, full=5 when not set)
-  --scale <small|medium|large>  Scaled-for-Colab preset size (default: small)
+  --scale <small|medium|large|paper>  Preset size (default: small; paper matches scripts/pbs/ cluster jobs)
   --seed <N>                    Base deterministic seed (default: 42)
   --iterations <N>              Override workload iteration count
   --interval <N>                Override rebalance interval
   --warmup-iters <N>            Override untimed warm-up iteration count (or cardiac time)
   --n <N>                       Override element count for map/kneighbor/leanmd
-  --stats-interval <N>          Interval for runtime progress stats (default: 10)
-  --stencil-impl <both|harmony> stencil2d execution mode (default: both)
-  --profiling-file <PATH>       Migration profile file passed to *_profiled policies
+  --precision <float|double>    Floating-point precision override for scientific examples
+  --cpu-host-cores <N>          Cores of each CPU device left to the MPI process
+  --halo-sync <overlap|local|global>  Halo synchronization mode for scientific examples
+  --gather-final <0|1>          Toggle final gather (0 matches PBS paper jobs; 1 enables checksum/compare)
+  --stats-interval <N>          Interval for runtime progress stats (default: 10; 0 in paper scale)
+  --stencil-impl <both|harmony> stencil2d execution mode (default: both; harmony in paper scale)
+  --profiling-file <PATH>       Migration profile file passed to *_profiled and adaptive policies
   --baseline-ref <GIT_REF>      Optional git ref built in a temporary worktree for A/B binary comparison
   --current-ref <GIT_REF>       Label for the current/master ref side (default: --baseline-ref)
   --baseline-policies <csv>     Policies executed on --baseline-ref binary (default: dynamic_threshold only)
@@ -399,6 +431,19 @@ fi
 # --full-matrix-both-refs opt-in: baseline runs the same full matrix as candidate.
 if [[ "${FULL_MATRIX_BOTH_REFS}" -eq 1 ]]; then
     BASELINE_POLICIES="${CANDIDATE_POLICIES}"
+fi
+
+# Cluster PBS parity defaults when --scale paper is selected.
+if [[ "${SCALE}" == "paper" ]]; then
+    if [[ "${STENCIL_IMPL_SET}" -eq 0 ]]; then
+        STENCIL_IMPL="harmony"
+    fi
+    if [[ "${STATS_INTERVAL_SET}" -eq 0 ]]; then
+        STATS_INTERVAL="0"
+    fi
+    if [[ -z "${RANKS}" ]]; then
+        RANKS="1"
+    fi
 fi
 
 # ==============================================================================
@@ -510,6 +555,28 @@ PY
     TELEMETRY_THROTTLE_FIELD="${TELEMETRY_THROTTLE_FIELD:-${PROBED_FIELD}}"
 fi
 
+# In live paper-scale runs without an explicit --profiling-file, measure the
+# migration profile once (matching scripts/pbs/paper_run.sh and adaptive_n*.pbs)
+# so *_profiled and adaptive policies use real measured transfer costs.
+if [[ "${dry_run}" -eq 0 && "${SCALE}" == "paper" && -z "${PROFILING_FILE}" ]]; then
+    if [[ ",${POLICIES}," == *"_profiled,"* || ",${POLICIES}," == *",adaptive,"* ]]; then
+        if [[ -x "${BIN_DIR}/migration_profiler" ]]; then
+            mkdir -p "${RUNS_DIR}"
+            auto_profile="${RUNS_DIR}/migration_profile.txt"
+            first_rank="${RANKS%%,*}"
+            first_rank="${first_rank:-1}"
+            echo "Measuring migration profile: ${auto_profile} (np=${first_rank})"
+            if "${MPI_LAUNCHER}" --allow-run-as-root --oversubscribe -np "${first_rank}" \
+                "${BIN_DIR}/migration_profiler" "${auto_profile}" \
+                > "${RUNS_DIR}/migration_profile.log" 2>&1 && [[ -s "${auto_profile}" ]]; then
+                PROFILING_FILE="${auto_profile}"
+            else
+                echo "WARNING: migration_profiler failed; continuing with default cost model (see ${RUNS_DIR}/migration_profile.log)" >&2
+            fi
+        fi
+    fi
+fi
+
 # ==============================================================================
 # Plan: generate the enriched comparative_manifest.json.
 # ==============================================================================
@@ -538,6 +605,10 @@ plan_cmd=(
 [[ -n "${INTERVAL_OVERRIDE}" ]] && plan_cmd+=(--interval "${INTERVAL_OVERRIDE}")
 [[ -n "${WARMUP_ITERS_OVERRIDE}" ]] && plan_cmd+=(--warmup-iters "${WARMUP_ITERS_OVERRIDE}")
 [[ -n "${N_OVERRIDE}" ]] && plan_cmd+=(--n "${N_OVERRIDE}")
+[[ -n "${PRECISION}" ]] && plan_cmd+=(--precision "${PRECISION}")
+[[ -n "${CPU_HOST_CORES}" ]] && plan_cmd+=(--cpu-host-cores "${CPU_HOST_CORES}")
+[[ -n "${HALO_SYNC}" ]] && plan_cmd+=(--halo-sync "${HALO_SYNC}")
+[[ -n "${GATHER_FINAL}" ]] && plan_cmd+=(--gather-final "${GATHER_FINAL}")
 [[ -n "${TELEMETRY_THROTTLE_FIELD}" ]] && plan_cmd+=(--telemetry-throttle-field "${TELEMETRY_THROTTLE_FIELD}")
 [[ -n "${NETWORK_PROFILES}" ]] && plan_cmd+=(--network-profiles "${NETWORK_PROFILES}")
 [[ -n "${VISIBLE_SLOTS}" ]] && plan_cmd+=(--visible-slots "${VISIBLE_SLOTS}")
