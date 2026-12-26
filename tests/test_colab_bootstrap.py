@@ -1,6 +1,7 @@
 """Unit tests for colab/bootstrap.sh environment bootstrap and GPU discovery."""
 
 import os
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -45,6 +46,7 @@ class TestColabBootstrap(unittest.TestCase):
         isolated_env_file = os.path.join(isolated_etc, "environment")
         isolated_profile_dir = os.path.join(isolated_etc, "profile.d")
         isolated_vendor_dir = os.path.join(isolated_etc, "OpenCL", "vendors")
+        isolated_shim_dir = os.path.join(self.temp_dir.name, "qsub_bin")
 
         os.makedirs(isolated_home, exist_ok=True)
         os.makedirs(isolated_profile_dir, exist_ok=True)
@@ -58,6 +60,7 @@ class TestColabBootstrap(unittest.TestCase):
         env["ENV_FILE"] = isolated_env_file
         env["OPENMPI_PROFILE_DIR"] = isolated_profile_dir
         env["OPENCL_VENDOR_DIR"] = isolated_vendor_dir
+        env["QSUB_SHIM_DIR"] = isolated_shim_dir
 
         if extra_env:
             env.update(extra_env)
@@ -154,10 +157,8 @@ class TestColabBootstrap(unittest.TestCase):
             f"Expected CPU fallback diagnostic, got: {res.stderr}\n{res.stdout}",
         )
 
-    def test_valid_gpu_environment_succeeds(self):
-        """Should succeed (exit 0) when valid NVIDIA GPU and OpenCL GPU device exist."""
-        self._create_mock("nvidia-smi", "echo 'Tesla T4, 535.104.05, 15360 MiB'")
-        mock_clinfo = (
+    def _mock_gpu_only_clinfo(self):
+        return (
             "if [[ \"${1:-}\" == \"-l\" ]]; then\n"
             "  echo 'Platform #0: NVIDIA CUDA'\n"
             "  echo ' `-- Device #0: Tesla T4'\n"
@@ -167,12 +168,17 @@ class TestColabBootstrap(unittest.TestCase):
             "  echo 'Device Type: CL_DEVICE_TYPE_GPU'\n"
             "fi\n"
         )
-        self._create_mock("clinfo", mock_clinfo)
+
+    def test_valid_gpu_and_cpu_environment_succeeds_by_default(self):
+        """Should succeed (exit 0) by default when NVIDIA GPU and OpenCL CPU devices exist."""
+        self._create_mock("nvidia-smi", "echo 'Tesla T4, 535.104.05, 15360 MiB'")
+        self._create_mock("clinfo", self._mock_heterogeneous_clinfo())
 
         res = self._run_bootstrap()
         self.assertEqual(res.returncode, 0, f"Failed with: {res.stderr}\n{res.stdout}")
         output = res.stdout.lower()
         self.assertIn("tesla t4", output)
+        self.assertIn("gpu + cpu", output)
         self.assertIn("success", output)
 
     def test_ompi_root_flags_configured(self):
@@ -186,40 +192,22 @@ class TestColabBootstrap(unittest.TestCase):
     def test_idempotent_execution(self):
         """Running bootstrap twice in a valid environment succeeds both times."""
         self._create_mock("nvidia-smi", "echo 'Tesla T4, 535.104.05, 15360 MiB'")
-        mock_clinfo = (
-            "if [[ \"${1:-}\" == \"-l\" ]]; then\n"
-            "  echo 'Platform #0: NVIDIA CUDA'\n"
-            "  echo ' `-- Device #0: Tesla T4'\n"
-            "else\n"
-            "  echo 'Platform Name: NVIDIA CUDA'\n"
-            "  echo 'Device Name: Tesla T4'\n"
-            "  echo 'Device Type: CL_DEVICE_TYPE_GPU'\n"
-            "fi\n"
-        )
-        self._create_mock("clinfo", mock_clinfo)
+        self._create_mock("clinfo", self._mock_heterogeneous_clinfo())
 
         res1 = self._run_bootstrap()
-        self.assertEqual(res1.returncode, 0)
+        self.assertEqual(res1.returncode, 0, f"Run 1 failed: {res1.stderr}\n{res1.stdout}")
 
         res2 = self._run_bootstrap()
-        self.assertEqual(res2.returncode, 0)
+        self.assertEqual(res2.returncode, 0, f"Run 2 failed: {res2.stderr}\n{res2.stdout}")
 
     def test_nvidia_icd_file_creation(self):
         """Verifies ensure_nvidia_icd creates nvidia.icd when missing."""
         vendor_dir = os.path.join(self.temp_dir.name, "vendors")
         self._create_mock("nvidia-smi", "echo 'Tesla T4, 535.104.05, 15360 MiB'")
-        mock_clinfo = (
-            "if [[ \"${1:-}\" == \"-l\" ]]; then\n"
-            "  echo 'Platform #0: NVIDIA CUDA'\n"
-            "  echo ' `-- Device #0: Tesla T4'\n"
-            "else\n"
-            "  echo 'Device Type: CL_DEVICE_TYPE_GPU'\n"
-            "fi\n"
-        )
-        self._create_mock("clinfo", mock_clinfo)
+        self._create_mock("clinfo", self._mock_heterogeneous_clinfo())
 
         res = self._run_bootstrap(extra_env={"OPENCL_VENDOR_DIR": vendor_dir})
-        self.assertEqual(res.returncode, 0)
+        self.assertEqual(res.returncode, 0, f"Failed with: {res.stderr}\n{res.stdout}")
         icd_file = os.path.join(vendor_dir, "nvidia.icd")
         self.assertTrue(os.path.isfile(icd_file), f"Expected {icd_file} to exist")
         with open(icd_file, "r", encoding="utf-8") as f:
@@ -234,21 +222,13 @@ class TestColabBootstrap(unittest.TestCase):
             f.write("# initial env\n")
 
         self._create_mock("nvidia-smi", "echo 'Tesla T4, 535.104.05, 15360 MiB'")
-        mock_clinfo = (
-            "if [[ \"${1:-}\" == \"-l\" ]]; then\n"
-            "  echo 'Platform #0: NVIDIA CUDA'\n"
-            "  echo ' `-- Device #0: Tesla T4'\n"
-            "else\n"
-            "  echo 'Device Type: CL_DEVICE_TYPE_GPU'\n"
-            "fi\n"
-        )
-        self._create_mock("clinfo", mock_clinfo)
+        self._create_mock("clinfo", self._mock_heterogeneous_clinfo())
 
         res = self._run_bootstrap(extra_env={
             "ENV_FILE": test_env_file,
             "OPENMPI_PROFILE_DIR": test_profile_dir,
         })
-        self.assertEqual(res.returncode, 0)
+        self.assertEqual(res.returncode, 0, f"Failed with: {res.stderr}\n{res.stdout}")
 
         with open(test_env_file, "r", encoding="utf-8") as f:
             env_content = f.read()
@@ -262,7 +242,7 @@ class TestColabBootstrap(unittest.TestCase):
         self.assertIn("export OMPI_ALLOW_RUN_AS_ROOT=1", profile_content)
 
     def test_apt_install_packages_invoked(self):
-        """Verifies apt-get is called with required packages when not skipped."""
+        """Verifies apt-get is called with required packages including pocl-opencl-icd by default."""
         log_file = os.path.join(self.temp_dir.name, "apt.log")
         mock_apt = (
             f"echo \"$*\" >> '{log_file}'\n"
@@ -270,18 +250,10 @@ class TestColabBootstrap(unittest.TestCase):
         )
         self._create_mock("apt-get", mock_apt)
         self._create_mock("nvidia-smi", "echo 'Tesla T4, 535.104.05, 15360 MiB'")
-        mock_clinfo = (
-            "if [[ \"${1:-}\" == \"-l\" ]]; then\n"
-            "  echo 'Platform #0: NVIDIA CUDA'\n"
-            "  echo ' `-- Device #0: Tesla T4'\n"
-            "else\n"
-            "  echo 'Device Type: CL_DEVICE_TYPE_GPU'\n"
-            "fi\n"
-        )
-        self._create_mock("clinfo", mock_clinfo)
+        self._create_mock("clinfo", self._mock_heterogeneous_clinfo())
 
         res = self._run_bootstrap(extra_env={"BOOTSTRAP_SKIP_APT": "0"})
-        self.assertEqual(res.returncode, 0)
+        self.assertEqual(res.returncode, 0, f"Failed with: {res.stderr}\n{res.stdout}")
         self.assertTrue(os.path.isfile(log_file), "apt-get was not called")
         with open(log_file, "r", encoding="utf-8") as f:
             apt_invocations = f.read()
@@ -293,6 +265,7 @@ class TestColabBootstrap(unittest.TestCase):
             "ocl-icd-opencl-dev",
             "opencl-headers",
             "clinfo",
+            "pocl-opencl-icd",
         ]:
             self.assertIn(pkg, apt_invocations, f"Package {pkg} was not requested via apt-get")
 
@@ -310,15 +283,7 @@ class TestColabBootstrap(unittest.TestCase):
         )
         self._create_mock("apt-get", f"echo \"$*\" >> '{apt_log}'\nexit 0")
         self._create_mock("nvidia-smi", "echo 'Tesla T4, 535.104.05, 15360 MiB'")
-        mock_clinfo = (
-            "if [[ \"${1:-}\" == \"-l\" ]]; then\n"
-            "  echo 'Platform #0: NVIDIA CUDA'\n"
-            "  echo ' `-- Device #0: Tesla T4'\n"
-            "else\n"
-            "  echo 'Device Type: CL_DEVICE_TYPE_GPU'\n"
-            "fi\n"
-        )
-        self._create_mock("clinfo", mock_clinfo)
+        self._create_mock("clinfo", self._mock_heterogeneous_clinfo())
 
         res = self._run_bootstrap(
             extra_env={
@@ -364,15 +329,20 @@ class TestColabBootstrap(unittest.TestCase):
             "fi\n"
         )
 
-    def test_cpu_opencl_install_opt_in_via_flag_and_env(self):
-        """pocl-opencl-icd is installed only when --with-cpu-opencl or COLAB_ENABLE_CPU_OPENCL=1 is set."""
+    def test_cpu_opencl_install_default_on_with_opt_out(self):
+        """pocl-opencl-icd is installed by default and omitted only with explicit GPU-only opt-out."""
         self._create_mock("nvidia-smi", "echo 'Tesla T4, 535.104.05, 15360 MiB'")
         self._create_mock("clinfo", self._mock_heterogeneous_clinfo())
 
         for mode, args, extra_flag, expect_pocl in (
-            ("default", [], {}, False),
-            ("cli", ["--with-cpu-opencl"], {}, True),
-            ("env", [], {"COLAB_ENABLE_CPU_OPENCL": "1"}, True),
+            ("default", [], {}, True),
+            ("cli_opt_in_compat", ["--with-cpu-opencl"], {}, True),
+            ("env_opt_in_compat", [], {"COLAB_ENABLE_CPU_OPENCL": "1"}, True),
+            ("cli_no_cpu", ["--no-cpu-opencl"], {}, False),
+            ("cli_gpu_only", ["--gpu-only"], {}, False),
+            ("env_opt_out", [], {"COLAB_ENABLE_CPU_OPENCL": "0"}, False),
+            ("cli_override_env_opt_out", ["--with-cpu-opencl"], {"COLAB_ENABLE_CPU_OPENCL": "0"}, True),
+            ("cli_override_env_opt_in", ["--no-cpu-opencl"], {"COLAB_ENABLE_CPU_OPENCL": "1"}, False),
         ):
             with self.subTest(mode=mode):
                 apt_log = os.path.join(self.temp_dir.name, f"apt_{mode}.log")
@@ -387,22 +357,28 @@ class TestColabBootstrap(unittest.TestCase):
                 else:
                     self.assertNotIn("pocl-opencl-icd", apt_invocations)
 
-    def test_cpu_opencl_fails_when_cpu_device_missing(self):
-        """With --with-cpu-opencl or COLAB_ENABLE_CPU_OPENCL=1, fail if no OpenCL CPU device is detected."""
+    def test_gpu_only_opt_out_succeeds_without_cpu_device(self):
+        """With --no-cpu-opencl, --gpu-only, or COLAB_ENABLE_CPU_OPENCL=0, GPU-only succeeds."""
         self._create_mock("nvidia-smi", "echo 'Tesla T4, 535.104.05, 15360 MiB'")
-        mock_gpu_only_clinfo = (
-            "if [[ \"${1:-}\" == \"-l\" ]]; then\n"
-            "  echo 'Platform #0: NVIDIA CUDA'\n"
-            "  echo ' `-- Device #0: Tesla T4'\n"
-            "else\n"
-            "  echo 'Platform Name: NVIDIA CUDA'\n"
-            "  echo 'Device Name: Tesla T4'\n"
-            "  echo 'Device Type: CL_DEVICE_TYPE_GPU'\n"
-            "fi\n"
-        )
-        self._create_mock("clinfo", mock_gpu_only_clinfo)
+        self._create_mock("clinfo", self._mock_gpu_only_clinfo())
 
         for mode, args, extra_flag in (
+            ("cli_no_cpu", ["--no-cpu-opencl"], {}),
+            ("cli_gpu_only", ["--gpu-only"], {}),
+            ("env_opt_out", [], {"COLAB_ENABLE_CPU_OPENCL": "0"}),
+        ):
+            with self.subTest(mode=mode):
+                res = self._run_bootstrap(args=args, extra_env=extra_flag)
+                self.assertEqual(res.returncode, 0, f"{mode} failed: {res.stderr}\n{res.stdout}")
+                self.assertIn("success", res.stdout.lower())
+
+    def test_cpu_opencl_fails_when_cpu_device_missing(self):
+        """By default and with opt-in compat flags, fail if no OpenCL CPU device is detected."""
+        self._create_mock("nvidia-smi", "echo 'Tesla T4, 535.104.05, 15360 MiB'")
+        self._create_mock("clinfo", self._mock_gpu_only_clinfo())
+
+        for mode, args, extra_flag in (
+            ("default", [], {}),
             ("cli", ["--with-cpu-opencl"], {}),
             ("env", [], {"COLAB_ENABLE_CPU_OPENCL": "1"}),
         ):
@@ -414,7 +390,7 @@ class TestColabBootstrap(unittest.TestCase):
                 self.assertIn("pocl-opencl-icd", output)
 
     def test_cpu_opencl_still_rejects_cpu_only_runtime(self):
-        """Even with --with-cpu-opencl or COLAB_ENABLE_CPU_OPENCL=1, reject CPU-only OpenCL."""
+        """Default, opt-in, and GPU-only opt-out modes all reject CPU-only OpenCL."""
         self._create_mock("nvidia-smi", "echo 'Tesla T4, 535.104.05, 15360 MiB'")
         mock_cpu_only_clinfo = (
             "if [[ \"${1:-}\" == \"-l\" ]]; then\n"
@@ -429,8 +405,12 @@ class TestColabBootstrap(unittest.TestCase):
         self._create_mock("clinfo", mock_cpu_only_clinfo)
 
         for mode, args, extra_flag in (
+            ("default", [], {}),
             ("cli", ["--with-cpu-opencl"], {}),
             ("env", [], {"COLAB_ENABLE_CPU_OPENCL": "1"}),
+            ("cli_no_cpu", ["--no-cpu-opencl"], {}),
+            ("cli_gpu_only", ["--gpu-only"], {}),
+            ("env_opt_out", [], {"COLAB_ENABLE_CPU_OPENCL": "0"}),
         ):
             with self.subTest(mode=mode):
                 res = self._run_bootstrap(args=args, extra_env=extra_flag)
@@ -439,11 +419,12 @@ class TestColabBootstrap(unittest.TestCase):
                 self.assertIn("gpu", output)
 
     def test_cpu_opencl_succeeds_with_gpu_and_cpu_devices(self):
-        """With --with-cpu-opencl or COLAB_ENABLE_CPU_OPENCL=1, GPU+CPU OpenCL succeeds."""
+        """By default and with compat flags, GPU+CPU OpenCL succeeds."""
         self._create_mock("nvidia-smi", "echo 'Tesla T4, 535.104.05, 15360 MiB'")
         self._create_mock("clinfo", self._mock_heterogeneous_clinfo())
 
         for mode, args, extra_flag in (
+            ("default", [], {}),
             ("cli", ["--with-cpu-opencl"], {}),
             ("env", [], {"COLAB_ENABLE_CPU_OPENCL": "1"}),
         ):
@@ -499,15 +480,175 @@ class TestColabBootstrap(unittest.TestCase):
         self.assertIn("gpu + cpu", res.stdout.lower())
 
     def test_help_and_unknown_flag(self):
-        """--help prints usage including --with-cpu-opencl; unknown options fail."""
+        """--help prints usage including CPU OpenCL opt-out and qsub shim options; unknown options fail."""
         help_res = self._run_bootstrap(args=["--help"])
         self.assertEqual(help_res.returncode, 0, f"--help failed: {help_res.stderr}")
-        self.assertIn("--with-cpu-opencl", help_res.stdout)
-        self.assertIn("COLAB_ENABLE_CPU_OPENCL", help_res.stdout)
+        for expected in (
+            "--no-cpu-opencl",
+            "--gpu-only",
+            "--with-cpu-opencl",
+            "COLAB_ENABLE_CPU_OPENCL",
+            "QSUB_SHIM_DIR",
+            "BOOTSTRAP_SKIP_QSUB_SHIM",
+        ):
+            self.assertIn(expected, help_res.stdout)
 
         bad_res = self._run_bootstrap(args=["--unknown-flag"])
         self.assertNotEqual(bad_res.returncode, 0)
         self.assertIn("unknown option", (bad_res.stderr + bad_res.stdout).lower())
+
+    def test_qsub_shim_installed_and_delegates_to_local_runner(self):
+        """Installs executable qsub shim in QSUB_SHIM_DIR and delegates -v/-N/.pbs to qsub_local.sh."""
+        self._create_mock("nvidia-smi", "echo 'Tesla T4, 535.104.05, 15360 MiB'")
+        self._create_mock("clinfo", self._mock_heterogeneous_clinfo())
+
+        shim_dir = os.path.join(self.temp_dir.name, "nested", "shim_bin")
+        res = self._run_bootstrap(extra_env={"QSUB_SHIM_DIR": shim_dir})
+        self.assertEqual(res.returncode, 0, f"Bootstrap failed: {res.stderr}\n{res.stdout}")
+
+        shim_path = os.path.join(shim_dir, "qsub")
+        self.assertTrue(os.path.isfile(shim_path), f"Expected qsub shim at {shim_path}")
+        self.assertTrue(os.access(shim_path, os.X_OK), f"Expected {shim_path} to be executable")
+
+        expected_runner = os.path.join(REPO_ROOT, "scripts", "pbs", "qsub_local.sh")
+        self.assertIn(shim_path, res.stdout)
+        self.assertIn(expected_runner, res.stdout)
+
+        mpirun_log = os.path.join(self.temp_dir.name, "mpirun.log")
+        self._create_mock(
+            "mpirun",
+            f"echo \"$*\" >> '{mpirun_log}'\n"
+            "echo \"FAKE_MPIRUN_OUT=$*\"",
+        )
+
+        pbs_script = os.path.join(self.temp_dir.name, "sample_job.pbs")
+        with open(pbs_script, "w", encoding="utf-8") as f:
+            f.write(
+                "#!/usr/bin/env bash\n"
+                "#PBS -N default_name\n"
+                "#PBS -l select=1:ncpus=2\n"
+                "echo \"JOBNAME=${PBS_JOBNAME}\"\n"
+                "echo \"GREETING=${GREETING}\"\n"
+                "echo \"COUNT=${COUNT}\"\n"
+                "${LAUNCHER} ./bin/demo --flag\n"
+            )
+
+        workdir = os.path.join(self.temp_dir.name, "pbs_workdir")
+        os.makedirs(workdir, exist_ok=True)
+        env = os.environ.copy()
+        env["PATH"] = f"{shim_dir}:{self.mock_bin}:{env['PATH']}"
+
+        job_res = subprocess.run(
+            ["qsub", "-N", "shim_job", "-v", "GREETING=hello,COUNT=42", pbs_script],
+            cwd=workdir,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(job_res.returncode, 0, f"qsub shim failed: {job_res.stderr}\n{job_res.stdout}")
+        self.assertIn("JOBNAME=shim_job", job_res.stdout)
+        self.assertIn("GREETING=hello", job_res.stdout)
+        self.assertIn("COUNT=42", job_res.stdout)
+        self.assertIn("FAKE_MPIRUN_OUT=", job_res.stdout)
+        self.assertTrue(os.path.isfile(mpirun_log), "fake mpirun was not invoked via qsub shim")
+        with open(mpirun_log, "r", encoding="utf-8") as f:
+            self.assertIn("./bin/demo --flag", f.read())
+
+    def test_qsub_shim_skipped_when_env_set(self):
+        """BOOTSTRAP_SKIP_QSUB_SHIM=1 skips creating the qsub shim cleanly."""
+        self._create_mock("nvidia-smi", "echo 'Tesla T4, 535.104.05, 15360 MiB'")
+        self._create_mock("clinfo", self._mock_heterogeneous_clinfo())
+
+        shim_dir = os.path.join(self.temp_dir.name, "skipped_shim_bin")
+        res = self._run_bootstrap(
+            extra_env={
+                "QSUB_SHIM_DIR": shim_dir,
+                "BOOTSTRAP_SKIP_QSUB_SHIM": "1",
+            }
+        )
+        self.assertEqual(res.returncode, 0, f"Bootstrap failed: {res.stderr}\n{res.stdout}")
+        self.assertFalse(os.path.exists(os.path.join(shim_dir, "qsub")))
+
+    def test_qsub_shim_fails_when_local_runner_missing(self):
+        """Fails clearly when scripts/pbs/qsub_local.sh does not exist next to bootstrap.sh."""
+        self._create_mock("nvidia-smi", "echo 'Tesla T4, 535.104.05, 15360 MiB'")
+        self._create_mock("clinfo", self._mock_heterogeneous_clinfo())
+
+        fake_repo = os.path.join(self.temp_dir.name, "fake_repo")
+        fake_colab = os.path.join(fake_repo, "colab")
+        os.makedirs(fake_colab, exist_ok=True)
+        copied_bootstrap = os.path.join(fake_colab, "bootstrap.sh")
+        shutil.copy2(BOOTSTRAP_PATH, copied_bootstrap)
+
+        shim_dir = os.path.join(self.temp_dir.name, "missing_runner_shim")
+        env = os.environ.copy()
+        env["BOOTSTRAP_SKIP_APT"] = "1"
+        env["PATH"] = f"{self.mock_bin}:{env['PATH']}"
+        env["HOME"] = os.path.join(self.temp_dir.name, "home_missing")
+        env["ENV_FILE"] = os.path.join(self.temp_dir.name, "env_missing")
+        env["OPENMPI_PROFILE_DIR"] = os.path.join(self.temp_dir.name, "prof_missing")
+        env["OPENCL_VENDOR_DIR"] = os.path.join(self.temp_dir.name, "vendors_missing")
+        env["QSUB_SHIM_DIR"] = shim_dir
+        os.makedirs(env["HOME"], exist_ok=True)
+        os.makedirs(env["OPENMPI_PROFILE_DIR"], exist_ok=True)
+        os.makedirs(env["OPENCL_VENDOR_DIR"], exist_ok=True)
+
+        res = subprocess.run(
+            ["bash", copied_bootstrap],
+            cwd=fake_repo,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("qsub_local.sh", (res.stderr + res.stdout))
+        self.assertFalse(os.path.exists(os.path.join(shim_dir, "qsub")))
+
+    def test_qsub_shim_handles_spaces_in_repo_path(self):
+        """Shim quotes runner path safely when repository directory contains spaces."""
+        self._create_mock("nvidia-smi", "echo 'Tesla T4, 535.104.05, 15360 MiB'")
+        self._create_mock("clinfo", self._mock_heterogeneous_clinfo())
+
+        spaced_repo = os.path.join(self.temp_dir.name, "repo with spaces")
+        spaced_colab = os.path.join(spaced_repo, "colab")
+        spaced_pbs = os.path.join(spaced_repo, "scripts", "pbs")
+        os.makedirs(spaced_colab, exist_ok=True)
+        os.makedirs(spaced_pbs, exist_ok=True)
+        copied_bootstrap = os.path.join(spaced_colab, "bootstrap.sh")
+        copied_runner = os.path.join(spaced_pbs, "qsub_local.sh")
+        shutil.copy2(BOOTSTRAP_PATH, copied_bootstrap)
+        shutil.copy2(os.path.join(REPO_ROOT, "scripts", "pbs", "qsub_local.sh"), copied_runner)
+
+        shim_dir = os.path.join(self.temp_dir.name, "shim dir with spaces")
+        env = os.environ.copy()
+        env["BOOTSTRAP_SKIP_APT"] = "1"
+        env["PATH"] = f"{self.mock_bin}:{env['PATH']}"
+        env["HOME"] = os.path.join(self.temp_dir.name, "home_spaces")
+        env["ENV_FILE"] = os.path.join(self.temp_dir.name, "env_spaces")
+        env["OPENMPI_PROFILE_DIR"] = os.path.join(self.temp_dir.name, "prof_spaces")
+        env["OPENCL_VENDOR_DIR"] = os.path.join(self.temp_dir.name, "vendors_spaces")
+        env["QSUB_SHIM_DIR"] = shim_dir
+        os.makedirs(env["HOME"], exist_ok=True)
+        os.makedirs(env["OPENMPI_PROFILE_DIR"], exist_ok=True)
+        os.makedirs(env["OPENCL_VENDOR_DIR"], exist_ok=True)
+
+        res = subprocess.run(
+            ["bash", copied_bootstrap],
+            cwd=spaced_repo,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(res.returncode, 0, f"Bootstrap failed: {res.stderr}\n{res.stdout}")
+
+        shim_path = os.path.join(shim_dir, "qsub")
+        help_res = subprocess.run(
+            [shim_path, "--help"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(help_res.returncode, 0, f"Spaced shim failed: {help_res.stderr}\n{help_res.stdout}")
+        self.assertIn("qsub_local.sh", help_res.stdout)
 
 
 if __name__ == "__main__":
