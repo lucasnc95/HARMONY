@@ -15,7 +15,8 @@ This is a single-context repository (`GLOSSARY.md` + `docs/adr/` at the repo roo
 ### Runtime layout & core freeze
 
 - Public runtime API headers live under `include/harmony/` (`namespace harmony`) and implementation sources under `src/`, compiled into `lib/libharmony.a`, `bin/`, and `tests/bin/` via `./build.sh all`.
-- Layer 2 evaluation and validation harnesses (`scripts/pbs/job_harmony_super.pbs`, `benchmarks/`, `colab/`) MUST NOT modify any files under `include/harmony/` or `src/`; `tests/check_invariants.sh` enforces their content against `tests/core_freeze_manifest.json`, independent of Git history.
+- Layer 2 evaluation and validation harnesses (`scripts/pbs/`, `benchmarks/`, `colab/`) MUST NOT modify any files under `include/harmony/` or `src/`; `tests/check_invariants.sh` enforces their content against `tests/core_freeze_manifest.json`, independent of Git history.
+- Unified PBS execution on single-node GPU hosts (including Google Colab) runs unmodified `scripts/pbs/*.pbs` jobs via the Local PBS Runner (`scripts/pbs/qsub_local.sh`, bootstrapped by `colab/bootstrap.sh` and `colab/harmony_colab.ipynb`); see `docs/adr/0004-unified-pbs-execution-via-local-runner.md`. `colab/runs_l4_s1/` preserves historical L4 Session 1 evidence.
 
 ### Coding standards & review
 
