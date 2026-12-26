@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Unit and integration tests for the PBS Super Job script (job_harmony_super.pbs).
+Unit and integration tests for the PBS Super Job script (scripts/pbs/job_harmony_super.pbs).
 Verifies:
   - Bash syntax validity (bash -n)
   - Required PBS directives (name, output, walltime, vnodes chunks, place)
@@ -25,7 +25,7 @@ import time
 import unittest
 
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-JOB_SCRIPT_PATH = os.path.join(ROOT_DIR, "job_harmony_super.pbs")
+JOB_SCRIPT_PATH = os.path.join(ROOT_DIR, "scripts", "pbs", "job_harmony_super.pbs")
 MOCK_LAUNCHER_PATH = os.path.join(ROOT_DIR, "tests", "mock_cluster_launcher.py")
 BENCHMARK_COMMON_HPP = os.path.join(ROOT_DIR, "benchmarks", "benchmark_common.hpp")
 KNEIGHBOR_CPP_PATH = os.path.join(ROOT_DIR, "benchmarks", "kneighbor.cpp")
@@ -36,8 +36,9 @@ class TestSuperJobScriptDirectivesAndSyntax(unittest.TestCase):
     """Verifies static properties of job_harmony_super.pbs."""
 
     def test_file_exists(self):
-        """job_harmony_super.pbs must exist at repository root."""
-        self.assertTrue(os.path.isfile(JOB_SCRIPT_PATH), f"Expected {JOB_SCRIPT_PATH} at repo root")
+        """scripts/pbs/job_harmony_super.pbs must exist and root copy must not."""
+        self.assertTrue(os.path.isfile(JOB_SCRIPT_PATH), f"Expected {JOB_SCRIPT_PATH}")
+        self.assertFalse(os.path.exists(os.path.join(ROOT_DIR, "job_harmony_super.pbs")))
 
     def test_bash_syntax(self):
         """job_harmony_super.pbs must have valid bash syntax."""
@@ -75,6 +76,8 @@ class TestSuperJobScriptDirectivesAndSyntax(unittest.TestCase):
         self.assertIn("gnu13/13.2.0", content)
         self.assertIn("openmpi5/5.0.5", content)
         self.assertIn("prun/2.2", content)
+        self.assertIn('MODULES="${MODULES-gnu13/13.2.0 openmpi5/5.0.5 prun/2.2}"', content)
+        self.assertIn("OUT_DIR:-", content)
 
     def test_analyzer_invocation_not_masked(self):
         """job_harmony_super.pbs must not mask analyze_super_matrix.py with || true."""
@@ -308,6 +311,113 @@ class TestSuperJobExecution(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
         expected_out = os.path.join(self.temp_dir, "results", "variance_run_12345.headnode")
         self.assertTrue(os.path.isfile(os.path.join(expected_out, "SUPER_JOB_REPORT.md")))
+
+    def test_empty_modules_skips_module_load_and_unset_uses_defaults(self):
+        """Explicit MODULES='' must skip module loading; unset MODULES loads cluster defaults."""
+        self._create_prebuilt_binaries()
+        shutil.copytree(os.path.join(ROOT_DIR, "benchmarks"), os.path.join(self.temp_dir, "benchmarks"))
+        module_log = os.path.join(self.temp_dir, "module.log")
+        with open(self.mock_module, "w", encoding="utf-8") as f:
+            f.write(f'#!/bin/sh\necho "$*" >> "{module_log}"\nexit 0\n')
+        os.chmod(self.mock_module, 0o755)
+
+        proc_empty = self._run_job_script({
+            "MODULES": "",
+            "BENCH_SEEDS": "42",
+            "BENCH_ITERATIONS": "5",
+        })
+        self.assertEqual(proc_empty.returncode, 0, proc_empty.stdout + "\n" + proc_empty.stderr)
+        if os.path.exists(module_log):
+            with open(module_log, encoding="utf-8") as f:
+                logged = f.read()
+            self.assertNotIn("load ", logged, f"Expected no module load when MODULES='', got: {logged}")
+
+        unset_env = self.env.copy()
+        unset_env.pop("MODULES", None)
+        unset_env["BENCH_SEEDS"] = "42"
+        unset_env["BENCH_ITERATIONS"] = "5"
+        proc_unset = self._run_job_script(unset_env, env_override=True)
+        self.assertEqual(proc_unset.returncode, 0, proc_unset.stdout + "\n" + proc_unset.stderr)
+        combined = proc_unset.stdout + proc_unset.stderr
+        if os.path.exists(module_log):
+            with open(module_log, encoding="utf-8") as f:
+                logged = f.read()
+            self.assertIn("load gnu13/13.2.0 openmpi5/5.0.5 prun/2.2", logged)
+        else:
+            self.assertIn("gnu13/13.2.0", combined)
+
+    def test_out_dir_overrides_output_directory(self):
+        """OUT_DIR must override default results/variance_run_<jobid>."""
+        self._create_prebuilt_binaries()
+        shutil.copytree(os.path.join(ROOT_DIR, "benchmarks"), os.path.join(self.temp_dir, "benchmarks"))
+        custom_out = os.path.join(self.temp_dir, "custom_super_out")
+        proc = self._run_job_script({
+            "OUT_DIR": custom_out,
+            "BENCH_SEEDS": "42",
+            "BENCH_ITERATIONS": "5",
+        })
+        self.assertEqual(proc.returncode, 0, proc.stdout + "\n" + proc.stderr)
+        self.assertTrue(os.path.isfile(os.path.join(custom_out, "SUPER_JOB_REPORT.md")))
+        default_out = os.path.join(self.temp_dir, "results", "variance_run_12345.headnode")
+        self.assertFalse(os.path.exists(default_out))
+
+    def test_qsub_local_execution_with_mock_mpirun(self):
+        """scripts/pbs/job_harmony_super.pbs must execute end-to-end via scripts/pbs/qsub_local.sh."""
+        self._create_prebuilt_binaries()
+        shutil.copytree(os.path.join(ROOT_DIR, "benchmarks"), os.path.join(self.temp_dir, "benchmarks"))
+        local_job = os.path.join(self.temp_dir, "scripts", "pbs", "job_harmony_super.pbs")
+        shutil.copy2(JOB_SCRIPT_PATH, local_job)
+
+        mock_mpirun = os.path.join(self.mock_bin_dir, "mpirun")
+        mpirun_log = os.path.join(self.temp_dir, "mpirun.log")
+        with open(mock_mpirun, "w", encoding="utf-8") as f:
+            f.write(
+                f'#!/bin/sh\n'
+                f'echo "$*" >> "{mpirun_log}"\n'
+                f'while [ $# -gt 0 ]; do\n'
+                f'  case "$1" in\n'
+                f'    --allow-run-as-root|--oversubscribe) shift ;;\n'
+                f'    -np|-n) shift 2 ;;\n'
+                f'    *) break ;;\n'
+                f'  esac\n'
+                f'done\n'
+                f'exec python3 "{MOCK_LAUNCHER_PATH}" "$@"\n'
+            )
+        os.chmod(mock_mpirun, 0o755)
+
+        module_log = os.path.join(self.temp_dir, "module_qsub.log")
+        with open(self.mock_module, "w", encoding="utf-8") as f:
+            f.write(f'#!/bin/sh\necho "$*" >> "{module_log}"\nexit 0\n')
+        os.chmod(self.mock_module, 0o755)
+
+        custom_out = os.path.join(self.temp_dir, "qsub_super_out")
+        qsub_env = os.environ.copy()
+        qsub_env["PATH"] = f"{self.mock_bin_dir}:{qsub_env.get('PATH', '')}"
+        qsub_env["HARMONY_ROOT"] = self.temp_dir
+        qsub_env.pop("LAUNCHER", None)
+        qsub_env.pop("MODULES", None)
+        proc = subprocess.run(
+            [
+                "bash",
+                os.path.join(self.temp_dir, "scripts", "pbs", "qsub_local.sh"),
+                "-v",
+                f"OUT_DIR={custom_out},BENCH_SEEDS=42,BENCH_ITERATIONS=5",
+                local_job,
+            ],
+            cwd=self.temp_dir,
+            env=qsub_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + "\n" + proc.stderr)
+        self.assertTrue(os.path.isfile(os.path.join(custom_out, "SUPER_JOB_REPORT.md")))
+        if os.path.exists(module_log):
+            with open(module_log, encoding="utf-8") as f:
+                self.assertNotIn("load ", f.read())
+        with open(mpirun_log, encoding="utf-8") as f:
+            self.assertIn("-np 2", f.read())
 
 
 class TestBenchmarkNumericalVerification(unittest.TestCase):

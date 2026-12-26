@@ -59,8 +59,8 @@ examples/                  standalone applications, each with its own build.sh
   run_checks.sh          builds and checks every example
 tests/                     C++ unit/preflight tests (tests/bin/test_*), Python harnesses, and check_invariants.sh
 docs/adr/                  Architectural Decision Records (HPC execution & Pre-Cluster Validation)
-job_harmony_erad_hwtopolb.pbs  focused ERAD vs. HWTOPOLB PBS job
-job_harmony_balance_modes.pbs  focused balance-mode PBS job
+scripts/pbs/job_harmony_erad_hwtopolb.pbs  focused ERAD vs. HWTOPOLB PBS job
+scripts/pbs/job_harmony_balance_modes.pbs  focused balance-mode PBS job
 GLOSSARY.md                domain ubiquitous language and prohibited synonyms
 CODING_STANDARDS.md        frozen core invariants, artifact names, and review standards
 ```
@@ -1045,7 +1045,7 @@ Run Pre-Cluster Validation in two ways:
 
 ### Super Job Variance Investigation Workflow
 
-To evaluate multi-GPU load-balancing variance (`erad` vs. `hwtopolb`) on the HPC cluster while keeping the core runtime (`include/harmony/` and `src/`) frozen against `tests/core_freeze_manifest.json`, HARMONY provides a single-allocation PBS Super Job (`job_harmony_super.pbs`). It runs Preflight Verification, an untimed warm-up, a 5-repetition Rotated Matrix, an isolated A/B/A Test for seed 123, and multi-node GPU telemetry.
+To evaluate multi-GPU load-balancing variance (`erad` vs. `hwtopolb`) on the HPC cluster while keeping the core runtime (`include/harmony/` and `src/`) frozen against `tests/core_freeze_manifest.json`, HARMONY provides a single-allocation PBS Super Job (`scripts/pbs/job_harmony_super.pbs`). It runs Preflight Verification, an untimed warm-up, a 5-repetition Rotated Matrix, an isolated A/B/A Test for seed 123, and multi-node GPU telemetry.
 
 1. **Pre-build on frontend** (compute-node compilation is strictly forbidden):
    ```bash
@@ -1053,7 +1053,7 @@ To evaluate multi-GPU load-balancing variance (`erad` vs. `hwtopolb`) on the HPC
    ```
 2. **Submit Super Job**:
    ```bash
-   qsub job_harmony_super.pbs
+   qsub scripts/pbs/job_harmony_super.pbs
    ```
 3. **Monitor job**:
    ```bash
@@ -1078,12 +1078,12 @@ Build the precompiled binaries on the frontend before submitting focused PBS ben
 
 ```bash
 ./build.sh all
-qsub job_harmony_erad_hwtopolb.pbs
-qsub job_harmony_balance_modes.pbs
+qsub scripts/pbs/job_harmony_erad_hwtopolb.pbs
+qsub scripts/pbs/job_harmony_balance_modes.pbs
 ```
 
-`job_harmony_erad_hwtopolb.pbs` compares ERAD and HWTOPOLB on `kneighbor` and
-`leanmd`. `job_harmony_balance_modes.pbs` compares `off`, static/dynamic
+`scripts/pbs/job_harmony_erad_hwtopolb.pbs` compares ERAD and HWTOPOLB on `kneighbor` and
+`leanmd`. `scripts/pbs/job_harmony_balance_modes.pbs` compares `off`, static/dynamic
 threshold, static/dynamic profiled, and adaptive balancing on `his`, `ocean`,
 `lu`, `map`, and `cardiac`.
 
@@ -1092,10 +1092,10 @@ Both jobs keep the standard runner execution defaults (`BENCH_ITERATIONS=100`,
 `medium` first (`3` measured repetitions, `N=1000000` for `kneighbor`/`leanmd`)
 followed by `large` (`2` measured repetitions, `N=2000000` for
 `kneighbor`/`leanmd`), excluding the untimed warm-up, across `-np 2, 4, 8`.
-`job_harmony_erad_hwtopolb.pbs` requests `walltime=02:00:00` and
-`job_harmony_balance_modes.pbs` requests `walltime=06:00:00`.
+`scripts/pbs/job_harmony_erad_hwtopolb.pbs` requests `walltime=02:00:00` and
+`scripts/pbs/job_harmony_balance_modes.pbs` requests `walltime=06:00:00`.
 `BENCH_STATS_INTERVAL` applies to the example workloads in
-`job_harmony_balance_modes.pbs` (`kneighbor` and `leanmd` do not take
+`scripts/pbs/job_harmony_balance_modes.pbs` (`kneighbor` and `leanmd` do not take
 `--stats-interval`); `cardiac` runs by simulated time (`--time` preset from
 each scale) rather than `--iterations`. `benchmarks/run_super_matrix.sh` keeps
 its own default `--stats-interval 1`.
