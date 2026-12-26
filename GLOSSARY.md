@@ -29,5 +29,9 @@ The immutable raw CSVs, logs, and metadata recorded from the initial cluster run
 _Avoid_: Legacy logs, old runs
 
 **Pre-Cluster Validation**:
-An optional verification run in a single-node virtualized GPU environment (such as Google Colab) to validate C++ toolchain compilation, OpenCL runtime discovery, and MPI halo exchange prior to PBS batch submission on the HPC cluster.
+An optional verification run in a single-node GPU environment (such as Google Colab or a local Linux workstation) that executes the repository's PBS batch jobs via the Local PBS Runner prior to HPC cluster submission.
 _Avoid_: Cloud cluster, Colab benchmark, production run
+
+**Local PBS Runner**:
+A lightweight local execution layer that interprets PBS directives and sets up a synthetic single-host PBS environment so cluster `.pbs` jobs run unmodified without a PBS batch scheduler daemon.
+_Avoid_: Colab runner, fake PBS, cluster emulator

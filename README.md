@@ -49,7 +49,7 @@ tools/migration_profiler/  measures the migration cost (profiled policies)
 tools/harmony_plot.py  profiler graphs of a run from its execution report (gnuplot)
 tools/topo_probe/          measures PCIe and MPI latency/bandwidth (JSON output)
 benchmarks/                kNeighbor, LeanMD, benchmark matrix runner, telemetry probe, and analyzer
-colab/                     optional Google Colab Pre-Cluster Validation scripts and notebook
+colab/                     optional Google Colab bootstrap, notebook (ADR-0004), and preserved runs_l4_s1/ data
 examples/                  standalone applications, each with its own build.sh
   quickstart_stencil1d/  minimal example, checked against the CPU
   multi_kernel/          three kernels per step, checked against the CPU
@@ -59,8 +59,8 @@ examples/                  standalone applications, each with its own build.sh
   run_checks.sh          builds and checks every example
 tests/                     C++ unit/preflight tests (tests/bin/test_*), Python harnesses, and check_invariants.sh
 docs/adr/                  Architectural Decision Records (HPC execution & Pre-Cluster Validation)
-job_harmony_erad_hwtopolb.pbs  focused ERAD vs. HWTOPOLB PBS job
-job_harmony_balance_modes.pbs  focused balance-mode PBS job
+scripts/pbs/job_harmony_erad_hwtopolb.pbs  focused ERAD vs. HWTOPOLB PBS job
+scripts/pbs/job_harmony_balance_modes.pbs  focused balance-mode PBS job
 GLOSSARY.md                domain ubiquitous language and prohibited synonyms
 CODING_STANDARDS.md        frozen core invariants, artifact names, and review standards
 ```
@@ -1029,23 +1029,23 @@ bash tests/check_invariants.sh
 
 ### Pre-Cluster Validation on Google Colab (Optional)
 
-For developers without local access to a physical OpenCL-compatible GPU, HARMONY provides an optional **Pre-Cluster Validation** testbed on Google Colab. This workflow validates C++17 compilation via `./build.sh`, OpenCL GPU device discovery, multi-rank MPI asynchronous halo exchange, and finite numerical outputs (`std::isfinite` checks) before submitting jobs to the HPC cluster PBS queue.
+For developers without local access to a physical OpenCL-compatible GPU, HARMONY provides an optional **Pre-Cluster Validation** workflow on Google Colab (or any single-node Linux GPU workstation). It runs the repository's unmodified `scripts/pbs/*.pbs` batch jobs through the **Local PBS Runner** (`scripts/pbs/qsub_local.sh`) after the standard `./build.sh all` build, verifying C++17 compilation, OpenCL GPU+CPU discovery, and operational parity before HPC cluster submission (see [ADR-0004](docs/adr/0004-unified-pbs-execution-via-local-runner.md), which supersedes [ADR-0002](docs/adr/0002-colab-pre-cluster-validation.md)).
 
-> **Operational Boundary**: Google Colab runs on a single-node virtualized GPU with MPI ranks oversubscribed on one GPU. It validates functional correctness and fail-fast toolchain readiness, and **cannot substitute multi-node cluster benchmark measurements, interconnect latency evaluations, or speedup claims** (see [ADR-0001](docs/adr/0001-non-invasive-pbs-super-job.md) and [ADR-0002](docs/adr/0002-colab-pre-cluster-validation.md)).
+> **Operational Boundary**: Google Colab executes on a single-node virtualized GPU with MPI ranks oversubscribed on one host. It validates functional correctness and operational parity, and **cannot substitute multi-node cluster benchmark measurements, interconnect latency evaluations, or speedup claims** (see [ADR-0001](docs/adr/0001-non-invasive-pbs-super-job.md) and [ADR-0004](docs/adr/0004-unified-pbs-execution-via-local-runner.md)).
 
 Run Pre-Cluster Validation in two ways:
 
-1. **Interactive Notebook (1-click)**:
-   Open [`colab/harmony_colab.ipynb`](colab/harmony_colab.ipynb) via the Colab badge at the top of this README, select a GPU runtime (`Runtime -> Change runtime type -> T4 GPU`), and run the cells sequentially.
-2. **Modular CLI Scripts**:
-   - `bash colab/bootstrap.sh [--with-cpu-opencl]`: Provisions Open MPI, OpenCL headers, ICD loader, and `clinfo`, and verifies an OpenCL GPU via `nvidia-smi` and `clinfo` (rejecting CPU-only fallback). Pass `--with-cpu-opencl` (or `COLAB_ENABLE_CPU_OPENCL=1`) to also install and verify an OpenCL CPU ICD (`pocl-opencl-icd`) for heterogeneous GPU+CPU runs.
-   - `bash colab/build.sh [--all]`: Compiles `lib/libharmony.a`, `bin/topo_probe`, `bin/kneighbor`, `bin/leanmd`, and `tests/bin/test_*` via `./build.sh lib tools benchmarks tests`. Pass `--all` (or `COLAB_BUILD_ALL=1`) to run the unified `./build.sh all` target including the scientific examples.
-   - `bash colab/run_validation.sh`: Executes the 3-phase validation suite (Phase 1 R1-R5 unit tests, Phase 2 1- and 2-rank `tests/bin/test_async_halo_opencl`, Phase 3 short `bin/kneighbor` and `bin/leanmd` runs under `erad` and `hwtopolb`), writing logs and `colab_status.json`.
-   - `bash colab/run_comparative_benchmarks.sh`: Runs scaled-for-Colab comparative baseline-vs-`adaptive` Pre-Cluster Validation across the scientific examples (`his`, `ocean`, `lu`, `map`, `cardiac`) plus `kneighbor` and `leanmd` using untimed warm-ups and paired Unprofiled Repetitions (Rotated Matrix or policy A/B/A Test), with optional `--baseline-ref` A/B worktree comparison; writes `comparative_summary.csv` and `comparative_summary.json`.
+1. **Interactive Notebook**:
+   Open [`colab/harmony_colab.ipynb`](colab/harmony_colab.ipynb) via the Colab badge at the top of this README, select a GPU runtime (e.g., L4 or T4 GPU), and run the 7 linear sections sequentially (clone/pull, bootstrap, `./build.sh all`, Google Drive `results` symlink, `qsub scripts/pbs/<job>.pbs`, and inspection via `scripts/pbs/paper_stats.sh` and `tools/harmony_plot.py`).
+2. **CLI via Local PBS Runner**:
+   - `bash colab/bootstrap.sh [--no-cpu-opencl]`: Installs Open MPI, OpenCL headers, ICD loader, `clinfo`, and OpenCL CPU (`pocl-opencl-icd`) alongside the physical NVIDIA OpenCL GPU by default (pass `--no-cpu-opencl`, `--gpu-only`, or `COLAB_ENABLE_CPU_OPENCL=0` for GPU-only), and registers a `qsub` shim on `PATH` delegating to `scripts/pbs/qsub_local.sh`.
+   - `./build.sh all`: Compiles `lib/libharmony.a`, `bin/*`, `examples/*/bin/*`, and `tests/bin/*`, matching the HPC cluster frontend build.
+   - `qsub [-v VAR=VAL,...] [-o results/<job>.log] scripts/pbs/<job>.pbs` (or `bash scripts/pbs/qsub_local.sh ...`): Executes any cluster PBS script (such as `paper_n1.pbs`, `adaptive_n1.pbs`, `job_harmony_super.pbs`, `job_harmony_erad_hwtopolb.pbs`, or `job_harmony_balance_modes.pbs`) synchronously on a single host with `ONE_RANK_PER_NODE=0`, `MODULES=""`, and `tee` log streaming.
+   - Preserved historical L4 Session 1 outputs remain under `colab/runs_l4_s1/`.
 
 ### Super Job Variance Investigation Workflow
 
-To evaluate multi-GPU load-balancing variance (`erad` vs. `hwtopolb`) on the HPC cluster while keeping the core runtime (`include/harmony/` and `src/`) frozen against `tests/core_freeze_manifest.json`, HARMONY provides a single-allocation PBS Super Job (`job_harmony_super.pbs`). It runs Preflight Verification, an untimed warm-up, a 5-repetition Rotated Matrix, an isolated A/B/A Test for seed 123, and multi-node GPU telemetry.
+To evaluate multi-GPU load-balancing variance (`erad` vs. `hwtopolb`) on the HPC cluster while keeping the core runtime (`include/harmony/` and `src/`) frozen against `tests/core_freeze_manifest.json`, HARMONY provides a single-allocation PBS Super Job (`scripts/pbs/job_harmony_super.pbs`). It runs Preflight Verification, an untimed warm-up, a 5-repetition Rotated Matrix, an isolated A/B/A Test for seed 123, and multi-node GPU telemetry.
 
 1. **Pre-build on frontend** (compute-node compilation is strictly forbidden):
    ```bash
@@ -1053,7 +1053,7 @@ To evaluate multi-GPU load-balancing variance (`erad` vs. `hwtopolb`) on the HPC
    ```
 2. **Submit Super Job**:
    ```bash
-   qsub job_harmony_super.pbs
+   qsub scripts/pbs/job_harmony_super.pbs
    ```
 3. **Monitor job**:
    ```bash
@@ -1078,12 +1078,12 @@ Build the precompiled binaries on the frontend before submitting focused PBS ben
 
 ```bash
 ./build.sh all
-qsub job_harmony_erad_hwtopolb.pbs
-qsub job_harmony_balance_modes.pbs
+qsub scripts/pbs/job_harmony_erad_hwtopolb.pbs
+qsub scripts/pbs/job_harmony_balance_modes.pbs
 ```
 
-`job_harmony_erad_hwtopolb.pbs` compares ERAD and HWTOPOLB on `kneighbor` and
-`leanmd`. `job_harmony_balance_modes.pbs` compares `off`, static/dynamic
+`scripts/pbs/job_harmony_erad_hwtopolb.pbs` compares ERAD and HWTOPOLB on `kneighbor` and
+`leanmd`. `scripts/pbs/job_harmony_balance_modes.pbs` compares `off`, static/dynamic
 threshold, static/dynamic profiled, and adaptive balancing on `his`, `ocean`,
 `lu`, `map`, and `cardiac`.
 
@@ -1092,10 +1092,10 @@ Both jobs keep the standard runner execution defaults (`BENCH_ITERATIONS=100`,
 `medium` first (`3` measured repetitions, `N=1000000` for `kneighbor`/`leanmd`)
 followed by `large` (`2` measured repetitions, `N=2000000` for
 `kneighbor`/`leanmd`), excluding the untimed warm-up, across `-np 2, 4, 8`.
-`job_harmony_erad_hwtopolb.pbs` requests `walltime=02:00:00` and
-`job_harmony_balance_modes.pbs` requests `walltime=06:00:00`.
+`scripts/pbs/job_harmony_erad_hwtopolb.pbs` requests `walltime=02:00:00` and
+`scripts/pbs/job_harmony_balance_modes.pbs` requests `walltime=06:00:00`.
 `BENCH_STATS_INTERVAL` applies to the example workloads in
-`job_harmony_balance_modes.pbs` (`kneighbor` and `leanmd` do not take
+`scripts/pbs/job_harmony_balance_modes.pbs` (`kneighbor` and `leanmd` do not take
 `--stats-interval`); `cardiac` runs by simulated time (`--time` preset from
 each scale) rather than `--iterations`. `benchmarks/run_super_matrix.sh` keeps
 its own default `--stats-interval 1`.

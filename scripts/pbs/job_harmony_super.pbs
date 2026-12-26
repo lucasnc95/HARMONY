@@ -25,7 +25,7 @@ if [[ "$slot_count" -ne 2 ]]; then
 fi
 
 # LIMC / OpenHPC modules (never purge) and upstream PBS environment setup
-MODULES="${MODULES:-gnu13/13.2.0 openmpi5/5.0.5 prun/2.2}"
+MODULES="${MODULES-gnu13/13.2.0 openmpi5/5.0.5 prun/2.2}"
 LAUNCHER="${LAUNCHER:-prun}"
 # shellcheck disable=SC1091
 source "$HARMONY_ROOT/scripts/pbs/job_env.sh"
@@ -71,7 +71,7 @@ fi
 rank_prefix=(bash "$rank_wrapper" --)
 
 # 4. Output directory isolation
-output_dir="$HARMONY_ROOT/results/variance_run_${PBS_JOBID:-manual_$(date +%Y%m%d_%H%M%S)}"
+output_dir="${OUT_DIR:-$HARMONY_ROOT/results/variance_run_${PBS_JOBID:-manual_$(date +%Y%m%d_%H%M%S)}}"
 mkdir -p "$output_dir"
 echo "=== Output Directory: $output_dir ==="
 
@@ -143,15 +143,6 @@ fi
 bench_iterations="${BENCH_ITERATIONS:-100}"
 
 echo "=== Executing Super Matrix Benchmark ==="
-runner_extra_args=()
-[[ -n "${BENCH_BENCHMARKS:-}" ]] && runner_extra_args+=(--benchmarks "$BENCH_BENCHMARKS")
-[[ -n "${BENCH_POLICIES:-}" ]] && runner_extra_args+=(--policies "$BENCH_POLICIES")
-[[ -n "${BENCH_ALGOS:-}" ]] && runner_extra_args+=(--algos "$BENCH_ALGOS")
-[[ -n "${BENCH_REPETITIONS:-}" ]] && runner_extra_args+=(--repetitions "$BENCH_REPETITIONS")
-[[ -n "${BENCH_SCALE:-}" ]] && runner_extra_args+=(--scale "$BENCH_SCALE")
-[[ -n "${BENCH_EXAMPLES_DIR:-}" ]] && runner_extra_args+=(--examples-dir "$BENCH_EXAMPLES_DIR")
-[[ -n "${BENCH_REBALANCE_THRESHOLD:-}" ]] && runner_extra_args+=(--rebalance-threshold "$BENCH_REBALANCE_THRESHOLD")
-[[ -n "${BENCH_STATS_INTERVAL:-}" ]] && runner_extra_args+=(--stats-interval "$BENCH_STATS_INTERVAL")
 set +e
 bash "$HARMONY_ROOT/benchmarks/run_super_matrix.sh" \
     --bin-dir "$bin_dir" \
@@ -159,8 +150,7 @@ bash "$HARMONY_ROOT/benchmarks/run_super_matrix.sh" \
     --output-dir "$output_dir" \
     --iterations "$bench_iterations" \
     --launcher "$LAUNCHER" \
-    --skip-preflight \
-    "${runner_extra_args[@]}"
+    --skip-preflight
 runner_exit_code=$?
 set -e
 

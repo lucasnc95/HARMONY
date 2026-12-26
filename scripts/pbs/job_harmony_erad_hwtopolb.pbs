@@ -5,7 +5,7 @@
 # Note: kneighbor/leanmd do not accept --stats-interval.
 # Note: allocation shares 1 GPU per node across multiple ranks on -np 4 and -np 8
 #       (compute-3-6 requests mem=6gb for 3 ranks at -np 8).
-# Submit from the HARMONY directory: qsub job_harmony_erad_hwtopolb.pbs
+# Submit from the HARMONY directory: qsub scripts/pbs/job_harmony_erad_hwtopolb.pbs
 # Override scales, repetitions, or process counts with BENCH_SCALES / BENCH_REPETITIONS / BENCH_NPS.
 #PBS -N harmony_erad_hwtopolb
 #PBS -j oe
