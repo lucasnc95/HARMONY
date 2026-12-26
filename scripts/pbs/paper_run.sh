@@ -88,7 +88,7 @@ paper_config_args() {
 # paper_prepare: GPU check of every rank and migration profile of the scenario.
 paper_prepare() {
     echo "Rank check (CPUs, memory and GPUs of each rank):"
-    if ! run_mpi "$WRAPPER" --check-gpus -- true < /dev/null; then
+    if ! run_mpi bash "$WRAPPER" --check-gpus -- true < /dev/null; then
         echo "error: GPU check failed; no test was run" >&2
         exit 3
     fi
@@ -96,7 +96,7 @@ paper_prepare() {
     mkdir -p "$OUT_DIR/profiles"
     if [ ! -s "$PROFILE" ]; then
         echo "Migration profile: $PROFILE"
-        run_mpi "$WRAPPER" -- "$HARMONY_ROOT/bin/migration_profiler" "$PROFILE" \
+        run_mpi bash "$WRAPPER" -- "$HARMONY_ROOT/bin/migration_profiler" "$PROFILE" \
             < /dev/null > "$OUT_DIR/profiles/${SCENARIO}.log" 2>&1 \
             || echo "warning: migration profiler failed (see $OUT_DIR/profiles/${SCENARIO}.log)" >&2
     fi
@@ -145,7 +145,7 @@ paper_run() {
             [ "$MONITOR" = "1" ] && monitor_args=("--monitor=$dir/monitor_run${run}")
             # < /dev/null: the launcher would otherwise read this script's input.
             # shellcheck disable=SC2086
-            if run_mpi "$WRAPPER" ${monitor_args[@]+"${monitor_args[@]}"} -- \
+            if run_mpi bash "$WRAPPER" ${monitor_args[@]+"${monitor_args[@]}"} -- \
                 "$app" $problem $length_option --precision "$precision" $args $stats_args --halo-sync "$HALO_SYNC" \
                 --profiling-file "$PROFILE" --timing-file "$dir/timings.txt" \
                 --report-csv "$dir/report_run${run}.csv" \
