@@ -505,13 +505,23 @@ for ((i = 0; i < np; i++)); do
     printf 'localhost\n' >> "$tmp_nodefile"
 done
 
-# Export base PBS environment variables before applying -v overrides.
-export PBS_O_WORKDIR="${PBS_O_WORKDIR:-$(pwd)}"
-export PBS_JOBID="${PBS_JOBID:-local_$(date +%Y%m%d_%H%M%S)_$$}"
+# Track effective job environment separately from qsub_local.sh's own shell namespace.
+job_env_pbs_o_workdir="${PBS_O_WORKDIR:-$(pwd)}"
+job_env_pbs_jobid="${PBS_JOBID:-local_$(date +%Y%m%d_%H%M%S)_$$}"
+job_env_exports=(
+    "PBS_O_WORKDIR=$job_env_pbs_o_workdir"
+    "PBS_JOBID=$job_env_pbs_jobid"
+)
 
 saw_one_rank_per_node=0
 saw_modules=0
 saw_launcher=0
+
+is_exported_var() {
+    local decl
+    decl="$(declare -p "$1" 2>/dev/null || true)"
+    [[ "$decl" == declare\ -*x*\ * ]]
+}
 
 apply_v_list() {
     local rest="$1"
@@ -533,8 +543,10 @@ apply_v_list() {
                 if ! [[ "$key" =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]]; then
                     die "invalid variable name '$key' in -v"
                 fi
-                export "$key=$val"
+                job_env_exports+=("$key=$val")
                 case "$key" in
+                    PBS_O_WORKDIR) job_env_pbs_o_workdir="$val" ;;
+                    PBS_JOBID) job_env_pbs_jobid="$val" ;;
                     ONE_RANK_PER_NODE) saw_one_rank_per_node=1 ;;
                     MODULES) saw_modules=1 ;;
                     LAUNCHER) saw_launcher=1 ;;
@@ -544,8 +556,7 @@ apply_v_list() {
                 if ! [[ "$key" =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]]; then
                     die "invalid variable name '$key' in -v"
                 fi
-                if [ -n "${!key+x}" ]; then
-                    export "$key"
+                if is_exported_var "$key"; then
                     case "$key" in
                         ONE_RANK_PER_NODE) saw_one_rank_per_node=1 ;;
                         MODULES) saw_modules=1 ;;
@@ -565,24 +576,25 @@ for v_arg in "${cli_v_args[@]+"${cli_v_args[@]}"}"; do
     apply_v_list "$v_arg"
 done
 
-export PBS_NODEFILE="$tmp_nodefile"
-export PBS_JOBNAME="$job_name"
+job_env_exports+=(
+    "PBS_NODEFILE=$tmp_nodefile"
+    "PBS_JOBNAME=$job_name"
+)
 
 if [ "$saw_one_rank_per_node" -eq 0 ]; then
-    export ONE_RANK_PER_NODE=0
+    job_env_exports+=("ONE_RANK_PER_NODE=0")
 fi
 
 if [ "$saw_modules" -eq 0 ]; then
-    export MODULES=""
+    job_env_exports+=("MODULES=")
 fi
 
 if [ "$saw_launcher" -eq 0 ] && [ -z "${LAUNCHER:-}" ]; then
     if [ "$(id -u)" -eq 0 ]; then
-        LAUNCHER="mpirun --allow-run-as-root --oversubscribe -np $np"
+        job_env_exports+=("LAUNCHER=mpirun --allow-run-as-root --oversubscribe -np $np")
     else
-        LAUNCHER="mpirun --oversubscribe -np $np"
+        job_env_exports+=("LAUNCHER=mpirun --oversubscribe -np $np")
     fi
-    export LAUNCHER
 fi
 
 # Resolve log output path relative to PBS_O_WORKDIR when relative.
@@ -591,28 +603,33 @@ if [ "$cli_log_path_set" -eq 1 ]; then
 elif [ "$directive_log_path_set" -eq 1 ]; then
     log_raw="$directive_log_path"
 else
-    log_raw="${job_name}.o${PBS_JOBID}"
+    log_raw="${job_name}.o${job_env_pbs_jobid}"
 fi
 
 if [[ "$log_raw" != /* ]]; then
-    log_path="${PBS_O_WORKDIR}/${log_raw}"
+    log_path="${job_env_pbs_o_workdir}/${log_raw}"
 else
     log_path="$log_raw"
 fi
 
 if [[ "$log_path" == */ ]] || [ -d "$log_path" ]; then
     mkdir -p "$log_path"
-    log_path="${log_path%/}/${job_name}.o${PBS_JOBID}"
+    log_path="${log_path%/}/${job_name}.o${job_env_pbs_jobid}"
 else
     mkdir -p "$(dirname "$log_path")"
 fi
 
-cmd=(bash "$script_abs")
+cmd=(env "${job_env_exports[@]}" bash "$script_abs")
 if [ "$enforce_walltime" -eq 1 ] && [ "$effective_walltime_set" -eq 1 ]; then
     cmd=(timeout "${walltime_s}s" "${cmd[@]}")
 fi
 
 set +e
 "${cmd[@]}" 2>&1 | tee "$log_path"
-job_rc="${PIPESTATUS[0]}"
-exit "$job_rc"
+pipe_rc=("${PIPESTATUS[@]}")
+job_rc="${pipe_rc[0]}"
+tee_rc="${pipe_rc[1]}"
+if [ "$job_rc" -ne 0 ]; then
+    exit "$job_rc"
+fi
+exit "$tee_rc"

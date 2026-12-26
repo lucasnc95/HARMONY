@@ -38,7 +38,7 @@ We unify Pre-Cluster Validation and cluster execution under `scripts/pbs/` and r
 4. **PBS Script Adaptations for `job_env.sh` and Local Execution**:
    - `scripts/pbs/adaptive_n1.pbs`, `scripts/pbs/adaptive_n2.pbs`, and `scripts/pbs/adaptive_n3.pbs` source `scripts/pbs/job_env.sh` with empty-module compatibility and configurable `OUT_DIR`.
    - `scripts/pbs/run_benchmark_job.sh` adapts `make_nodefile` to support uniform local 8-slot hostfiles and `launcher_for_subset` to rewrite `-np` for `-np 2`, `4`, and `8` subsets when using the Local PBS Runner.
-   - `scripts/pbs/rank_wrapper.sh` restricts `--monitor` telemetry capture (GPU CSV, CPU CSV, and busiest-process snapshots) to local rank 0 per host (`OMPI_COMM_WORLD_LOCAL_RANK`, `PMIX_LOCAL_RANK`, `PMI_LOCALRANKID`, `MPI_LOCALRANKID`, `MV2_COMM_WORLD_LOCAL_RANK`).
+   - `scripts/pbs/rank_wrapper.sh` restricts `--monitor` telemetry capture (GPU CSV, CPU CSV, and busiest-process snapshots) to local rank 0 per host (`OMPI_COMM_WORLD_LOCAL_RANK`, `PMIX_LOCAL_RANK`, `PMI_LOCAL_RANK`, `MPI_LOCALRANKID`, `MV2_COMM_WORLD_LOCAL_RANK`).
 
 5. **Minimal `colab/` Surface and Preserved Historical Data**:
    - `colab/bootstrap.sh` installs Open MPI, OpenCL headers, ICD loader, and `clinfo`, enables OpenCL CPU (`pocl-opencl-icd`) alongside the physical NVIDIA OpenCL GPU by default (opt-out via `--no-cpu-opencl`, `--gpu-only`, or `COLAB_ENABLE_CPU_OPENCL=0`), and installs a `qsub` shim on `PATH` (default `/usr/local/bin`, configurable via `QSUB_SHIM_DIR`) delegating to `scripts/pbs/qsub_local.sh`.

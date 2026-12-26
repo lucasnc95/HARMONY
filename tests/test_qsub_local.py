@@ -432,6 +432,59 @@ echo "should_not_finish"
         self.assertNotEqual(res_bad.returncode, 0)
         self.assertTrue(res_bad.stderr.strip())
 
+    def test_v_does_not_collide_with_runner_shell_namespace(self) -> None:
+        script = self.tmp / "ns_isolation.pbs"
+        script.write_text(
+            """#!/usr/bin/env bash
+printf 'more=%s\\n' "${more-<UNSET>}"
+printf 'FOO=%s\\n' "${FOO-<UNSET>}"
+printf 'tmp_nodefile=%s\\n' "${tmp_nodefile-<UNSET>}"
+printf 'log_path=%s\\n' "${log_path-<UNSET>}"
+printf 'np=%s\\n' "${np-<UNSET>}"
+printf 'PBS_NODEFILE=%s\\n' "$PBS_NODEFILE"
+printf 'NODEFILE_LINES=%s\\n' "$(wc -l < "$PBS_NODEFILE")"
+""",
+            encoding="utf-8",
+        )
+        sentinel = self.tmp / "sentinel_keep_me"
+        sentinel.write_text("keep", encoding="utf-8")
+        expected_log = self.workdir / "runner.log"
+        res = self.run_qsub(
+            [
+                "-l",
+                "select=2:mpiprocs=1",
+                "-o",
+                str(expected_log),
+                "-v",
+                f"more=0,FOO=1,tmp_nodefile={sentinel},log_path=/does/not/exist,np=99",
+                str(script),
+            ]
+        )
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        kv = parse_kv(res.stdout)
+        self.assertEqual(kv["more"], "0")
+        self.assertEqual(kv["FOO"], "1")
+        self.assertEqual(kv["tmp_nodefile"], str(sentinel))
+        self.assertEqual(kv["log_path"], "/does/not/exist")
+        self.assertEqual(kv["np"], "99")
+        self.assertEqual(kv["NODEFILE_LINES"], "2")
+        self.assertTrue(sentinel.exists(), "runner EXIT trap must not delete user -v tmp_nodefile")
+        self.assertFalse(Path(kv["PBS_NODEFILE"]).exists(), "runner must clean up real PBS_NODEFILE")
+        self.assertTrue(expected_log.exists())
+        self.assertEqual(expected_log.read_text(encoding="utf-8"), res.stdout)
+
+    def test_tee_failure_not_masked_when_job_succeeds(self) -> None:
+        script = self.tmp / "ok_job.pbs"
+        script.write_text("#!/usr/bin/env bash\necho ok\n", encoding="utf-8")
+        fail_tee_bin = self.tmp / "fail_tee_bin"
+        fail_tee_bin.mkdir()
+        make_executable(fail_tee_bin / "tee", "#!/usr/bin/env bash\nexit 5\n")
+        res = self.run_qsub(
+            [str(script)],
+            extra_env={"PATH": f"{fail_tee_bin}:{self.bin_dir}:{os.environ.get('PATH', '')}"},
+        )
+        self.assertEqual(res.returncode, 5)
+
     def test_mock_end_to_end_paper_n1_and_paper_n3(self) -> None:
         mock_root = self.tmp / "harmony_root"
         mock_pbs = mock_root / "scripts/pbs"
@@ -443,8 +496,12 @@ echo "should_not_finish"
         for name in ("job_env.sh", "paper_cases.sh", "paper_run.sh", "paper_n1.pbs", "paper_n3.pbs"):
             shutil.copy2(REPO_ROOT / "scripts/pbs" / name, mock_pbs / name)
 
-        # Provide stub rank_wrapper.sh and migration_profiler so no GPU or build is needed.
-        make_executable(mock_pbs / "rank_wrapper.sh", "#!/usr/bin/env bash\nexit 0\n")
+        # Provide stub rank_wrapper.sh preserving the repo file's real mode (100644)
+        # so the end-to-end test verifies paper_run.sh works without +x on rank_wrapper.sh.
+        real_wrapper = REPO_ROOT / "scripts/pbs/rank_wrapper.sh"
+        stub_wrapper = mock_pbs / "rank_wrapper.sh"
+        stub_wrapper.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        shutil.copymode(real_wrapper, stub_wrapper)
         make_executable(mock_bin / "migration_profiler", "#!/usr/bin/env bash\nexit 0\n")
 
         # Simulated mpirun logs each invocation and writes dummy profile/timing output.
@@ -486,6 +543,11 @@ exit 0
                 self.assertGreaterEqual(len(calls), 3)  # gpu check, profiler, benchmark run
                 for call in calls:
                     self.assertIn(f"--oversubscribe -np {expected_np} ", call)
+                    # Verify non-executable rank_wrapper.sh is invoked via bash.
+                    self.assertIn(
+                        f"--oversubscribe -np {expected_np} bash {stub_wrapper} ",
+                        call,
+                    )
 
 
 if __name__ == "__main__":

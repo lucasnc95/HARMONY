@@ -339,12 +339,13 @@ class TestSuperJobExecution(unittest.TestCase):
         proc_unset = self._run_job_script(unset_env, env_override=True)
         self.assertEqual(proc_unset.returncode, 0, proc_unset.stdout + "\n" + proc_unset.stderr)
         combined = proc_unset.stdout + proc_unset.stderr
-        if os.path.exists(module_log):
-            with open(module_log, encoding="utf-8") as f:
-                logged = f.read()
-            self.assertIn("load gnu13/13.2.0 openmpi5/5.0.5 prun/2.2", logged)
-        else:
-            self.assertIn("gnu13/13.2.0", combined)
+        self.assertTrue(
+            os.path.exists(module_log),
+            f"Expected mock module binary to be invoked when MODULES is unset; output:\n{combined}",
+        )
+        with open(module_log, encoding="utf-8") as f:
+            logged = f.read()
+        self.assertIn("load gnu13/13.2.0 openmpi5/5.0.5 prun/2.2", logged)
 
     def test_out_dir_overrides_output_directory(self):
         """OUT_DIR must override default results/variance_run_<jobid>."""
