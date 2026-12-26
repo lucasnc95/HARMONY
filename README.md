@@ -1040,7 +1040,7 @@ Run Pre-Cluster Validation in two ways:
 2. **CLI via Local PBS Runner**:
    - `bash colab/bootstrap.sh [--no-cpu-opencl]`: Installs Open MPI, OpenCL headers, ICD loader, `clinfo`, and OpenCL CPU (`pocl-opencl-icd`) alongside the physical NVIDIA OpenCL GPU by default (pass `--no-cpu-opencl`, `--gpu-only`, or `COLAB_ENABLE_CPU_OPENCL=0` for GPU-only), and registers a `qsub` shim on `PATH` delegating to `scripts/pbs/qsub_local.sh`.
    - `./build.sh all`: Compiles `lib/libharmony.a`, `bin/*`, `examples/*/bin/*`, and `tests/bin/*`, matching the HPC cluster frontend build.
-   - `qsub [-v VAR=VAL,...] [-o results/<job>.log] scripts/pbs/<job>.pbs` (or `bash scripts/pbs/qsub_local.sh ...`): Executes any cluster PBS script (such as `paper_n1.pbs`, `adaptive_n1.pbs`, `job_harmony_super.pbs`, `job_harmony_erad_hwtopolb.pbs`, or `job_harmony_balance_modes.pbs`) synchronously on a single host with `ONE_RANK_PER_NODE=0`, `MODULES=""`, and `tee` log streaming.
+   - `qsub [-v VAR=VAL,...] [-o results/<job>.log] scripts/pbs/<job>.pbs` (or `bash scripts/pbs/qsub_local.sh ...`): Executes any cluster PBS script (such as `paper_n1.pbs`, `paper_n3.pbs` with `-v CONFIGS=adaptive`, `job_harmony_super.pbs`, `job_harmony_erad_hwtopolb.pbs`, or `job_harmony_balance_modes.pbs`) synchronously on a single host with `ONE_RANK_PER_NODE=0`, `MODULES=""`, and `tee` log streaming.
    - Preserved historical L4 Session 1 outputs remain under `colab/runs_l4_s1/`.
 
 ### Super Job Variance Investigation Workflow

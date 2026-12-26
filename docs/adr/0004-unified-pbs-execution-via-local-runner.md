@@ -24,7 +24,8 @@ We unify Pre-Cluster Validation and cluster execution under `scripts/pbs/` and r
    - The runtime core in `include/harmony/` and `src/` remains frozen against per-file SHA-256 hashes in `tests/core_freeze_manifest.json`, verified by `python3 tests/check_core_freeze.py` inside `tests/check_invariants.sh` independent of Git commit ancestry.
 
 2. **Consolidated PBS Scripts under `scripts/pbs/`**:
-   - All three root PBS scripts (`job_harmony_super.pbs`, `job_harmony_balance_modes.pbs`, `job_harmony_erad_hwtopolb.pbs`) are relocated into `scripts/pbs/` alongside `paper_*.pbs`, `adaptive_*.pbs`, and `stats_*.pbs`.
+   - All three root PBS scripts (`job_harmony_super.pbs`, `job_harmony_balance_modes.pbs`, `job_harmony_erad_hwtopolb.pbs`) are relocated into `scripts/pbs/` alongside `paper_*.pbs` and `stats_*.pbs`.
+   - The `adaptive` balancing mode, optional pre-execution check (`CHECK=1`), and migration profile reuse are unified directly into `scripts/pbs/paper_run.sh` (and sorted in `scripts/pbs/paper_stats.sh`), retiring the duplicate standalone `adaptive_n{1,2,3}.pbs` scripts so all balance modes dispatch identically via `paper_n{1,2,3}.pbs` (`-v CONFIGS=adaptive`).
    - No `.pbs` batch scripts remain at the repository root.
 
 3. **Local PBS Runner (`scripts/pbs/qsub_local.sh`)**:
@@ -36,7 +37,7 @@ We unify Pre-Cluster Validation and cluster execution under `scripts/pbs/` and r
    - Streams combined stdout/stderr synchronously through `tee` to the resolved log file.
 
 4. **PBS Script Adaptations for `job_env.sh` and Local Execution**:
-   - `scripts/pbs/adaptive_n1.pbs`, `scripts/pbs/adaptive_n2.pbs`, and `scripts/pbs/adaptive_n3.pbs` source `scripts/pbs/job_env.sh` with empty-module compatibility and configurable `OUT_DIR`.
+   - `scripts/pbs/paper_run.sh` supports `CONFIGS=adaptive`, optional `CHECK=1` (`CHECK_ITERATIONS=20`) pre-execution verification, and reuse of existing `results/paper/profiles/<scenario>.txt` profiles before running `migration_profiler`.
    - `scripts/pbs/run_benchmark_job.sh` adapts `make_nodefile` to support uniform local 8-slot hostfiles and `launcher_for_subset` to rewrite `-np` for `-np 2`, `4`, and `8` subsets when using the Local PBS Runner.
    - `scripts/pbs/rank_wrapper.sh` restricts `--monitor` telemetry capture (GPU CSV, CPU CSV, and busiest-process snapshots) to local rank 0 per host (`OMPI_COMM_WORLD_LOCAL_RANK`, `PMIX_LOCAL_RANK`, `PMI_LOCAL_RANK`, `MPI_LOCALRANKID`, `MV2_COMM_WORLD_LOCAL_RANK`).
 

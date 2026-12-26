@@ -15,9 +15,6 @@ EXPECTED_PBS_SCRIPTS = (
     "scripts/pbs/paper_n2.pbs",
     "scripts/pbs/paper_n3.pbs",
     "scripts/pbs/paper_gpu1.pbs",
-    "scripts/pbs/adaptive_n1.pbs",
-    "scripts/pbs/adaptive_n2.pbs",
-    "scripts/pbs/adaptive_n3.pbs",
     "scripts/pbs/stats_n1.pbs",
     "scripts/pbs/stats_n2.pbs",
     "scripts/pbs/job_harmony_super.pbs",
@@ -26,6 +23,9 @@ EXPECTED_PBS_SCRIPTS = (
 )
 
 RETIRED_REFERENCES = (
+    "adaptive_n1.pbs",
+    "adaptive_n2.pbs",
+    "adaptive_n3.pbs",
     "colab/build.sh",
     "colab/README.md",
     "run_validation.sh",
