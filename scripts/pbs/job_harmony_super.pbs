@@ -25,7 +25,7 @@ if [[ "$slot_count" -ne 2 ]]; then
 fi
 
 # LIMC / OpenHPC modules (never purge) and upstream PBS environment setup
-MODULES="${MODULES:-gnu13/13.2.0 openmpi5/5.0.5 prun/2.2}"
+MODULES="${MODULES-gnu13/13.2.0 openmpi5/5.0.5 prun/2.2}"
 LAUNCHER="${LAUNCHER:-prun}"
 # shellcheck disable=SC1091
 source "$HARMONY_ROOT/scripts/pbs/job_env.sh"
@@ -71,7 +71,7 @@ fi
 rank_prefix=(bash "$rank_wrapper" --)
 
 # 4. Output directory isolation
-output_dir="$HARMONY_ROOT/results/variance_run_${PBS_JOBID:-manual_$(date +%Y%m%d_%H%M%S)}"
+output_dir="${OUT_DIR:-$HARMONY_ROOT/results/variance_run_${PBS_JOBID:-manual_$(date +%Y%m%d_%H%M%S)}}"
 mkdir -p "$output_dir"
 echo "=== Output Directory: $output_dir ==="
 

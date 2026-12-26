@@ -55,15 +55,15 @@ Always use terms as defined in [`GLOSSARY.md`](GLOSSARY.md):
 ## Amendment (2026-12-20)
 
 - Authorized Issue #26 (#27–#30, #55) Layer 1 adaptive load-balancing runtime changes (`include/harmony/`, `src/`) and minimal driver update (`benchmarks/benchmark_common.hpp`), together with Pre-Cluster Validation harness updates (#31, #32), have landed and been reviewed.
-- The frozen runtime core baseline enforced by `tests/check_invariants.sh` is re-sealed at `858432d9d1736fa9ebb52c6caf43fdb09f695580` (superseding `4b53488899c8697c257f08fb3b22693da2b4c4ef`). Layer 2 harnesses (`job_harmony_super.pbs`, `benchmarks/`, `colab/`) MUST NOT modify `include/harmony/` or `src/` relative to this baseline.
+- The frozen runtime core baseline enforced by `tests/check_invariants.sh` is re-sealed at `858432d9d1736fa9ebb52c6caf43fdb09f695580` (superseding `4b53488899c8697c257f08fb3b22693da2b4c4ef`). Layer 2 harnesses (`scripts/pbs/job_harmony_super.pbs`, `benchmarks/`, `colab/`) MUST NOT modify `include/harmony/` or `src/` relative to this baseline.
 
 ## Amendment (2026-12-21)
 
-- Following PR #34 code-review Layer 1 fixes (`src/impl/balancing.cpp`, `src/impl/execution.cpp`) and regression tests (`tests/test_adaptive_balance.cpp`, `tests/test_migration_cost.cpp`), the frozen runtime core baseline enforced by `tests/check_invariants.sh` is re-sealed at `28046720a6f2e1608dd0777a39a34dfbd59b0b08` (superseding `858432d9d1736fa9ebb52c6caf43fdb09f695580`). Layer 2 harnesses (`job_harmony_super.pbs`, `benchmarks/`, `colab/`) MUST NOT modify `include/harmony/` or `src/` relative to this baseline.
+- Following PR #34 code-review Layer 1 fixes (`src/impl/balancing.cpp`, `src/impl/execution.cpp`) and regression tests (`tests/test_adaptive_balance.cpp`, `tests/test_migration_cost.cpp`), the frozen runtime core baseline enforced by `tests/check_invariants.sh` is re-sealed at `28046720a6f2e1608dd0777a39a34dfbd59b0b08` (superseding `858432d9d1736fa9ebb52c6caf43fdb09f695580`). Layer 2 harnesses (`scripts/pbs/job_harmony_super.pbs`, `benchmarks/`, `colab/`) MUST NOT modify `include/harmony/` or `src/` relative to this baseline.
 
 ## Amendment (2026-12-21 / Issue #44 & #45)
 
-- Following Issue #45 (granularity alignment, trailing-remainder handling, and sub-halo safety in the adaptive marginal elasticity guard, boundary cooldown, and last-partition halo pruning), the runtime core baseline is re-sealed at `5136fa852dc3d71dac7b0367cb338e63d07eb174` (superseding `ed80f6475e9309216ce236fb4b7efead0fc1b7d8` and `28046720a6f2e1608dd0777a39a34dfbd59b0b08`). Layer 2 harnesses (`job_harmony_super.pbs`, `benchmarks/`, `colab/`) MUST NOT modify `include/harmony/` or `src/` relative to this baseline.
+- Following Issue #45 (granularity alignment, trailing-remainder handling, and sub-halo safety in the adaptive marginal elasticity guard, boundary cooldown, and last-partition halo pruning), the runtime core baseline is re-sealed at `5136fa852dc3d71dac7b0367cb338e63d07eb174` (superseding `ed80f6475e9309216ce236fb4b7efead0fc1b7d8` and `28046720a6f2e1608dd0777a39a34dfbd59b0b08`). Layer 2 harnesses (`scripts/pbs/job_harmony_super.pbs`, `benchmarks/`, `colab/`) MUST NOT modify `include/harmony/` or `src/` relative to this baseline.
 
 ## Amendment (2026-12-23)
 

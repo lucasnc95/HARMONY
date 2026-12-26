@@ -111,38 +111,19 @@ HARMONY_ROOT=$(pwd)
 WRAPPER="$HARMONY_ROOT/scripts/pbs/rank_wrapper.sh"
 PROFILE="$OUT_DIR/profiles/$SCENARIO.txt"
 
+MODULES="${MODULES-gnu13 openmpi5}"
+# One MPI process per host on the cluster: compute-1-0 has two chunks (its two vnodes).
+export ONE_RANK_PER_NODE=${ONE_RANK_PER_NODE:-1}
 set +u   # Lmod reads unset variables
-if ! type module > /dev/null 2>&1; then
-    for init in /etc/profile.d/lmod.sh /opt/ohpc/admin/lmod/lmod/init/bash; do
-        # shellcheck disable=SC1090
-        if [ -f "$init" ]; then source "$init"; break; fi
-    done
-fi
-module load gnu13 openmpi5 || { echo "error: could not load the modules gnu13 openmpi5" >&2; exit 1; }
-command -v prun > /dev/null 2>&1 || module load prun > /dev/null 2>&1 || true
+# shellcheck disable=SC1091
+source "${HARMONY_ROOT:-${PBS_O_WORKDIR:-$(pwd)}}/scripts/pbs/job_env.sh"
 set -u
-command -v prun > /dev/null 2>&1 || { echo "error: prun not found (OpenHPC module 'prun')" >&2; exit 1; }
-
-# OpenCL runtime of the cluster's older jobs (only where it exists).
-if [ -d /share/apps/AMDAPPSDK-3.0/lib/x86_64 ]; then
-    export LD_LIBRARY_PATH=/share/apps/AMDAPPSDK-3.0/lib/x86_64/:${LD_LIBRARY_PATH:-}
-fi
-
-# No CPU binding: each MPI process, and its OpenCL CPU device, may use every
-# core PBS gave it (Open MPI would otherwise pin it to one core).
-export OMPI_MCA_hwloc_base_binding_policy=none      # Open MPI <= 4
-export PRTE_MCA_hwloc_default_binding_policy=none   # Open MPI 5
-
-# One MPI process per host: compute-1-0 has two chunks (its two vnodes).
-nodefile="${TMPDIR:-/tmp}/harmony_nodes.${PBS_JOBID:-$$}"
-awk '!seen[$0]++' "$PBS_NODEFILE" > "$nodefile"
-export PBS_NODEFILE="$nodefile"
 
 for bench in $BENCHES; do
     app=$(app_of "$bench") || { echo "error: unknown benchmark '$bench' (his, ocean, lu, map or cardiac)" >&2; exit 1; }
     [ -x "$app" ] || { echo "error: $app not found (build the examples first)" >&2; exit 1; }
 done
-[ -x "$WRAPPER" ] || { echo "error: $WRAPPER not found" >&2; exit 1; }
+[ -f "$WRAPPER" ] || { echo "error: $WRAPPER not found" >&2; exit 1; }
 
 echo "Job ${PBS_JOBID:-local}, scenario $SCENARIO"
 echo "  Nodes:           $(sort -u "$PBS_NODEFILE" | tr '\n' ' ')"
@@ -156,7 +137,7 @@ echo "  Results:         $OUT_DIR/<bench>/$PRECISION/$SCENARIO/$CONFIG/"
 
 echo ""
 echo "Rank check (CPUs, memory and GPUs of each MPI process):"
-prun "$WRAPPER" --check-gpus -- true < /dev/null \
+run_mpi bash "$WRAPPER" --check-gpus -- true < /dev/null \
     || { echo "error: GPU check failed; no test was run" >&2; exit 3; }
 
 mkdir -p "$OUT_DIR/profiles"
@@ -165,7 +146,7 @@ if [ ! -s "$PROFILE" ] && [ -s "results/paper/profiles/$SCENARIO.txt" ]; then
 fi
 if [ ! -s "$PROFILE" ]; then
     echo "Measuring the migration profile"
-    prun "$WRAPPER" -- "$HARMONY_ROOT/bin/migration_profiler" "$PROFILE" \
+    run_mpi bash "$WRAPPER" -- "$HARMONY_ROOT/bin/migration_profiler" "$PROFILE" \
         < /dev/null > "$OUT_DIR/profiles/$SCENARIO.log" 2>&1 \
         || echo "warning: migration profiler failed (see $OUT_DIR/profiles/$SCENARIO.log)" >&2
 fi
@@ -182,7 +163,7 @@ if [ "$CHECK" = "1" ]; then
         mkdir -p "$dir"
         start=$SECONDS
         # shellcheck disable=SC2046
-        if prun "$(app_of "$bench")" $(options_of "$bench" "$CHECK_ITERATIONS") \
+        if run_mpi "$(app_of "$bench")" $(options_of "$bench" "$CHECK_ITERATIONS") \
             < /dev/null > "$dir/check.log" 2>&1; then
             printf '  %-8s ok (%d s)\n' "$bench" $((SECONDS - start))
         else
@@ -220,7 +201,7 @@ for bench in $BENCHES; do
         [ "$MONITOR" = "1" ] && monitor=("--monitor=$dir/monitor_run$run")
         # < /dev/null: the launcher would otherwise read the input of this script.
         # shellcheck disable=SC2086
-        if prun "$WRAPPER" ${monitor[@]+"${monitor[@]}"} -- "$app" $options \
+        if run_mpi bash "$WRAPPER" ${monitor[@]+"${monitor[@]}"} -- "$app" $options \
             --timing-file "$dir/timings.txt" --report-csv "$dir/report_run$run.csv" \
             --execution-report "$dir/report_run$run.json" \
             < /dev/null > "$dir/run_$run.log" 2>&1; then

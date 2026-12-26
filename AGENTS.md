@@ -15,7 +15,7 @@ This is a single-context repository (`GLOSSARY.md` + `docs/adr/` at the repo roo
 ### Runtime layout & core freeze
 
 - Public runtime API headers live under `include/harmony/` (`namespace harmony`) and implementation sources under `src/`, compiled into `lib/libharmony.a`, `bin/`, and `tests/bin/` via `./build.sh all`.
-- Layer 2 evaluation and validation harnesses (`job_harmony_super.pbs`, `benchmarks/`, `colab/`) MUST NOT modify any files under `include/harmony/` or `src/`; `tests/check_invariants.sh` enforces their content against `tests/core_freeze_manifest.json`, independent of Git history.
+- Layer 2 evaluation and validation harnesses (`scripts/pbs/job_harmony_super.pbs`, `benchmarks/`, `colab/`) MUST NOT modify any files under `include/harmony/` or `src/`; `tests/check_invariants.sh` enforces their content against `tests/core_freeze_manifest.json`, independent of Git history.
 
 ### Coding standards & review
 

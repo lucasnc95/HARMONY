@@ -43,9 +43,9 @@ class TestGlossaryVocabulary(unittest.TestCase):
         files = [
             ("docs", "adr", "0001-non-invasive-pbs-super-job.md"),
             ("docs", "adr", "0002-colab-pre-cluster-validation.md"),
-            ("job_harmony_super.pbs",),
-            ("job_harmony_erad_hwtopolb.pbs",),
-            ("job_harmony_balance_modes.pbs",),
+            ("scripts", "pbs", "job_harmony_super.pbs"),
+            ("scripts", "pbs", "job_harmony_erad_hwtopolb.pbs"),
+            ("scripts", "pbs", "job_harmony_balance_modes.pbs"),
             ("scripts", "pbs", "run_benchmark_job.sh"),
             ("benchmarks", "run_super_matrix.sh"),
             ("benchmarks", "telemetry_probe.sh"),
@@ -251,7 +251,7 @@ class TestReadmeDocumentation(unittest.TestCase):
         self.assertIn("### Super Job Variance Investigation Workflow", readme)
         section = readme.split("### Super Job Variance Investigation Workflow", 1)[1].split("\n### ", 1)[0]
         self.assertIn("./build.sh all", section)
-        self.assertIn("qsub job_harmony_super.pbs", section)
+        self.assertIn("qsub scripts/pbs/job_harmony_super.pbs", section)
         self.assertIn("benchmarks/analyze_super_matrix.py", section)
         self.assertIn("--summarize-only", section)
 
@@ -261,8 +261,8 @@ class TestReadmeDocumentation(unittest.TestCase):
         section = readme.split("### PBS Benchmark Jobs", 1)[1].split("\n## ", 1)[0]
         for expected in (
             "./build.sh all",
-            "qsub job_harmony_erad_hwtopolb.pbs",
-            "qsub job_harmony_balance_modes.pbs",
+            "qsub scripts/pbs/job_harmony_erad_hwtopolb.pbs",
+            "qsub scripts/pbs/job_harmony_balance_modes.pbs",
             "kneighbor",
             "leanmd",
             "cardiac",
@@ -272,7 +272,7 @@ class TestReadmeDocumentation(unittest.TestCase):
             "topo_metrics_cluster*.json",
         ):
             self.assertIn(expected, section)
-        self.assertNotIn("job_harmony_super.pbs", section)
+        self.assertNotIn("scripts/pbs/job_harmony_super.pbs", section)
 
 
 class TestCoreFreezeBaselineConsistency(unittest.TestCase):
