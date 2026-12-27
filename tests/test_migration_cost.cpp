@@ -700,6 +700,71 @@ void test_adaptive_mode_two_tier_and_default_ordering(int argc, char** argv) {
     assert(cost_inter_adaptive > 0.0040);
 }
 
+void test_mixed_ewma_negative_residual_preserves_inter_slope(int argc, char** argv) {
+    int rank = 0;
+    int comm_size = 1;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    MPI_Comm_size(MPI_COMM_WORLD, &comm_size);
+
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    if (comm_size == 1) {
+        rt.set_simulated_ranks_for_testing(2);
+    }
+    rt.set_simulated_devices_count(4);
+
+    constexpr std::size_t kElems = 4ull * 1024ull * 1024ull; // 16 MiB total, 4 MiB/device
+    rt.set_partition({kElems, 1, sizeof(float), 1});
+    auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::dynamic_profiled;
+    policy.interval = 1;
+    policy.warmup = 0;
+    policy.total_iterations = 20;
+    policy.profiling_file = "";
+
+    auto step = rt.step("mixed_neg_residual")
+                    .with_balance(policy)
+                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                    .build();
+
+    rt.start_timing();
+    // 1. Calibrate intra slope = 2.0 ms/MiB (1 MiB pure intra, 2.1 ms total with 0.1 ms sync).
+    rt.set_simulated_migration_seconds(0.0021);
+    rt.rebalance_to({0.3125f, 0.50f, 0.75f, 1.0f});
+    rt.rebalance_to({0.25f, 0.50f, 0.75f, 1.0f});
+
+    // 2. Calibrate inter slope = 50.0 ms/MiB (1 MiB pure inter, 50.1 ms total with 0.1 ms sync).
+    rt.set_simulated_migration_seconds(0.0501);
+    rt.rebalance_to({0.25f, 0.5625f, 0.75f, 1.0f});
+    rt.rebalance_to({0.25f, 0.50f, 0.75f, 1.0f});
+
+    // 3. Execute two mixed migrations (1 MiB intra + 1 MiB inter) taking only 0.5 ms total,
+    //    so intra_share (~2.0 ms) overestimates transfer_seconds -> inter_seconds <= 0.
+    //    MUST NOT drag migration_slope_inter_ down toward 0.
+    rt.set_simulated_migration_seconds(0.0005);
+    rt.rebalance_to({0.3125f, 0.5625f, 0.75f, 1.0f});
+    rt.rebalance_to({0.25f, 0.50f, 0.75f, 1.0f});
+    rt.clear_simulated_migration_seconds();
+
+    // 4. Check cross-rank proposal (2 MiB inter + 1 MiB intra).
+    //    With inter slope preserved at ~50 ms/MiB, cost must remain > 80 ms
+    //    (collapsing to 0 via max(0.0, ...) would drop it to ~12.5 ms/MiB -> ~27 ms).
+    rt.set_simulated_times({0.015, 0.015, 0.025, 0.025});
+    rt.execute(step);
+    rt.stop_timing();
+
+    const auto report = rt.timing_report();
+    const double cost_after = parse_cost_seconds(report.balance.back().reason);
+    if (rank == 0) {
+        std::cout << "  [mixed_neg_residual np=" << comm_size
+                  << "] cost_after=" << cost_after << "\n";
+    }
+    assert(cost_after > 0.080);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -717,6 +782,7 @@ int main(int argc, char** argv) {
     test_inter_rank_and_mixed_calibration_preserve_intra_slope(argc, argv);
     test_topo_metrics_seeds_two_tier_priors_and_preserves_contention(argc, argv);
     test_adaptive_mode_two_tier_and_default_ordering(argc, argv);
+    test_mixed_ewma_negative_residual_preserves_inter_slope(argc, argv);
 
     if (rank == 0) {
         std::cout << "[PASS] test_migration_cost\n";

@@ -132,12 +132,15 @@ void Runtime::Impl::clear_runtime_state() {
     migration_intra_samples_ = 0;
     migration_inter_samples_ = 0;
     adaptive_schedule_initialized_ = false;
+    adaptive_discard_cold_start_pending_ = false;
+    adaptive_first_probe_done_ = false;
     adaptive_polish_pending_ = false;
     adaptive_warmup_steps_ = 0;
     adaptive_window_ = 0;
     adaptive_last_check_iteration_ = 0;
     adaptive_next_check_iteration_ = 0;
     adaptive_coherence_horizon_ = 0;
+    adaptive_horizon_polish_skip_ = false;
     adaptive_prev_shares_.clear();
     adaptive_verify_pending_ = false;
     adaptive_last_was_rollback_ = false;
@@ -148,6 +151,8 @@ void Runtime::Impl::clear_runtime_state() {
     adaptive_prev_iter_times_.clear();
     adaptive_t_max_before_ = 0.0;
     adaptive_last_migration_cost_ = 0.0;
+    adaptive_last_gain_per_iter_ = 0.0;
+    adaptive_last_needs_fast_verify_ = false;
     cooldown_neg_mask_ = 0;
     cooldown_pos_mask_ = 0;
     adaptive_boundary_cooldown_dir_fallback_.clear();

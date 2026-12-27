@@ -292,6 +292,9 @@ private:
     int local_index_of_global_device(int g) const;
     void rebuild_partitions_equal_like_wrapper();
     std::size_t cut_unit(std::size_t parts) const;
+    void fill_partitions_from_loads(const std::vector<float>& loads,
+                                    std::vector<DevicePartition>& out,
+                                    bool allow_empty = false) const;
     std::vector<DevicePartition> partitions_from_loads(const std::vector<float>& loads,
                                                        bool allow_empty = false) const;
     std::vector<float> loads_from_partitions(const std::vector<DevicePartition>& parts) const;
@@ -575,8 +578,16 @@ private:
     std::vector<float> adaptive_ind_loads_;
     std::vector<std::uint8_t> adaptive_sens_clamped_;
     std::vector<std::size_t> adaptive_prune_candidates_;
+    std::vector<std::size_t> adaptive_old_cuts_;
+    std::vector<std::size_t> adaptive_cuts_;
     std::vector<DevicePartition> adaptive_old_parts_;
     std::vector<DevicePartition> adaptive_new_parts_;
+    std::vector<DevicePartition> adaptive_kept_parts_;
+    std::vector<DevicePartition> adaptive_pruned_parts_;
+    mutable std::vector<float> adaptive_cum_loads_;
+    mutable std::vector<std::size_t> adaptive_part_cuts_;
+    mutable std::vector<std::size_t> adaptive_rank_intra_bytes_;
+    mutable std::vector<std::size_t> adaptive_rank_inter_bytes_;
 
     // Timing.
     std::array<double, static_cast<int>(Phase::count)> phase_seconds_{};

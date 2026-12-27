@@ -68,3 +68,8 @@ Always use terms as defined in [`GLOSSARY.md`](GLOSSARY.md):
 ## Amendment (2026-12-23)
 
 - Following repeated squash-merge failures, the history-dependent commit baseline was replaced with the content manifest at `tests/core_freeze_manifest.json`. The runtime core contents were unchanged.
+
+## Amendment (2026-12-27 / Issue #65)
+
+- Following authorized Layer 1 implementation of [ADR-0005](docs/adr/0005-parameter-free-topology-aware-adaptive-balancing.md) (`#66`–`#70`) and Standards/Spec review fixes (`src/runtime_impl.hpp`, `src/impl/devices.cpp`, `src/impl/partitioning.cpp`, `src/impl/balancing.cpp`, plus regression tests in `tests/test_adaptive_balance.cpp` and `tests/test_migration_cost.cpp`), `tests/core_freeze_manifest.json` is re-sealed on branch `feat/adaptive-parameter-free-spec`.
+- Physical cluster GPU execution and OpenCL `DeviceActivity::window[1]` accumulation remain unverified on CPU-only hosts.

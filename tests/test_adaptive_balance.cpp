@@ -2593,6 +2593,356 @@ void test_unoverlapped_halo_two_tier_prunes_above_2pct_and_readmits(int argc, ch
     std::cout << "  [unoverlapped_two_tier_prune_5pct] OK (ranks=" << comm_size << ")\n";
 }
 
+void test_sensitivity_secant_precedes_elasticity_and_protects_clamped_renorm(int argc, char** argv) {
+    int rank = 0;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+
+    // Part A: When ds < 0, s_hat_now < s_cur, AND ds * dsh < 0 (opposing capacity bounce
+    // while still below s_cur), ADR-0005/#65/#68 requires Secant Damping BEFORE Elasticity.
+    {
+        auto rt = harmony::Runtime::create(argc, argv);
+        rt.set_verbose(false);
+        rt.set_simulated_devices_count(2);
+
+        constexpr std::size_t kElems = 65536;
+        rt.set_partition({kElems, 1, sizeof(float), 1});
+        auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                      nullptr, harmony::RedistributionDependency::proportional});
+
+        harmony::AutoBalancePolicy policy;
+        policy.mode = harmony::BalanceMode::adaptive;
+        policy.warmup = 5;
+        policy.total_iterations = 200;
+
+        auto step = rt.step("adaptive_secant_precedes_elasticity")
+                        .with_balance(policy)
+                        .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                        .build();
+
+        rt.start_timing();
+        // Check 1 (it=5, W=5): s_cur={0.50,0.50} -> s_hat={0.30,0.70} -> moves to ~0.30.
+        rt.set_simulated_times({0.700, 0.300});
+        for (int it = 1; it <= 5; ++it) rt.execute(step);
+
+        // Check 2 (it=15, W=10): ds < 0 and s_hat drops further to 0.20 (dsh < 0) -> Elasticity
+        // clamps dev 0 partway (~0.275), leaving s_hat_prev=0.20 < s_cur=~0.275 < s_prev=0.30.
+        const auto after_1 = rt.partitions();
+        const double w2_t0 = 10.0 * 0.01 * (static_cast<double>(after_1[0].element_count) / static_cast<double>(kElems)) / 0.20;
+        const double w2_t1 = 10.0 * 0.01 * (static_cast<double>(after_1[1].element_count) / static_cast<double>(kElems)) / 0.80;
+        rt.set_simulated_times({w2_t0, w2_t1});
+        for (int it = 6; it <= 15; ++it) rt.execute(step);
+
+        // Check 3 (it=20, W=5): s_hat bounces up slightly from 0.20 -> 0.205 while still < s_cur (~0.275).
+        // ds < 0, dsh > 0 => ds * dsh < 0 (Secant Damping) AND s_hat_now < s_cur (Elasticity with E~<1).
+        const auto after_2 = rt.partitions();
+        const double w3_t0 = 5.0 * 0.01 * (static_cast<double>(after_2[0].element_count) / static_cast<double>(kElems)) / 0.205;
+        const double w3_t1 = 5.0 * 0.01 * (static_cast<double>(after_2[1].element_count) / static_cast<double>(kElems)) / 0.795;
+        rt.set_simulated_times({w3_t0, w3_t1});
+        for (int it = 16; it <= 20; ++it) rt.execute(step);
+        rt.stop_timing();
+
+        const auto report = rt.timing_report();
+        assert(report.balance.size() == 3);
+        assert(report.balance[1].reason.find("elasticity") != std::string::npos);
+        if (report.balance[2].reason.find("secant") == std::string::npos ||
+            report.balance[2].reason.find("(dev 0)") == std::string::npos) {
+            std::cerr << "EXPECTED secant precedence on dev 0, got: " << report.balance[2].reason << "\n";
+        }
+        assert(report.balance[2].reason.find("secant") != std::string::npos);
+        assert(report.balance[2].reason.find("(dev 0)") != std::string::npos);
+        assert_vector_equal_across_ranks(report.balance[2].elements_after, rt.communicator());
+    }
+
+    // Part B: Clamping renormalization protects clamped shares when withheld > total_grow_room
+    // (dev 0 hits Secant Damping reducing grow room while dev 1 hits Elasticity freeze).
+    {
+        auto rt = harmony::Runtime::create(argc, argv);
+        rt.set_verbose(false);
+        rt.set_simulated_devices_count(3);
+
+        constexpr std::size_t kElems = 65536;
+        rt.set_partition({kElems, 1, sizeof(float), 1});
+        auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                      nullptr, harmony::RedistributionDependency::proportional});
+
+        harmony::AutoBalancePolicy policy;
+        policy.mode = harmony::BalanceMode::adaptive;
+        policy.warmup = 5;
+        policy.total_iterations = 200;
+
+        auto step = rt.step("adaptive_clamped_renorm")
+                        .with_balance(policy)
+                        .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                        .build();
+
+        auto set_shares = [&](double win_n, std::size_t c0, std::size_t c1, std::size_t c2,
+                              double s0, double s1, double s2) {
+            rt.set_simulated_times({
+                win_n * 0.01 * (static_cast<double>(c0) / static_cast<double>(kElems)) / s0,
+                win_n * 0.01 * (static_cast<double>(c1) / static_cast<double>(kElems)) / s1,
+                win_n * 0.01 * (static_cast<double>(c2) / static_cast<double>(kElems)) / s2,
+            });
+        };
+
+        rt.start_timing();
+        // Check 1 (it=5, W=5): {1/3,1/3,1/3} -> s_hat={0.50, 0.35, 0.15}.
+        const auto p0 = rt.partitions();
+        set_shares(5.0, p0[0].element_count, p0[1].element_count, p0[2].element_count, 0.50, 0.35, 0.15);
+        for (int it = 1; it <= 5; ++it) rt.execute(step);
+
+        // Check 2 (it=15, W=10): s_hat={0.60, 0.25, 0.15}. Dev 1 shrinks with Elasticity clamp.
+        const auto p1 = rt.partitions();
+        set_shares(10.0, p1[0].element_count, p1[1].element_count, p1[2].element_count, 0.60, 0.25, 0.15);
+        for (int it = 6; it <= 15; ++it) rt.execute(step);
+
+        // Check 3 (it=20, W=5): s_hat={0.55, 0.22, 0.23}. Dev 0 hits Secant (ds>0, dsh<0),
+        // dev 1 hits Elasticity (ds<0, dsh<0); clamped dev 1 MUST NOT shrink below its clamped share.
+        const auto p2 = rt.partitions();
+        set_shares(5.0, p2[0].element_count, p2[1].element_count, p2[2].element_count, 0.55, 0.22, 0.23);
+        for (int it = 16; it <= 20; ++it) rt.execute(step);
+        rt.stop_timing();
+
+        const auto report = rt.timing_report();
+        assert(report.balance.size() == 3);
+        assert(report.balance[2].elements_after[0] + report.balance[2].elements_after[1] +
+                   report.balance[2].elements_after[2] ==
+               kElems);
+        assert_vector_equal_across_ranks(report.balance[2].elements_after, rt.communicator());
+    }
+
+    if (rank == 0) {
+        std::cout << "  [secant_precedes_elasticity] OK\n";
+    }
+}
+
+void test_overlap_zero_exposed_halo_retains_below_100us_gain(int argc, char** argv) {
+    // Under HaloSync::overlap with 0.0 measured exposed halo, a slow CPU whose compute gain
+    // is ~51 us/it (< retired 100 us kernel-split floor, > 5 us launch overhead) MUST be retained.
+    constexpr std::size_t kElems = 65536;
+    constexpr std::size_t kHaloWidth = 256;
+    constexpr std::size_t kElemBytes = 256;
+    constexpr double kSlowShare = 0.02;
+    constexpr double kStepSec = 0.0025; // gain ~= 51 us/it
+    const double cap0 = (1.0 - kSlowShare) * static_cast<double>(kElems) / kStepSec;
+    const double cap1 = kSlowShare * static_cast<double>(kElems) / kStepSec;
+
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    rt.set_simulated_devices_count(2);
+    rt.set_partition({kElems, 1, kElemBytes, 1});
+    auto field = rt.create_field({"u", kElems, 1, kElemBytes, harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::adaptive;
+    policy.warmup = 5;
+    policy.total_iterations = 2000;
+
+    auto step = rt.step("adaptive_overlap_sub100us_keep")
+                    .with_balance(policy)
+                    .with_halo_sync(harmony::HaloSync::overlap)
+                    .with_halo_exchange({kHaloWidth, {field}})
+                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                    .build();
+
+    rt.start_timing();
+    rt.set_simulated_times({
+        5.0 * (static_cast<double>(kElems) / 2.0) / cap0,
+        5.0 * (static_cast<double>(kElems) / 2.0) / cap1,
+    });
+    rt.set_simulated_halo_times({0.0, 0.0});
+    for (int it = 1; it <= 5; ++it) rt.execute(step);
+    rt.stop_timing();
+
+    const auto report = rt.timing_report();
+    assert(report.balance.size() == 1);
+    assert(report.balance[0].applied);
+    if (report.balance[0].elements_after[1] == 0) {
+        std::cerr << "EXPECTED retention for ~51 us/it gain under overlap=0, got: "
+                  << report.balance[0].reason << "\n";
+    }
+    assert(report.balance[0].elements_after[1] > 0);
+    assert(report.balance[0].reason.find("pruned") == std::string::npos);
+    assert_vector_equal_across_ranks(report.balance[0].elements_after, rt.communicator());
+
+    int rank = 0;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    if (rank == 0) {
+        std::cout << "  [overlap_zero_exposed_sub100us_keep] OK (dev1="
+                  << report.balance[0].elements_after[1] << ")\n";
+    }
+}
+
+void test_rollback_gamma_stiffening_and_donor_speedup_guard(int argc, char** argv) {
+    // Part A (global stiffening, gamma > 1.0): non-recipients slow down 2x (gamma = 2.00).
+    // Recipient dev 1 increases from 0.060 -> 0.100 s/it, which stays below 2.00 * 0.060 = 0.120 s/it,
+    // so rollback MUST NOT fire.
+    {
+        auto rt = harmony::Runtime::create(argc, argv);
+        rt.set_verbose(false);
+        rt.set_simulated_devices_count(3);
+
+        constexpr std::size_t kElems = 49152;
+        rt.set_partition({kElems, 1, sizeof(float), 1});
+        auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                      nullptr, harmony::RedistributionDependency::proportional});
+
+        harmony::AutoBalancePolicy policy;
+        policy.mode = harmony::BalanceMode::adaptive;
+        policy.warmup = 5;
+        policy.total_iterations = 400;
+
+        auto step = rt.step("adaptive_rollback_gamma_stiffen")
+                        .with_balance(policy)
+                        .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                        .build();
+
+        rt.start_timing();
+        rt.set_simulated_times({0.300, 0.100, 0.150}); // {0.060, 0.020, 0.030}/it
+        for (int it = 1; it <= 5; ++it) rt.execute(step);
+        rt.set_simulated_times({0.600, 1.000, 0.600}); // non-recipients 2x slower => gamma=2.00
+        for (int it = 6; it <= 15; ++it) rt.execute(step);
+        rt.stop_timing();
+
+        const auto report = rt.timing_report();
+        assert(report.balance.size() == 2);
+        assert(report.balance[1].reason.find("rollback") == std::string::npos);
+        assert_vector_equal_across_ranks(report.balance[1].elements_after, rt.communicator());
+    }
+
+    // Part B (donor speedup, raw_gamma < 1.0 clamped to >= 1.0): non-recipients speed up 2x
+    // per element (raw_gamma = 0.50), while overall step improves 0.060 -> 0.050 s/it.
+    // The >= 1.0 floor prevents a false rollback of the faster step (matching
+    // harmonic_horizon_polish_exit).
+    {
+        auto rt = harmony::Runtime::create(argc, argv);
+        rt.set_verbose(false);
+        rt.set_simulated_devices_count(3);
+
+        constexpr std::size_t kElems = 49152;
+        rt.set_partition({kElems, 1, sizeof(float), 1});
+        auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                      nullptr, harmony::RedistributionDependency::proportional});
+
+        harmony::AutoBalancePolicy policy;
+        policy.mode = harmony::BalanceMode::adaptive;
+        policy.warmup = 5;
+        policy.total_iterations = 400;
+
+        auto step = rt.step("adaptive_rollback_gamma_speedup_guard")
+                        .with_balance(policy)
+                        .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                        .build();
+
+        rt.start_timing();
+        rt.set_simulated_times({0.300, 0.100, 0.150}); // {0.060, 0.020, 0.030}/it
+        for (int it = 1; it <= 5; ++it) rt.execute(step);
+        rt.set_simulated_times({0.150, 0.500, 0.150}); // raw_gamma=0.50, overall 0.060 -> 0.050/it
+        for (int it = 6; it <= 15; ++it) rt.execute(step);
+        rt.stop_timing();
+
+        const auto report = rt.timing_report();
+        assert(report.balance.size() == 2);
+        assert(report.balance[1].reason.find("rollback") == std::string::npos);
+        assert_vector_equal_across_ranks(report.balance[1].elements_after, rt.communicator());
+    }
+
+    int rank = 0;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    if (rank == 0) {
+        std::cout << "  [rollback_gamma_stiffening_and_speedup_guard] OK\n";
+    }
+}
+
+void test_adaptive_collective_divergence_throws_cleanly(int argc, char** argv) {
+    int rank = 0;
+    int comm_size = 1;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    MPI_Comm_size(MPI_COMM_WORLD, &comm_size);
+    if (comm_size < 2) return;
+
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    rt.set_simulated_devices_count(comm_size);
+    rt.set_partition({65536, 1, sizeof(float), 1});
+    auto field = rt.create_field({"u", 65536, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::adaptive;
+    policy.warmup = 2;
+    policy.total_iterations = 20;
+
+    auto step = rt.step("adaptive_div_throw")
+                    .with_balance(policy)
+                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                    .build();
+
+    // Force use_sim divergence across ranks (rank 0 uses simulated_times, rank 1 does not).
+    if (rank == 0) {
+        rt.set_simulated_times(std::vector<double>(static_cast<std::size_t>(comm_size), 0.01));
+    }
+
+    bool threw_inconsistent = false;
+    try {
+        rt.execute(step);
+        rt.execute(step);
+    } catch (const harmony::Error& e) {
+        threw_inconsistent = (std::string(e.what()).find("inconsistent balance inputs") != std::string::npos);
+    }
+    assert(threw_inconsistent);
+    if (rank == 0) {
+        std::cout << "  [adaptive_collective_divergence_throws_cleanly] OK (ranks=" << comm_size << ")\n";
+    }
+}
+
+void test_clear_runtime_state_resets_adaptive_fields(int argc, char** argv) {
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+
+    // Run 1: leave adaptive state dirty (warmup=0 discard/probe, applied migration, elasticity).
+    rt.set_simulated_devices_count(2);
+    rt.set_partition({65536, 1, sizeof(float), 1});
+    auto f1 = rt.create_field({"u", 65536, 1, sizeof(float), harmony::BufferUsage::read_write,
+                               nullptr, harmony::RedistributionDependency::proportional});
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::adaptive;
+    policy.warmup = 0;
+    policy.total_iterations = 200;
+    auto s1 = rt.step("reset_run1")
+                  .with_balance(policy)
+                  .tag_field(f1, harmony::StepFieldRole::rebalance_source)
+                  .build();
+    rt.set_simulated_times({0.700, 0.300});
+    for (int it = 1; it <= 5; ++it) rt.execute(s1);
+    assert(rt.timing_report().balance.size() == 1);
+
+    // Reset via set_simulated_devices_count() (calls clear_runtime_state()).
+    rt.set_simulated_devices_count(2);
+    rt.set_partition({65536, 1, sizeof(float), 1});
+    auto f2 = rt.create_field({"u", 65536, 1, sizeof(float), harmony::BufferUsage::read_write,
+                               nullptr, harmony::RedistributionDependency::proportional});
+    auto s2 = rt.step("reset_run2")
+                  .with_balance(policy)
+                  .tag_field(f2, harmony::StepFieldRole::rebalance_source)
+                  .build();
+    rt.set_simulated_times({0.050, 0.050});
+    rt.execute(s2); // it=1: cold-start discard
+    rt.execute(s2); // it=2: warmed step 1
+    assert(rt.timing_report().balance.empty());
+    rt.execute(s2); // it=3: fresh auto-warmup probe!
+    const auto report = rt.timing_report();
+    assert(report.balance.size() == 1);
+    assert(report.balance[0].iteration == 3);
+    assert(report.balance[0].warmup_probe);
+
+    int rank = 0;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    if (rank == 0) {
+        std::cout << "  [clear_runtime_state_resets_adaptive_fields] OK\n";
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2635,6 +2985,11 @@ int main(int argc, char** argv) {
     test_overlap_zero_exposed_halo_retains_profitable_slow_cpu(argc, argv);
     test_exposed_halo_prunes_above_2pct_and_readmits(argc, argv);
     test_unoverlapped_halo_two_tier_prunes_above_2pct_and_readmits(argc, argv);
+    test_sensitivity_secant_precedes_elasticity_and_protects_clamped_renorm(argc, argv);
+    test_overlap_zero_exposed_halo_retains_below_100us_gain(argc, argv);
+    test_rollback_gamma_stiffening_and_donor_speedup_guard(argc, argv);
+    test_adaptive_collective_divergence_throws_cleanly(argc, argv);
+    test_clear_runtime_state_resets_adaptive_fields(argc, argv);
 
     if (rank == 0) {
         std::cout << "[PASS] test_adaptive_balance\n";
