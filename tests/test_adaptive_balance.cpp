@@ -1,7 +1,7 @@
 // Behavioral tests for BalanceMode::adaptive: lockstep AIMD geometric
 // scheduling, coherence-bounded amortization horizon, open-ended loops
-// (total_iterations == 0), and optional non-blocking skew watchdog on the
-// public harmony::Runtime facade.
+// (total_iterations == 0), halo safety caching, and granularity alignment on
+// the public harmony::Runtime facade.
 
 #include "harmony/runtime.hpp"
 
@@ -272,70 +272,6 @@ void test_coherence_horizon_contracts_on_volatile_workload(int argc, char** argv
     assert(!last.applied);
 
     std::cout << "  [volatile_contracts_horizon] OK (it155=" << last.reason << ")\n";
-}
-
-void test_optional_skew_watchdog_debounce_and_mpi_bor(int argc, char** argv) {
-    int comm_size = 1;
-    MPI_Comm_size(MPI_COMM_WORLD, &comm_size);
-
-    auto rt = harmony::Runtime::create(argc, argv);
-    rt.set_verbose(false);
-    // Ensure every MPI rank owns 2 local devices so rank 0 can exhibit local skew
-    // while rank 1 remains balanced (exercising MPI_BOR wakeup across ranks on -np 2).
-    const int total_devs = comm_size * 2;
-    rt.set_simulated_devices_count(total_devs);
-
-    constexpr std::size_t kElems = 4096;
-    rt.set_partition({kElems, 1, sizeof(float), 1});
-    auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
-                                  nullptr, harmony::RedistributionDependency::proportional});
-
-    harmony::AutoBalancePolicy policy;
-    policy.mode = harmony::BalanceMode::adaptive;
-    policy.enable_skew_watchdog = true;
-    policy.warmup = 5;
-    policy.total_iterations = 500;
-
-    auto step = rt.step("adaptive_watchdog")
-                    .with_balance(policy)
-                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
-                    .build();
-
-    const std::vector<double> balanced(static_cast<std::size_t>(total_devs), 0.010);
-    std::vector<double> rank0_skewed = balanced;
-    rank0_skewed[0] = 0.010;
-    rank0_skewed[1] = 0.050;  // local skew on rank 0 = 0.80 > 0.25
-
-    rt.start_timing();
-    // Balanced through checks at 5 (W=5), 15 (W=10), 35 (W=20), 75 (W=40 -> next scheduled 155, W=80).
-    rt.set_simulated_times(balanced);
-    for (int it = 1; it <= 75; ++it) rt.execute(step);
-
-    // Part A: Transient 2-checkpoint skew during W=80 (sub-checkpoints at +16=91, +32=107),
-    // cleared before +48=123. Must NOT trigger early wakeup; check still happens at 155.
-    rt.set_simulated_times(rank0_skewed);
-    for (int it = 76; it <= 107; ++it) rt.execute(step);
-    rt.set_simulated_times(balanced);
-    for (int it = 108; it <= 155; ++it) rt.execute(step);
-
-    // Now at it=155, W doubled to 160 (next scheduled check is 155 + 160 = 315).
-    // Part B: Sustained 3-checkpoint skew on rank 0 at +16=171, +32=187, +48=203.
-    // Must trigger early collective wakeup via MPI_BOR at it=203 on ALL ranks.
-    rt.set_simulated_times(rank0_skewed);
-    for (int it = 156; it <= 203; ++it) rt.execute(step);
-    rt.stop_timing();
-
-    const auto report = rt.timing_report();
-    std::vector<std::size_t> iters;
-    for (const auto& rec : report.balance) iters.push_back(rec.iteration);
-    assert_vector_equal_across_ranks(iters, rt.communicator());
-
-    const std::vector<std::size_t> expected = {5, 15, 35, 75, 155, 203};
-    assert(iters == expected);
-
-    std::cout << "  [skew_watchdog_mpi_bor] OK (checks:";
-    for (std::size_t it : iters) std::cout << " " << it;
-    std::cout << ")\n";
 }
 
 void test_marginal_elasticity_guard_prevents_wavefront_starvation(int argc, char** argv) {
@@ -1283,6 +1219,179 @@ void test_sub_halo_device_pruned_despite_slow_kernel_compute_gain(int argc, char
               << report.balance[0].reason << ")\n";
 }
 
+void test_halo_safety_cache_skips_steady_state_collectives_and_revalidates(int argc, char** argv) {
+    int comm_size = 1;
+    MPI_Comm_size(MPI_COMM_WORLD, &comm_size);
+
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    const int total_devs = std::max(2, comm_size * 2);
+    rt.set_simulated_devices_count(total_devs);
+
+    constexpr std::size_t kElems = 3072;
+    constexpr std::size_t kHaloSmall = 64;
+    constexpr std::size_t kHaloLarge = 2048;
+
+    rt.set_partition({kElems, 1, sizeof(float), 1});
+    auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    auto step_small = rt.step("halo_cache_small")
+                          .with_halo_exchange({kHaloSmall, {field}})
+                          .build();
+    auto step_large = rt.step("halo_cache_large")
+                          .with_halo_exchange({kHaloLarge, {field}})
+                          .build();
+
+    // Prime the cache with one validated step on the initial equal layout.
+    rt.execute(step_small);
+
+    // Steady-state iterations with unchanged layout and same halo width must
+    // incur zero halo-validation MPI_Allreduce calls (Phase::mpi_balance == 0).
+    rt.start_timing();
+    for (int it = 0; it < 100; ++it) {
+        rt.execute(step_small);
+    }
+    rt.stop_timing();
+
+    const auto steady_report = rt.timing_report();
+    double steady_max_mpi_bal = 0.0;
+    if (rt.rank() == 0) {
+        assert(!steady_report.ranks.empty());
+        for (const auto& rr : steady_report.ranks) {
+            steady_max_mpi_bal = std::max(steady_max_mpi_bal, rr.mpi_balance_seconds);
+        }
+        assert(steady_max_mpi_bal == 0.0);
+    }
+
+    // Reset partition and validate initial layout against kHaloMid (equal split >= 512 for np<=2).
+    rt.set_partition({kElems, 1, sizeof(float), 1});
+    constexpr std::size_t kHaloMid = 512;
+    auto step_mid = rt.step("halo_cache_mid")
+                        .with_halo_exchange({kHaloMid, {field}})
+                        .build();
+    // Validate initial layout against kHaloMid (equal split >= 512 for np<=2).
+    rt.execute(step_mid);
+
+    // Explicitly create a 256-element micro-partition (< 512 halo width).
+    std::vector<float> tiny_loads(static_cast<std::size_t>(total_devs), 1.0f);
+    tiny_loads[0] = static_cast<float>(256.0 / static_cast<double>(kElems));
+    for (int i = 1; i + 1 < total_devs; ++i) {
+        tiny_loads[static_cast<std::size_t>(i)] =
+            static_cast<float>((256.0 + static_cast<double>(i) * 512.0) / static_cast<double>(kElems));
+    }
+    rt.rebalance_to(tiny_loads);
+
+    // Next execute() MUST re-validate and prune the sub-halo partition identically
+    // across all MPI ranks.
+    rt.execute(step_mid);
+    std::vector<std::size_t> counts_after_rebal;
+    std::size_t total_after_rebal = 0;
+    for (const auto& p : rt.partitions()) {
+        assert(p.element_count == 0 || p.element_count >= kHaloMid);
+        counts_after_rebal.push_back(p.element_count);
+        total_after_rebal += p.element_count;
+    }
+    assert(total_after_rebal == kElems);
+    assert(counts_after_rebal[0] == 0);
+    assert_vector_equal_across_ranks(counts_after_rebal, rt.communicator());
+
+    // After pruning, steady-state steps again incur zero mpi_balance time.
+    rt.start_timing();
+    for (int it = 0; it < 50; ++it) {
+        rt.execute(step_mid);
+    }
+    rt.stop_timing();
+    const auto post_prune_report = rt.timing_report();
+    if (rt.rank() == 0) {
+        assert(!post_prune_report.ranks.empty());
+        for (const auto& rr : post_prune_report.ranks) {
+            assert(rr.mpi_balance_seconds == 0.0);
+        }
+    }
+
+    // A larger halo width on the SAME partition layout MUST invalidate the cache
+    // and re-validate (for kElems=3072, kHaloLarge=2048 forces a single active device).
+    rt.set_partition({kElems, 1, sizeof(float), 1});
+    rt.execute(step_small);  // warms cache at kHaloSmall=64
+    rt.execute(step_large);  // must re-validate at kHaloLarge=2048
+    std::vector<std::size_t> counts_after_large;
+    std::size_t active_large = 0;
+    std::size_t total_after_large = 0;
+    for (const auto& p : rt.partitions()) {
+        if (p.element_count > 0) {
+            ++active_large;
+            assert(p.element_count >= kHaloLarge);
+        }
+        counts_after_large.push_back(p.element_count);
+        total_after_large += p.element_count;
+    }
+    assert(total_after_large == kElems);
+    assert(active_large == 1);
+    assert_vector_equal_across_ranks(counts_after_large, rt.communicator());
+
+    if (rt.rank() == 0) {
+        std::cout << "  [halo_safety_cache] OK (steady_mpi_bal=" << steady_max_mpi_bal << "s)\n";
+    }
+}
+
+void test_power_of_two_and_non_power_of_two_granularity_alignment(int argc, char** argv) {
+    struct Case {
+        std::size_t elems;
+        std::size_t gran;
+        int devs;
+    };
+    const std::vector<Case> cases = {
+        {1000, 64, 4},    // power-of-two, n / 256 < devs (hits granularity fallback cut path)
+        {4300, 512, 4},   // power-of-two > kLaunchAlignment with trailing remainder 204
+        {1057, 100, 4},   // non-power-of-two with trailing remainder 57
+        {300, 17, 4},     // prime non-power-of-two with trailing remainder 11
+    };
+    const std::vector<std::vector<float>> load_schedules = {
+        {0.13f, 0.41f, 0.77f, 1.0f},
+        {0.0f, 0.33f, 0.67f, 1.0f},
+        {0.55f, 0.55f, 0.99f, 1.0f},
+        {0.25f, 0.50f, 0.75f, 1.0f},
+    };
+
+    for (const Case& tc : cases) {
+        auto rt = harmony::Runtime::create(argc, argv);
+        rt.set_verbose(false);
+        rt.set_simulated_devices_count(tc.devs);
+        rt.set_partition({tc.elems, 1, sizeof(float), tc.gran});
+
+        auto check_layout = [&]() {
+            const auto& parts = rt.partitions();
+            assert(parts.size() == static_cast<std::size_t>(tc.devs));
+            std::size_t offset = 0;
+            std::vector<std::size_t> counts;
+            for (std::size_t i = 0; i < parts.size(); ++i) {
+                assert(parts[i].global_offset == offset);
+                assert((parts[i].global_offset % tc.gran) == 0);
+                if (i + 1 < parts.size()) {
+                    assert((parts[i].element_count % tc.gran) == 0);
+                }
+                offset += parts[i].element_count;
+                counts.push_back(parts[i].element_count);
+            }
+            assert(offset == tc.elems);
+            assert_vector_equal_across_ranks(counts, rt.communicator());
+        };
+
+        check_layout();
+        for (const auto& loads : load_schedules) {
+            rt.rebalance_to(loads);
+            check_layout();
+        }
+    }
+
+    int rank = 0;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    if (rank == 0) {
+        std::cout << "  [granularity_alignment] OK (pow2 + non-pow2 cases=" << cases.size() << ")\n";
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1295,7 +1404,6 @@ int main(int argc, char** argv) {
     test_post_migration_reset_and_unbounded_total_iterations(argc, argv);
     test_coherence_horizon_expands_on_gradual_drift_without_l2_threshold(argc, argv);
     test_coherence_horizon_contracts_on_volatile_workload(argc, argv);
-    test_optional_skew_watchdog_debounce_and_mpi_bor(argc, argv);
     test_marginal_elasticity_guard_prevents_wavefront_starvation(argc, argv);
     test_circuit_breaker_rollback_and_directional_cooldown(argc, argv);
     test_rollback_cooldown_preserves_unrelated_boundary_cooldown(argc, argv);
@@ -1311,6 +1419,8 @@ int main(int argc, char** argv) {
     test_sub_threshold_device_kept_when_compute_outweighs_overhead(argc, argv);
     test_pruning_keeps_at_least_one_active_device(argc, argv);
     test_sub_halo_device_pruned_despite_slow_kernel_compute_gain(argc, argv);
+    test_halo_safety_cache_skips_steady_state_collectives_and_revalidates(argc, argv);
+    test_power_of_two_and_non_power_of_two_granularity_alignment(argc, argv);
 
     if (rank == 0) {
         std::cout << "[PASS] test_adaptive_balance\n";

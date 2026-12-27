@@ -303,6 +303,10 @@ private:
     std::vector<ResolvedFieldArg> resolve_field_args(const KernelInvocation& ki, const ExecutionStep& step) const;
     void validate_invocation(const KernelInvocation& ki, const std::vector<ResolvedFieldArg>& fields) const;
     void prune_micro_partitions_for_halos(std::size_t max_halo_width);
+    void bump_partition_generation() noexcept {
+        ++partition_generation_;
+        verified_safe_halo_width_ = 0;
+    }
     std::vector<std::size_t> assign_queues(const std::vector<std::vector<ResolvedFieldArg>>& fields) const;
     void run_invocation(const KernelInvocation& ki, const std::vector<ResolvedFieldArg>& fields,
                         std::size_t queue_slot, HaloSync sync);
@@ -402,7 +406,6 @@ private:
                                                   std::size_t current_window,
                                                   std::size_t remaining_iterations,
                                                   bool unbounded_total);
-    bool evaluate_adaptive_skew_watchdog();
     bool maybe_rebalance_hierarchical(const std::vector<FieldHandle>& requested_fields,
                                       const AutoBalancePolicy& policy, BalanceRecord& record);
     std::vector<double> collect_global_balance_times_from_window(const char* context);
@@ -459,6 +462,9 @@ private:
     std::vector<int> all_device_counts_;  // devices per rank
     std::vector<DevicePartition> partitions_;
     std::optional<PartitionSpec> partition_;
+    std::uint64_t partition_generation_{0};
+    std::uint64_t verified_halo_generation_{0};
+    std::size_t verified_safe_halo_width_{0};
 
     std::unordered_map<int, detail::RegisteredField> fields_;
     std::unordered_map<int, detail::RegisteredKernel> kernels_;
@@ -510,8 +516,6 @@ private:
     std::size_t adaptive_next_check_iteration_{0};
     std::size_t adaptive_coherence_horizon_{0};
     std::vector<double> adaptive_prev_shares_;
-    std::uint32_t adaptive_skew_bits_{0};
-    std::vector<double> adaptive_last_skew_window_;
     // S1: marginal elasticity guard & post-migration circuit-breaker rollback state.
     bool adaptive_verify_pending_{false};
     bool adaptive_last_was_rollback_{false};

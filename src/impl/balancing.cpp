@@ -1066,7 +1066,6 @@ namespace {
 
 constexpr std::size_t kAdaptiveMaxHorizon = (1ull << 24);      // cap when total_iterations <= 0
 constexpr double kAdaptiveCoherenceTolerance = 0.03;           // normalized capacity share shift tolerance
-constexpr double kAdaptiveSkewTrigger = 0.25;                  // normalized local inter-device skew trigger
 constexpr double kAdaptiveElasticityMinSizeChange = 0.05;      // |dN|/N_prev threshold to evaluate elasticity
 constexpr double kAdaptiveElasticityFloor = 0.20;              // E_i < 0.20 damps/freezes further shrinking
 constexpr double kAdaptiveRollbackDegradationTolerance = 0.15; // T_j > 1.15 * T_max_before triggers rollback
@@ -1275,11 +1274,11 @@ bool apply_marginal_elasticity_guard(const std::vector<DevicePartition>& old_par
         const std::size_t proposed_drop = n_cur - new_parts[i].element_count;
         std::size_t allowed_drop =
             static_cast<std::size_t>(std::floor(lambda * static_cast<double>(proposed_drop)));
-        allowed_drop = (allowed_drop / gran) * gran;
+        allowed_drop = detail::align_down(allowed_drop, gran);
         std::size_t min_target = n_cur - std::min(allowed_drop, proposed_drop);
         if (max_halo_width > 0 && min_target > 0 && min_target < max_halo_width &&
             n_cur >= max_halo_width && new_parts[i].element_count == 0) {
-            const std::size_t min_halo_aligned = ((max_halo_width + gran - 1) / gran) * gran;
+            const std::size_t min_halo_aligned = detail::align_up(max_halo_width, gran);
             min_target = std::min(n_cur, min_halo_aligned);
         }
         if (min_target <= new_parts[i].element_count) continue;
@@ -1315,14 +1314,14 @@ bool apply_marginal_elasticity_guard(const std::vector<DevicePartition>& old_par
     if (total_raw_surplus < deficit) return false;
 
     std::size_t remaining = deficit;
-    const std::size_t rem_needed = remaining % gran;
+    const std::size_t rem_needed = detail::align_rem(remaining, gran);
     if (rem_needed > 0) {
         bool rem_matched = false;
         for (std::size_t idx = n; idx > 0; --idx) {
             const std::size_t j = idx - 1;
             if (raw_surplus[j] >= rem_needed &&
                 new_parts[j].element_count >= rem_needed &&
-                ((new_parts[j].element_count - rem_needed) % gran) == 0) {
+                detail::align_rem(new_parts[j].element_count - rem_needed, gran) == 0) {
                 const std::size_t after_rem = new_parts[j].element_count - rem_needed;
                 if (max_halo_width > 0 && old_parts[j].element_count < max_halo_width &&
                     after_rem > 0 && after_rem < max_halo_width &&
@@ -1351,7 +1350,7 @@ bool apply_marginal_elasticity_guard(const std::vector<DevicePartition>& old_par
                 (after_rem > max_halo_width) ? (after_rem - max_halo_width) : 0;
             safe_raw = std::min(safe_raw, keep_margin);
         }
-        surplus[j] = (safe_raw / gran) * gran;
+        surplus[j] = detail::align_down(safe_raw, gran);
         total_surplus += surplus[j];
     }
 
@@ -1362,17 +1361,17 @@ bool apply_marginal_elasticity_guard(const std::vector<DevicePartition>& old_par
             const double share = static_cast<double>(surplus[j]) / static_cast<double>(total_surplus);
             std::size_t take = std::min(
                 surplus[j], static_cast<std::size_t>(std::floor(share * static_cast<double>(aligned_deficit))));
-            take = (take / gran) * gran;
+            take = detail::align_down(take, gran);
             taken[j] += take;
             remaining -= take;
         }
         for (std::size_t j = 0; j < n && remaining > 0; ++j) {
-            const std::size_t rem_taken = taken[j] % gran;
+            const std::size_t rem_taken = detail::align_rem(taken[j], gran);
             const std::size_t aligned_taken = taken[j] - rem_taken;
             if (aligned_taken < surplus[j]) {
                 const std::size_t donor_extra = surplus[j] - aligned_taken;
                 std::size_t extra = std::min(remaining, donor_extra);
-                extra = (extra / gran) * gran;
+                extra = detail::align_down(extra, gran);
                 taken[j] += extra;
                 remaining -= extra;
             }
@@ -1385,7 +1384,7 @@ bool apply_marginal_elasticity_guard(const std::vector<DevicePartition>& old_par
         if (clamped[j] || old_parts[j].element_count != 0) continue;
         if (new_parts[j].element_count <= taken[j]) continue;
         const std::size_t left = new_parts[j].element_count - taken[j];
-        if (left <= remaining && (left % gran) == 0) {
+        if (left <= remaining && detail::align_rem(left, gran) == 0) {
             taken[j] = new_parts[j].element_count;
             remaining -= left;
         }
@@ -1475,71 +1474,6 @@ std::size_t Runtime::Impl::update_adaptive_coherence_horizon(
     adaptive_prev_shares_ = std::move(shares);
     return unbounded_total ? adaptive_coherence_horizon_
                            : std::min(remaining_iterations, adaptive_coherence_horizon_);
-}
-
-bool Runtime::Impl::evaluate_adaptive_skew_watchdog() {
-    bool has_sample = false;
-    double local_skew = 0.0;
-
-    if (!simulated_times_.empty()) {
-        std::size_t local_count = 0;
-        double min_t = std::numeric_limits<double>::infinity();
-        double max_t = 0.0;
-        for (std::size_t i = 0; i < partitions_.size() && i < simulated_times_.size(); ++i) {
-            const DevicePartition& dp = partitions_[i];
-            if (dp.owning_rank != rank_ || dp.element_count == 0) continue;
-            const double t = simulated_times_[i];
-            if (!std::isfinite(t) || t <= 0.0) continue;
-            min_t = std::min(min_t, t);
-            max_t = std::max(max_t, t);
-            ++local_count;
-        }
-        if (local_count >= 2 && max_t > 0.0) {
-            has_sample = true;
-            local_skew = (max_t - min_t) / max_t;
-        }
-    } else if (activity_.size() >= 2) {
-        // Strictly non-blocking CL_COMPLETE event harvest; never clFinish/clWaitForEvents.
-        update_balance_window_events(false);
-        if (adaptive_last_skew_window_.size() != activity_.size()) {
-            adaptive_last_skew_window_.assign(activity_.size(), 0.0);
-        }
-        std::size_t local_count = 0;
-        double min_delta = std::numeric_limits<double>::infinity();
-        double max_delta = 0.0;
-        for (const DevicePartition& dp : partitions_) {
-            if (dp.owning_rank != rank_ || dp.element_count == 0) continue;
-            if (dp.local_index < 0 || static_cast<std::size_t>(dp.local_index) >= activity_.size()) continue;
-            const std::size_t d = static_cast<std::size_t>(dp.local_index);
-            const double delta = std::max(0.0, activity_[d].window[0] - adaptive_last_skew_window_[d]);
-            min_delta = std::min(min_delta, delta);
-            max_delta = std::max(max_delta, delta);
-            ++local_count;
-        }
-        if (local_count >= 2 && min_delta > 0.0 && max_delta > 0.0) {
-            has_sample = true;
-            local_skew = (max_delta - min_delta) / max_delta;
-            for (std::size_t d = 0; d < activity_.size(); ++d) {
-                adaptive_last_skew_window_[d] = activity_[d].window[0];
-            }
-        }
-    }
-
-    if (has_sample) {
-        adaptive_skew_bits_ =
-            (adaptive_skew_bits_ << 1) | static_cast<std::uint32_t>(local_skew > kAdaptiveSkewTrigger);
-    }
-
-    const unsigned char local_trigger =
-        ((adaptive_skew_bits_ & 0x7u) == 0x7u) ? 1u : 0u;
-    unsigned char global_trigger = 0u;
-    {
-        PhaseTimer mpi_timer(*this, Phase::mpi_balance);
-        detail::check_mpi(
-            MPI_Allreduce(&local_trigger, &global_trigger, 1, MPI_UNSIGNED_CHAR, MPI_BOR, comm_),
-            "MPI_Allreduce(adaptive skew watchdog)");
-    }
-    return global_trigger != 0u;
 }
 
 bool Runtime::Impl::propose_adaptive_division(std::vector<DevicePartition>& new_parts,
