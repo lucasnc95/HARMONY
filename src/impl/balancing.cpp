@@ -2463,7 +2463,11 @@ double Runtime::Impl::effective_intra_slope(std::size_t total_bytes) const {
         return migration_topo_intra_prior_;
     }
     if (profiling_data_has_file_ && !profiling_data_.empty()) {
-        return profile_segment_slope(total_bytes);
+        const double prof_slope = profile_segment_slope(total_bytes);
+        // On single-rank runs the profile measures local host-staged copies directly;
+        // on multi-rank runs migration_profiler records worst-case inter-rank MPI slopes,
+        // so never price intra-rank PCIe slower than the conservative PCIe default.
+        return (size() <= 1) ? prof_slope : std::min(kDefaultIntraMigrationSlopeSeconds, prof_slope);
     }
     return kDefaultIntraMigrationSlopeSeconds;
 }
@@ -2476,7 +2480,7 @@ double Runtime::Impl::effective_inter_slope(std::size_t total_bytes) const {
         return migration_topo_inter_prior_;
     }
     if (profiling_data_has_file_ && !profiling_data_.empty()) {
-        return profile_segment_slope(total_bytes);
+        return std::max(profile_segment_slope(total_bytes), effective_intra_slope(total_bytes));
     }
     return std::max(kDefaultInterMigrationSlopeSeconds, migration_topo_intra_prior_);
 }
@@ -2519,17 +2523,46 @@ void Runtime::Impl::update_migration_cost_model(const MigrationVolume& volume,
         ++migration_intra_samples_;
     } else {
         // Migration with inter-rank MPI traffic: subtract estimated intra-rank share
-        // (if mixed) and calibrate inter slope only from strictly positive residuals
-        // so intra overestimation cannot drag migration_slope_inter_ toward 0.
+        // (if mixed) and calibrate inter slope from positive residuals; if an uncalibrated
+        // prior overestimated fast hardware on a mixed transfer, seed uncalibrated tiers
+        // from the joint transfer rate instead of deadlocking at uncalibrated defaults.
+        const double prior_intra = effective_intra_slope(total_bytes);
         const double intra_share = (volume.intra_bytes > 0)
-            ? (effective_intra_slope(total_bytes) * static_cast<double>(volume.intra_bytes))
+            ? (prior_intra * static_cast<double>(volume.intra_bytes))
             : 0.0;
         const double inter_seconds = transfer_seconds - intra_share;
+        const double m_joint = (total_bytes > 0)
+            ? (transfer_seconds / static_cast<double>(total_bytes))
+            : 0.0;
         if (inter_seconds > 0.0) {
             double sample_m_inter = inter_seconds / static_cast<double>(volume.inter_bytes);
-            if (volume.intra_bytes > 0 && migration_intra_calibrated_) {
+            if (volume.intra_bytes > 0 && !migration_intra_calibrated_ && sample_m_inter < prior_intra) {
+                migration_slope_intra_ = m_joint;
+                migration_intra_calibrated_ = true;
+                ++migration_intra_samples_;
+                sample_m_inter = m_joint;
+            } else if (volume.intra_bytes > 0 && migration_intra_calibrated_) {
                 sample_m_inter = std::max(sample_m_inter, migration_slope_intra_);
             }
+            if (!migration_inter_calibrated_) {
+                migration_slope_inter_ = sample_m_inter;
+                migration_inter_calibrated_ = true;
+            } else {
+                migration_slope_inter_ =
+                    (1.0 - kMigrationEwmaAlpha) * migration_slope_inter_ + kMigrationEwmaAlpha * sample_m_inter;
+            }
+            ++migration_inter_samples_;
+        } else if (volume.intra_bytes > 0 && (!migration_intra_calibrated_ || !migration_inter_calibrated_)) {
+            if (!migration_intra_calibrated_) {
+                migration_slope_intra_ = std::min(prior_intra, m_joint);
+                migration_intra_calibrated_ = true;
+                ++migration_intra_samples_;
+            }
+            const double rem = std::max(
+                0.0, transfer_seconds - migration_slope_intra_ * static_cast<double>(volume.intra_bytes));
+            const double sample_m_inter = std::max(
+                migration_slope_intra_,
+                (rem > 0.0) ? (rem / static_cast<double>(volume.inter_bytes)) : m_joint);
             if (!migration_inter_calibrated_) {
                 migration_slope_inter_ = sample_m_inter;
                 migration_inter_calibrated_ = true;
@@ -2555,7 +2588,8 @@ double Runtime::Impl::get_migration_overhead(const MigrationVolume& volume, std:
     double sync_overhead = 0.0;
     if (migration_cost_calibrated_) {
         sync_overhead = static_cast<double>(effective_fields) * migration_sync_latency_;
-    } else if (profiling_data_has_file_ && !profiling_data_.empty()) {
+    } else if (profiling_data_has_file_ && !profiling_data_.empty() &&
+               (size() <= 1 || volume.inter_bytes > 0)) {
         auto it = std::lower_bound(profiling_data_.begin(), profiling_data_.end(), total_bytes,
                                    [](const detail::ProfileSegment& p, std::size_t v) { return p.max_volume < v; });
         if (it == profiling_data_.end()) it = std::prev(profiling_data_.end());

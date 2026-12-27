@@ -765,6 +765,115 @@ void test_mixed_ewma_negative_residual_preserves_inter_slope(int argc, char** ar
     assert(cost_after > 0.080);
 }
 
+void test_multirank_profiling_file_preserves_fast_intra_and_calibrates_mixed(int argc, char** argv) {
+    int rank = 0;
+    int comm_size = 1;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    MPI_Comm_size(MPI_COMM_WORLD, &comm_size);
+
+    int pid = 0;
+    if (rank == 0) pid = static_cast<int>(getpid());
+    MPI_Bcast(&pid, 1, MPI_INT, 0, MPI_COMM_WORLD);
+    const std::string profile_path =
+        "/tmp/harmony_test_multirank_profile_" + std::to_string(pid) + ".txt";
+    if (rank == 0) {
+        // Simulate multi-node migration_profiler file recording slow 1GbE MPI slope
+        // (~50 ns/B = ~52.4 ms/MiB) and 5 ms network latency.
+        std::ofstream pf(profile_path);
+        pf << "max_volume seconds_per_byte latency_seconds\n";
+        pf << "67108864 5.0e-8 0.005\n";
+    }
+    MPI_Barrier(MPI_COMM_WORLD);
+
+    {
+        auto rt = harmony::Runtime::create(argc, argv);
+        rt.set_verbose(false);
+        if (comm_size == 1) {
+            rt.set_simulated_ranks_for_testing(2);
+        }
+        rt.set_simulated_devices_count(4);
+
+        // 16 MiB total across 2 ranks (rank 0: dev0, dev1; rank 1: dev2, dev3).
+        constexpr std::size_t kElems = 4ull * 1024ull * 1024ull;
+        rt.set_partition({kElems, 1, sizeof(float), 1});
+        auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                      nullptr, harmony::RedistributionDependency::proportional});
+
+        harmony::AutoBalancePolicy policy;
+        policy.mode = harmony::BalanceMode::dynamic_profiled;
+        policy.interval = 1;
+        policy.warmup = 0;
+        policy.total_iterations = 20;
+        policy.profiling_file = profile_path;
+
+        auto step = rt.step("multirank_profile_two_tier")
+                        .with_balance(policy)
+                        .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                        .build();
+
+        rt.start_timing();
+
+        // 1. Before any live calibration, propose a pure intra-rank adjustment on rank 0
+        //    (dev1 -> dev0, 2 MiB, V_inter == 0). Must be priced at fast PCIe prior (~2.2 ms),
+        //    NOT the slow 50 ns/B + 5 ms inter-node MPI profile (~110 ms), so a ~15 ms/it
+        //    local GPU<->CPU gain is applied rather than blocked.
+        rt.set_simulated_times({0.010, 0.030, 0.015, 0.015});
+        rt.execute(step);
+        const auto rep1 = rt.timing_report();
+        assert(rep1.balance.size() == 1);
+        const double pure_intra_uncal_cost = parse_cost_seconds(rep1.balance.back().reason);
+        if (rank == 0) {
+            std::cout << "  [multirank_profile np=" << comm_size
+                      << "] pure_intra_uncal_cost=" << pure_intra_uncal_cost
+                      << " applied=" << rep1.balance.back().applied << "\n";
+        }
+        assert(pure_intra_uncal_cost < 0.010);
+        assert(rep1.balance.back().applied);
+
+        // 2. Fresh runtime with the same slow multi-node profiling file executing ONLY mixed
+        //    (PCIe + MPI) migrations on a fast interconnect (e.g. 2 MiB intra + 1 MiB inter
+        //    completing in 0.6 ms total, faster than even the 1 GB/s PCIe default).
+        //    Must calibrate both uncalibrated slopes instead of deadlocking at 50 ns/B (~160 ms).
+        auto rt2 = harmony::Runtime::create(argc, argv);
+        rt2.set_verbose(false);
+        if (comm_size == 1) {
+            rt2.set_simulated_ranks_for_testing(2);
+        }
+        rt2.set_simulated_devices_count(4);
+        rt2.set_partition({kElems, 1, sizeof(float), 1});
+        auto f2 = rt2.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                    nullptr, harmony::RedistributionDependency::proportional});
+        auto step2 = rt2.step("multirank_profile_mixed_fast")
+                         .with_balance(policy)
+                         .tag_field(f2, harmony::StepFieldRole::rebalance_source)
+                         .build();
+
+        rt2.start_timing();
+        rt2.set_simulated_migration_seconds(0.0006);
+        rt2.rebalance_to({0.375f, 0.5625f, 0.78125f, 1.0f});
+        rt2.rebalance_to({0.25f, 0.50f, 0.75f, 1.0f});
+        rt2.clear_simulated_migration_seconds();
+
+        // Propose cross-rank move (2 MiB inter + 1 MiB intra): must reflect fast calibrated
+        // mixed transfers (< 5 ms), not remain deadlocked on the 50 ns/B profile (> 100 ms).
+        rt2.set_simulated_times({0.015, 0.015, 0.025, 0.025});
+        rt2.execute(step2);
+        rt2.stop_timing();
+        rt.stop_timing();
+
+        const auto rep2 = rt2.timing_report();
+        const double mixed_cal_cost = parse_cost_seconds(rep2.balance.back().reason);
+        if (rank == 0) {
+            std::cout << "  [multirank_profile_mixed np=" << comm_size
+                      << "] mixed_cal_cost=" << mixed_cal_cost << "\n";
+        }
+        assert(mixed_cal_cost < 0.005);
+    }
+
+    MPI_Barrier(MPI_COMM_WORLD);
+    if (rank == 0) std::remove(profile_path.c_str());
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -783,6 +892,7 @@ int main(int argc, char** argv) {
     test_topo_metrics_seeds_two_tier_priors_and_preserves_contention(argc, argv);
     test_adaptive_mode_two_tier_and_default_ordering(argc, argv);
     test_mixed_ewma_negative_residual_preserves_inter_slope(argc, argv);
+    test_multirank_profiling_file_preserves_fast_intra_and_calibrates_mixed(argc, argv);
 
     if (rank == 0) {
         std::cout << "[PASS] test_migration_cost\n";
