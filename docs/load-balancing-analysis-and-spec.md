@@ -4,7 +4,7 @@
 
 This specification documents empirical findings from the five multi-device paper benchmarks (`his`, `ocean`, `lu`, `map`, `cardiac`), catalogs structural failure hypotheses in the current HARMONY load-balancing model, records accepted and rejected improvement strategies with their mathematical and computational foundations, and defines strict **DO** and **DO NOT** engineering rules for future Layer 1 runtime evolution.
 
-> **Governance Boundary**: Per [`CODING_STANDARDS.md`](../CODING_STANDARDS.md) and [`docs/adr/0001-non-invasive-pbs-super-job.md`](./adr/0001-non-invasive-pbs-super-job.md), `include/harmony/` and `src/` remain frozen against the per-file content manifest at `tests/core_freeze_manifest.json` during Layer 2 evaluation. Implementing any runtime change specified here requires an explicit Layer 1 issue and ADR amendment; see [`docs/adr/0003-adaptive-load-balancing-design-constraints.md`](./adr/0003-adaptive-load-balancing-design-constraints.md).
+> **Governance Boundary**: Per [`CODING_STANDARDS.md`](../CODING_STANDARDS.md) and [`docs/adr/0001-non-invasive-pbs-super-job.md`](./adr/0001-non-invasive-pbs-super-job.md), `include/harmony/` and `src/` remain frozen against the per-file content manifest at `tests/core_freeze_manifest.json` during Layer 2 evaluation. Implementing any runtime change specified here requires an explicit Layer 1 issue and ADR amendment; see [`docs/adr/0003-adaptive-load-balancing-design-constraints.md`](./adr/0003-adaptive-load-balancing-design-constraints.md) and [`docs/adr/0005-parameter-free-topology-aware-adaptive-balancing.md`](./adr/0005-parameter-free-topology-aware-adaptive-balancing.md) (Section 6 below supersedes the fixed-constant heuristics of Sections 3–4 for the next authorized Layer 1 revision).
 
 ---
 
@@ -211,6 +211,73 @@ When a Layer 1 runtime branch implements `S1`–`S5` and `S9`–`S10`, verificat
 
 ---
 
+## 6. Post-Cluster Review & ADR-0005 Parameter-Free, Topology-Aware Specification
+
+Following initial Layer 1 delivery of `S1`–`S5` and `S9`–`S10` ([`docs/adr/0003-adaptive-load-balancing-design-constraints.md`](./adr/0003-adaptive-load-balancing-design-constraints.md)), multi-node cluster comparison against `dynamic_profiled` revealed an asymmetric outcome that motivates the simplified, parameter-free architecture formalized in [`docs/adr/0005-parameter-free-topology-aware-adaptive-balancing.md`](./adr/0005-parameter-free-topology-aware-adaptive-balancing.md).
+
+### 6.1. Post-Cluster Evidence & Root-Cause Audit
+
+- **Observed (Codebase & Qualitative Cluster Outcome)**:
+  1. **Wavefront stabilization vs. stationary/smooth-drift degradation**: On the cluster, `BalanceMode::adaptive` resolved the severe `cardiac` dynamic regression (`H1`), but overall performance tied `dynamic_profiled` and degraded on workloads with stationary or smooth-drift balancing characteristics (notably `his`).
+  2. **Shared `S3` baseline upgrade and harness asymmetry**: Intra-rank PCIe byte accounting (`max_bytes_received_by_a_rank`), online EWMA transfer calibration (`update_migration_cost_model`), and the persistent `64 MiB` host staging buffer (`migration_staging_buffer_`) were wired globally into `apply_partitions()` and `get_migration_overhead()`, upgrading `dynamic_profiled` alongside `adaptive`. Meanwhile, **Pre-Cluster Validation** ([`benchmarks/run_super_matrix.sh`](../benchmarks/run_super_matrix.sh)) omitted `--balance-warmup` (`warmup = 0`, where `adaptive` defaulted to `10` while `dynamic_profiled` waited until `interval`) over sub-`100 ms` runs, whereas cluster [`scripts/pbs/paper_run.sh`](../scripts/pbs/paper_run.sh) passes `WARMUP=10` to both policies over `70–1,170 s` runs.
+  3. **Unnormalized elasticity freeze under global stiffening (`his`)**: `apply_marginal_elasticity_guard()` computes $E_i$ from raw partition step durations $T_i$ rather than normalized step shares $\tau_i = T_i / \sum_k T_k$. When `his` stiffens globally (`244 → 281 ms/it`), any previously shrunk partition ($\Delta N_i < 0$) that observes $\Delta T_i > 0$ yields $E_i < 0 < 0.20$, falsely freezing further drift tracking. In addition, its ~195-LOC post-discretization integer donor redistribution fails silently (`return false`) across remainder and sub-halo corner cases.
+  4. **Control-loop self-sabotage (`0.65`, `0.03`, `20`, `8`, `1024`, `64`)**: Initializing **Coherence Horizon** to `H_coh = 20` (`500×` below `R = 9,990`), collapsing `H_coh <- W` whenever post-migration cache residency shifts shares by `>= 0.03`, braking every post-warmup move by `beta = 0.65`, and resetting `W = 8` after every applied migration suppresses early polish and forces 7 consecutive GPU-draining `clWaitForEvents` checks (`8 → 16 → 32 → 64 → 128 → 256 → 512 → 1024`) per migration.
+  5. **Overlap-blind pruning and `window[0]` timing (`H6` / `S10`)**: `compute_balance_window_elapsed_local()` still reads `DeviceActivity::window[0]` (pure kernel time) instead of `window[1]` (`kernel + halo`). Conversely, `propose_adaptive_division()` prices boundary overhead via synchronous `get_migration_overhead(2 * halo_bytes)` even when `HaloSync::overlap` hides halo transfers beneath `~118 ms` interior GPU kernels in `his` (falsely pruning `Xeon E5620`), while `kAdaptivePruneShareFloor = 0.02` blocks testing `Opteron 6272` (`4%–7%` share) in halo-bound `ocean`.
+  6. **Single-tier migration slope & dead `S5` watchdog**: `max_bytes_received_by_a_rank()` sums intra-node PCIe bytes and inter-node MPI bytes `1:1` into a single `migration_slope_` (conflating `~8 GB/s` PCIe with slower inter-node MPI links), while `Runtime::set_topo_metrics()` is never called by any benchmark or example. `AutoBalancePolicy::enable_skew_watchdog` is `false` everywhere and compares raw local kernel times.
+  7. **Per-iteration MPI barrier defect in `Runtime::execute()`**: `prune_micro_partitions_for_halos()` executes two synchronous `MPI_Allreduce` calls on *every iteration* whenever `max_halo_width > 0` (`20,000` global MPI collectives in a 10,000-step `his` or `ocean` run), even when `partitions_` has not changed, and each adaptive balance check runs up to 8 MPI collectives plus two `clWaitForEvents` drains on no-ops.
+- **Inferred**: Eliminating the arbitrary constants, normalizing elasticity against global stiffening, pricing **Exposed Halo Overhead** on `window[1]`, separating intra-rank PCIe from inter-rank MPI migration slopes, and removing per-step/per-check collective and queue-drain stalls directly removes the stationary/smooth-drift penalties while preserving `cardiac` wavefront protection.
+- **Unverified**: Exact numeric wall-clock deltas of the ADR-0005 revision on `compute-0-2` and `compute-3-6` until paired **Unprofiled Repetition** runs execute on the cluster after the authorized Layer 1 implementation lands.
+
+---
+
+### 6.2. ADR-0005 Parameter-Free, Topology-Aware Control Laws (Superseding Fixed Heuristics in `S1`–`S5`, `S9`–`S10`)
+
+All eleven hardcoded tuning constants (`beta = 0.65`, `E_floor = 0.20`, `min_dn = 0.05`, `tol = 0.03`, `H_coh_init = 20`, `W_verify = 8`, `W_max = 1024`, `cooldown = 64`, `rollback_deg = 0.15`, `prune_floor = 0.02`, `default_warmup = 10`) and `S5` (`enable_skew_watchdog`) are retired in favor of self-derived physical quantities:
+
+1. **Unified Share-Space Local Sensitivity (**Secant Damping** + Normalized **Marginal Elasticity**, `~15 LOC`)**:
+   Evaluate local sensitivity directly on continuous device shares *before* `partitions_from_loads()`, using normalized step cost $\tau_i = T_i / \sum_k T_k$ and apparent capacity share $\hat{s}_i = C_i / \sum_k C_k$, comparing prior applied share change $\Delta s_i = s_i^{\text{cur}} - s_i^{\text{prev}}$ with apparent capacity response $\Delta \hat{s}_i = \hat{s}_i^{\text{now}} - \hat{s}_i^{\text{prev}}$:
+   - **Exogenous drift or stationary response ($\Delta s_i = 0$ or $\Delta \hat{s}_i = 0$)**: gain `1.0` (tracks `his` drift in one full step).
+   - **Opposing capacity bounce ($\Delta s_i \cdot \Delta \hat{s}_i < 0$, cache/working-set cliff `ocean`)**: 1D fixed-point **Secant Damping**:
+     $$\beta_i = \frac{|\Delta s_i|}{|\Delta s_i| + |\Delta \hat{s}_i|} \in (0, 1]$$
+     Unlike global Total-Variation damping ($\beta = 1 - D$, an $L_1$ average that yields $\beta = 0.96$ when a `4%`-share CPU doubles to `8%` and stalls the $L_\infty$ cluster barrier $\max_i T_i$, while needlessly braking exogenous GPU drift when $\Delta s_i = 0$), per-device **Secant Damping** is `log`-free, `0/0`-safe for arbitrarily small $|\Delta s_i|$, and damps `4% ↔ 8%` cache ping-pong directly to `6%` ($\beta_1 = 0.50$).
+   - **Same-direction shrink collapse ($\Delta s_i < 0$ and $\hat{s}_i^{\text{now}} < s_i^{\text{cur}}$, `cardiac` wavefront)**: clamp proposed shrink in continuous `shares` by $\lambda_i = \operatorname{clamp}(\tilde{E}_i, 0, 1)$ where $\tilde{E}_i = \frac{\Delta \tau_i / \tau_i^{\text{prev}}}{\Delta s_i / s_i^{\text{prev}}}$, delegating all granularity, conservation, and remainder rounding to `partitions_from_loads()`.
+
+2. **Continuous Harmonic **Coherence Horizon** & Ceiling-Free AIMD Scheduling**:
+   - **Harmonic Horizon**: Let $D = \frac{1}{2}\sum_i |\hat{s}_i^{(k)} - \hat{s}_i^{(k-1)}|$ over $\Delta k$ elapsed iterations ($D / \Delta k = 0$ on initial exit from artificial `1/P` equal split, and $1/R = 0$ when `total_iterations <= 0`):
+     $$H_{\text{eff}} = \frac{1}{\frac{1}{R} + \frac{D}{\Delta k}}$$
+     Yields $H_{\text{eff}} \approx R$ immediately on stationary and smooth-drift runs (`lu`, `map`, `ocean`, `his`) while contracting smoothly to $\sim \Delta k / D$ under high-velocity wave shifts (`cardiac`).
+   - **Structural Auto-Warmup**: Honor explicit `policy.warmup > 0`; when `policy.warmup == 0`, discard cold-start iteration `1` and execute the initial probe after one complete double-buffer structural cycle (`2` warmed steps, iteration `3`).
+   - **Ceiling-Free AIMD & Payback Window**: Remove `W_max = 1024` (`W <<= 1` up to `R`). Set post-migration next window from migration payback $W_{\text{payback}} = \lceil T_{\text{mig}} / \max(\epsilon, \Delta T_{\text{gain}}) \rceil$ clamped to $[W_0, W]$ (falling back to short verification only when non-linear/wavefront risk is detected), and set rollback directional cooldown to `2 * W` (removing the fixed `64` floor).
+
+3. **Reference-Normalized Circuit-Breaker Rollback**:
+   Scale pre-migration bottleneck duration by non-recipient evolution $\gamma = \sum_{k \notin \text{rec}} T_k^{\text{now}} / \sum_{k \notin \text{rec}} T_k^{\text{before}}$ and roll back whenever $T_{\max}^{\text{now}} > \gamma T_{\max}^{\text{before}} + T_{\text{mig}} / W$.
+
+4. **`window[1]` Timing & Overlap-Aware **Device Pruning** (No `2%` Ceiling)**:
+   Use `DeviceActivity::window[1]` (`kernel + halo` OpenCL union) as the **Balance Window** time metric in `adaptive` mode. Evaluate pruning purely by cost-benefit across any slow device share (including `4%–7%` CPUs), pricing boundary tax via **Exposed Halo Overhead** ($\max(0, \text{window}[1] - \text{window}[0]) / W_{\text{iters}}$ on neighbouring devices when `HaloSync::overlap` is active, using transfer cost only when unoverlapped or unmeasured) and distinguishing intra-rank PCIe boundaries from inter-rank MPI boundaries.
+
+5. **Native Two-Tier `(PCIe, MPI)` **Critical Migration Path** Calibration**:
+   Decompose critical-path volume into $(V_{\text{intra}}, V_{\text{inter}})$ using native `owning_rank` topology:
+   $$T_{\text{mig}} = m_{\text{intra}} V_{\text{intra}} + m_{\text{inter}} V_{\text{inter}} + N_{\text{fields}} b_{\text{sync}}$$
+   Self-calibrate `(m_intra, m_inter)` via EWMA from live intra-rank vs. inter-rank migrations (using `TopoMetrics` PCIe/MPI bandwidths as initial priors when `set_topo_metrics()` is supplied, while preserving `use_contention_adjustment`).
+
+6. **Strict Bitwise Determinism & `HWTopoLB` Seed Mixing**:
+   `BalanceMode::adaptive` is strictly deterministic by default (`BalanceAlgorithm::erad`). When `BalanceAlgorithm::hwtopolb` (`perturbation_factor > 0`) is explicitly requested for experimental comparison, per-attempt seeds are derived deterministically on all ranks via a bitwise SplitMix32 mixer over `(policy.seed, iteration_counter_)`—eliminating `std::random_device` non-determinism and `MPI_Bcast(hwtopolb seed)`—and applied *after* updating Secant and Coherence state.
+
+---
+
+### 6.3. Runtime-Only Low-Cost / Bitwise Fast Paths & Rejected Overengineering (`0` Benchmark Edits)
+
+All execution optimizations remain 100% encapsulated inside Layer 1 (`include/harmony/`, `src/`), requiring zero modifications to `examples/`, `benchmarks/`, or `scripts/pbs/`:
+
+- **Partition-Generation Halo Guard (`20,000 -> 2–4` `MPI_Allreduce`s)**: Cache `verified_halo_width_` per partition generation in `Runtime::Impl` (invalidated only in `set_partition()` and `apply_partitions()`) so `Runtime::execute()` skips `prune_micro_partitions_for_halos()` in `O(1)` with zero MPI collectives on unchanged layouts.
+- **Collective & Queue-Drain Consolidation (`8 -> 1` MPI Collective, `2 -> 1` Drain)**: Compute the deterministic proposal identically on every rank from the reduced `times` vector (eliminating 3 `MPI_Bcast` and 2 decision `MPI_Allreduce` calls; fold any debug input/decision consistency check into a single bitwise mask reduction) and skip the redundant `clWaitForEvents` inside `reset_balance_window_events()` after a no-op check where queues were just drained.
+- **Bitwise Power-of-Two Alignment, `uint64_t` State Bitmasks & Zero Heap Churn**: Use `x & ~(unit - 1)` and `x & (unit - 1)` whenever `(unit & (unit - 1)) == 0` (true for all five cluster benchmarks: `2^8`, `2^13`, `2^14`, with `/` and `%` fallback otherwise), encode pruned devices and directional boundary cooldowns in `uint64_t` bitmasks (`pruned_mask_`, `cooldown_pos_mask_`, `cooldown_neg_mask_`), and reuse preallocated scratch vectors in `Runtime::Impl`.
+- **Explicitly Rejected Overengineering**:
+  - *Non-blocking `CL_COMPLETE` partial-window pre-screening on AIMD checks*: Rejected; once `W = 8` cascades and `W_max = 1024` are removed, stationary runs execute `< 10` checks over `10,000` iterations, making partial async queue sampling unnecessary and prone to GPU-vs-CPU queue-depth skew.
+  - *Two-phase `BalanceMode::hierarchical` embedding*: Rejected; two-tier `(V_intra, V_inter)` pricing provides physical inter-node hysteresis without 10+ hierarchical collectives or a hardcoded `5%` threshold.
+
+---
+
 ## Amendment (2026-12-21 / Issue #44 & #45)
 
 - Following Issue #45 (granularity alignment, trailing-remainder handling, and sub-halo safety in the adaptive marginal elasticity guard, boundary cooldown, and last-partition halo pruning), the runtime core baseline is re-sealed at `5136fa852dc3d71dac7b0367cb338e63d07eb174` (superseding `ed80f6475e9309216ce236fb4b7efead0fc1b7d8` and `28046720a6f2e1608dd0777a39a34dfbd59b0b08`). Layer 2 harnesses (`job_harmony_super.pbs`, `benchmarks/`, `colab/`) MUST NOT modify `include/harmony/` or `src/` relative to this baseline.
@@ -218,3 +285,7 @@ When a Layer 1 runtime branch implements `S1`–`S5` and `S9`–`S10`, verificat
 ## Amendment (2026-12-23)
 
 - Following repeated squash-merge failures, the history-dependent commit baseline was replaced with `tests/core_freeze_manifest.json`, which pins frozen runtime file contents independently of Git ancestry.
+
+## Amendment (2026-12-27 / ADR-0005 Specification)
+
+- Added Section 6 recording post-cluster diagnosis and the parameter-free, topology-aware adaptive specification ([`docs/adr/0005-parameter-free-topology-aware-adaptive-balancing.md`](./adr/0005-parameter-free-topology-aware-adaptive-balancing.md)), alongside canonical adaptive balancing domain vocabulary in [`GLOSSARY.md`](../GLOSSARY.md). Per user direction, `include/harmony/` and `src/` remain untouched at the current `tests/core_freeze_manifest.json` baseline pending implementation of the dedicated Layer 1 specification issue.
