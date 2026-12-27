@@ -121,9 +121,16 @@ void Runtime::Impl::clear_runtime_state() {
     profiling_data_has_file_ = false;
     profiling_file_loaded_.clear();
     migration_cost_calibrated_ = false;
-    migration_slope_ = 0.0;
+    migration_intra_calibrated_ = false;
+    migration_inter_calibrated_ = false;
+    migration_slope_intra_ = 0.0;
+    migration_slope_inter_ = 0.0;
+    migration_topo_intra_prior_ = 0.0;
+    migration_topo_inter_prior_ = 0.0;
     migration_sync_latency_ = 0.0;
     migration_calibration_samples_ = 0;
+    migration_intra_samples_ = 0;
+    migration_inter_samples_ = 0;
     adaptive_schedule_initialized_ = false;
     adaptive_polish_pending_ = false;
     adaptive_warmup_steps_ = 0;
@@ -407,6 +414,8 @@ void Runtime::Impl::set_simulated_ranks_for_testing(int ranks) noexcept {
     simulated_ranks_ = (ranks > 0) ? ranks : 0;
     all_device_counts_.clear();
     topo_metrics_.reset();
+    migration_topo_intra_prior_ = 0.0;
+    migration_topo_inter_prior_ = 0.0;
 }
 
 void Runtime::Impl::set_topo_metrics(const TopoMetrics& metrics) {
@@ -421,6 +430,7 @@ void Runtime::Impl::set_topo_metrics(const TopoMetrics& metrics) {
 
     validate_topo_metrics(metrics, global_devices_.size(), static_cast<std::size_t>(rank_count));
     topo_metrics_ = metrics;
+    seed_migration_priors_from_topo(metrics);
 }
 
 void Runtime::Impl::set_simulated_times(const std::vector<double>& times) noexcept {
