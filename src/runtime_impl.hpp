@@ -341,7 +341,8 @@ private:
     void append_balance_window_kernel_events(std::size_t local_device, cl_event ev, int kernel);
     void track_transfer_event(std::size_t local_device, cl_event ev, CopyKind kind, std::size_t bytes);
     void update_balance_window_events(bool wait);
-    void reset_balance_window_events();
+    void reset_balance_window_events(bool wait_for_events = true);
+    void fill_balance_window_elapsed_local(std::vector<double>& elapsed);
     std::vector<double> compute_balance_window_elapsed_local();
     void update_device_timings(const std::vector<double>& elapsed_local);
 
@@ -404,14 +405,17 @@ private:
                                    std::vector<double>& normalized_tau,
                                    bool& hold_sensitivity_history,
                                    std::string& proposal_note);
-    std::size_t update_adaptive_coherence_horizon(const std::vector<double>& times,
-                                                  const std::vector<DevicePartition>& parts,
+    std::size_t update_adaptive_coherence_horizon(const std::vector<double>& unperturbed_s_hat,
                                                   std::size_t current_window,
                                                   std::size_t remaining_iterations,
                                                   bool unbounded_total);
     bool maybe_rebalance_hierarchical(const std::vector<FieldHandle>& requested_fields,
                                       const AutoBalancePolicy& policy, BalanceRecord& record);
     std::vector<double> collect_global_balance_times_from_window(const char* context);
+    void collect_adaptive_times_and_validate(const std::vector<FieldHandle>& fields,
+                                             const char* context,
+                                             bool& window_drained,
+                                             bool collect_times = true);
     unsigned int synchronize_hwtopolb_seed(unsigned int policy_seed);
     void apply_collective_power_cap(std::vector<float>& proposed, const AutoBalancePolicy& policy,
                                     BalanceRecord& record);
@@ -512,12 +516,15 @@ private:
 
     // Adaptive load-balancing state (replicated deterministically across ranks).
     bool adaptive_schedule_initialized_{false};
+    bool adaptive_discard_cold_start_pending_{false};
+    bool adaptive_first_probe_done_{false};
     bool adaptive_polish_pending_{false};
     std::size_t adaptive_warmup_steps_{0};
     std::size_t adaptive_window_{0};
     std::size_t adaptive_last_check_iteration_{0};
     std::size_t adaptive_next_check_iteration_{0};
     std::size_t adaptive_coherence_horizon_{0};
+    bool adaptive_horizon_polish_skip_{false};
     std::vector<double> adaptive_prev_shares_;
     // Share-space sensitivity (Secant Damping + normalized Marginal Elasticity)
     // and reference-normalized circuit-breaker rollback state.
@@ -530,12 +537,35 @@ private:
     std::vector<double> adaptive_prev_iter_times_;
     double adaptive_t_max_before_{0.0};
     double adaptive_last_migration_cost_{0.0};
+    double adaptive_last_gain_per_iter_{0.0};
+    bool adaptive_last_needs_fast_verify_{false};
     std::uint64_t cooldown_neg_mask_{0};
     std::uint64_t cooldown_pos_mask_{0};
     std::vector<std::int8_t> adaptive_boundary_cooldown_dir_fallback_;
     std::vector<std::size_t> adaptive_boundary_cooldown_until_;
     // Cached last measured non-zero capacities for reversible device pruning.
     std::vector<double> adaptive_cached_capacities_;
+    // Preallocated scratch buffers to avoid steady-state heap churn in adaptive checks.
+    std::vector<double> adaptive_local_elapsed_;
+    std::vector<double> adaptive_allreduce_send_;
+    std::vector<double> adaptive_allreduce_recv_;
+    std::vector<double> adaptive_global_times_;
+    std::vector<double> adaptive_measured_cap_;
+    std::vector<double> adaptive_eff_cap_;
+    std::vector<double> adaptive_s_cur_;
+    std::vector<double> adaptive_s_hat_;
+    std::vector<double> adaptive_tau_;
+    std::vector<double> adaptive_adj_shares_;
+    std::vector<double> adaptive_work_shares_;
+    std::vector<double> adaptive_pruned_shares_;
+    std::vector<float> adaptive_proposed_loads_;
+    std::vector<float> adaptive_kept_loads_;
+    std::vector<float> adaptive_pruned_loads_;
+    std::vector<float> adaptive_ind_loads_;
+    std::vector<std::uint8_t> adaptive_sens_clamped_;
+    std::vector<std::size_t> adaptive_prune_candidates_;
+    std::vector<DevicePartition> adaptive_old_parts_;
+    std::vector<DevicePartition> adaptive_new_parts_;
 
     // Timing.
     std::array<double, static_cast<int>(Phase::count)> phase_seconds_{};
