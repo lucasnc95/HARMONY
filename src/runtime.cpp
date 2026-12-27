@@ -95,6 +95,14 @@ void Runtime::clear_simulated_times() noexcept {
     impl_->clear_simulated_times();
 }
 
+void Runtime::set_simulated_halo_times(const std::vector<double>& times) noexcept {
+    impl_->set_simulated_halo_times(times);
+}
+
+void Runtime::clear_simulated_halo_times() noexcept {
+    impl_->clear_simulated_halo_times();
+}
+
 void Runtime::set_simulated_migration_seconds(double seconds) noexcept {
     impl_->set_simulated_migration_seconds(seconds);
 }

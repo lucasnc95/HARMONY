@@ -182,6 +182,8 @@ public:
     void set_simulated_ranks_for_testing(int ranks) noexcept;
     void set_simulated_times(const std::vector<double>& times) noexcept;
     void clear_simulated_times() noexcept;
+    void set_simulated_halo_times(const std::vector<double>& times) noexcept;
+    void clear_simulated_halo_times() noexcept;
     void set_simulated_migration_seconds(double seconds) noexcept;
     void clear_simulated_migration_seconds() noexcept;
     void set_topo_metrics(const TopoMetrics& metrics);
@@ -342,7 +344,8 @@ private:
     void track_transfer_event(std::size_t local_device, cl_event ev, CopyKind kind, std::size_t bytes);
     void update_balance_window_events(bool wait);
     void reset_balance_window_events(bool wait_for_events = true);
-    void fill_balance_window_elapsed_local(std::vector<double>& elapsed);
+    void fill_balance_window_elapsed_local(std::vector<double>& elapsed,
+                                           std::vector<double>* elapsed_with_halo = nullptr);
     std::vector<double> compute_balance_window_elapsed_local();
     void update_device_timings(const std::vector<double>& elapsed_local);
 
@@ -395,11 +398,13 @@ private:
     bool maybe_rebalance_adaptive(const std::vector<FieldHandle>& requested_fields,
                                   const AutoBalancePolicy& policy, BalanceRecord& record,
                                   std::size_t current_window,
-                                  const std::vector<HaloSpec>& halos = {});
+                                  const std::vector<HaloSpec>& halos = {},
+                                  HaloSync halo_sync = HaloSync::overlap);
     bool propose_adaptive_division(std::vector<DevicePartition>& new_parts,
                                    const AutoBalancePolicy& policy, BalanceRecord& record,
                                    const std::vector<double>& times,
                                    const std::vector<HaloSpec>& halos,
+                                   HaloSync halo_sync,
                                    std::vector<double>& effective_capacities,
                                    std::vector<double>& unperturbed_s_hat,
                                    std::vector<double>& normalized_tau,
@@ -543,13 +548,19 @@ private:
     std::uint64_t cooldown_pos_mask_{0};
     std::vector<std::int8_t> adaptive_boundary_cooldown_dir_fallback_;
     std::vector<std::size_t> adaptive_boundary_cooldown_until_;
-    // Cached last measured non-zero capacities for reversible device pruning.
+    // Cached last measured non-zero capacities and bitmask for reversible device pruning.
+    std::uint64_t adaptive_pruned_mask_{0};
+    std::vector<std::uint8_t> adaptive_pruned_fallback_;
     std::vector<double> adaptive_cached_capacities_;
     // Preallocated scratch buffers to avoid steady-state heap churn in adaptive checks.
     std::vector<double> adaptive_local_elapsed_;
+    std::vector<double> adaptive_local_elapsed_with_halo_;
     std::vector<double> adaptive_allreduce_send_;
     std::vector<double> adaptive_allreduce_recv_;
     std::vector<double> adaptive_global_times_;
+    std::vector<double> adaptive_global_kernel_times_;
+    std::vector<double> adaptive_global_exposed_halo_;
+    bool adaptive_has_halo_telemetry_{false};
     std::vector<double> adaptive_measured_cap_;
     std::vector<double> adaptive_eff_cap_;
     std::vector<double> adaptive_s_cur_;
@@ -628,6 +639,7 @@ private:
     bool devices_discovered_{false};
     bool simulated_devices_{false};
     std::vector<double> simulated_times_;
+    std::vector<double> simulated_halo_times_;
     std::optional<double> simulated_migration_seconds_;
     std::optional<TopoMetrics> topo_metrics_{};
     double numa_cost_gain_ratio_threshold_{0.50};

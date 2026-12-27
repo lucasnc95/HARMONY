@@ -208,6 +208,8 @@ public:
     void set_simulated_ranks_for_testing(int ranks) noexcept;
     void set_simulated_times(const std::vector<double>& times) noexcept;
     void clear_simulated_times() noexcept;
+    void set_simulated_halo_times(const std::vector<double>& times) noexcept;
+    void clear_simulated_halo_times() noexcept;
     void set_simulated_migration_seconds(double seconds) noexcept;
     void clear_simulated_migration_seconds() noexcept;
 

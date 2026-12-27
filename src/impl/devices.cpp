@@ -152,7 +152,13 @@ void Runtime::Impl::clear_runtime_state() {
     cooldown_pos_mask_ = 0;
     adaptive_boundary_cooldown_dir_fallback_.clear();
     adaptive_boundary_cooldown_until_.clear();
+    adaptive_pruned_mask_ = 0;
+    adaptive_pruned_fallback_.clear();
     adaptive_cached_capacities_.clear();
+    adaptive_local_elapsed_with_halo_.clear();
+    adaptive_global_kernel_times_.clear();
+    adaptive_global_exposed_halo_.clear();
+    adaptive_has_halo_telemetry_ = false;
     run_header_printed_ = false;
     balance_policy_.reset();
     topo_metrics_.reset();
@@ -225,6 +231,7 @@ void Runtime::Impl::discover_devices(const DeviceSelection& selection) {
     simulated_ranks_ = 0;
     simulated_devices_ = false;
     simulated_times_.clear();
+    simulated_halo_times_.clear();
     simulated_migration_seconds_.reset();
     clear_runtime_state();
     devices_discovered_ = false;
@@ -439,6 +446,14 @@ void Runtime::Impl::set_simulated_times(const std::vector<double>& times) noexce
 
 void Runtime::Impl::clear_simulated_times() noexcept {
     simulated_times_.clear();
+}
+
+void Runtime::Impl::set_simulated_halo_times(const std::vector<double>& times) noexcept {
+    simulated_halo_times_ = times;
+}
+
+void Runtime::Impl::clear_simulated_halo_times() noexcept {
+    simulated_halo_times_.clear();
 }
 
 void Runtime::Impl::set_simulated_migration_seconds(double seconds) noexcept {

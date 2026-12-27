@@ -91,6 +91,7 @@ void Runtime::Impl::collect_adaptive_times_and_validate(const std::vector<FieldH
     mix_val(partition_.has_value() ? 1ULL : 0ULL);
     mix_val(static_cast<unsigned long long>(partitions_.size()));
     mix_val(static_cast<unsigned long long>(simulated_times_.size()));
+    mix_val(static_cast<unsigned long long>(simulated_halo_times_.size()));
     mix_val(static_cast<unsigned long long>(fields.size()));
     mix_val(static_cast<unsigned long long>(current_loads_.size()));
     mix_val(field_signature);
@@ -116,7 +117,20 @@ void Runtime::Impl::collect_adaptive_times_and_validate(const std::vector<FieldH
                 }
                 update_device_timings(adaptive_local_elapsed_);
             }
-            adaptive_global_times_.assign(simulated_times_.begin(), simulated_times_.end());
+            adaptive_global_kernel_times_.assign(simulated_times_.begin(), simulated_times_.end());
+            adaptive_has_halo_telemetry_ = !simulated_halo_times_.empty();
+            adaptive_global_times_.resize(simulated_times_.size());
+            adaptive_global_exposed_halo_.assign(simulated_times_.size(), 0.0);
+            for (std::size_t i = 0; i < simulated_times_.size(); ++i) {
+                const double k_t = simulated_times_[i];
+                const double h_t =
+                    (i < simulated_halo_times_.size() && std::isfinite(simulated_halo_times_[i]) &&
+                     simulated_halo_times_[i] > 0.0)
+                        ? simulated_halo_times_[i]
+                        : 0.0;
+                adaptive_global_exposed_halo_[i] = h_t;
+                adaptive_global_times_[i] = std::isfinite(k_t) ? (k_t + h_t) : k_t;
+            }
         }
         adaptive_allreduce_send_.resize(kValidationSlots);
         adaptive_allreduce_recv_.resize(kValidationSlots);
@@ -141,19 +155,23 @@ void Runtime::Impl::collect_adaptive_times_and_validate(const std::vector<FieldH
         return;
     }
 
-    const std::size_t time_slots = collect_times ? n : 0;
+    // Collect both window[1] (kernel + halo) in [0..n-1] and window[0] (pure kernel) in [n..2n-1]
+    // inside the single MPI_Allreduce(MPI_SUM) timing buffer.
+    const std::size_t time_slots = collect_times ? (2 * n) : 0;
     const std::size_t total_slots = time_slots + static_cast<std::size_t>(kValidationSlots);
     adaptive_allreduce_send_.assign(total_slots, 0.0);
     adaptive_allreduce_recv_.assign(total_slots, 0.0);
 
     if (collect_times) {
-        fill_balance_window_elapsed_local(adaptive_local_elapsed_);
+        fill_balance_window_elapsed_local(adaptive_local_elapsed_, &adaptive_local_elapsed_with_halo_);
         window_drained = true;
         for (std::size_t i = 0; i < n; ++i) {
             const DevicePartition& dp = partitions_[i];
             if (dp.owning_rank == rank_ && dp.local_index >= 0 &&
                 static_cast<std::size_t>(dp.local_index) < adaptive_local_elapsed_.size()) {
-                adaptive_allreduce_send_[i] = adaptive_local_elapsed_[static_cast<std::size_t>(dp.local_index)];
+                const std::size_t li = static_cast<std::size_t>(dp.local_index);
+                adaptive_allreduce_send_[i] = adaptive_local_elapsed_with_halo_[li];
+                adaptive_allreduce_send_[n + i] = adaptive_local_elapsed_[li];
             }
         }
     }
@@ -182,6 +200,18 @@ void Runtime::Impl::collect_adaptive_times_and_validate(const std::vector<FieldH
     if (collect_times) {
         adaptive_global_times_.assign(adaptive_allreduce_recv_.begin(),
                                       adaptive_allreduce_recv_.begin() + static_cast<std::ptrdiff_t>(n));
+        adaptive_global_kernel_times_.assign(
+            adaptive_allreduce_recv_.begin() + static_cast<std::ptrdiff_t>(n),
+            adaptive_allreduce_recv_.begin() + static_cast<std::ptrdiff_t>(2 * n));
+        adaptive_global_exposed_halo_.assign(n, 0.0);
+        for (std::size_t i = 0; i < n; ++i) {
+            const double w1 = adaptive_global_times_[i];
+            const double w0 = adaptive_global_kernel_times_[i];
+            if (std::isfinite(w1) && std::isfinite(w0) && w1 > w0) {
+                adaptive_global_exposed_halo_[i] = w1 - w0;
+            }
+        }
+        adaptive_has_halo_telemetry_ = true;
     }
 }
 
@@ -1175,9 +1205,38 @@ bool Runtime::Impl::maybe_rebalance_profiled(const std::vector<FieldHandle>& req
 
 namespace {
 
-constexpr std::size_t kAdaptiveMaxHorizon = (1ull << 24);      // cap when total_iterations <= 0
-constexpr double kAdaptivePruneShareFloor = 0.02;              // profitability share floor for reversible device pruning
-constexpr double kAdaptiveKernelSplitOverheadSeconds = 1.0e-4; // baseline split/sync overhead for halo-free steps
+constexpr std::size_t kAdaptiveMaxHorizon = (1ull << 24);         // cap when total_iterations <= 0
+constexpr double kAdaptiveKernelSplitOverheadSeconds = 1.0e-4;    // baseline interior+border split overhead for halo steps
+constexpr double kAdaptiveHaloFreeLaunchOverheadSeconds = 5.0e-6; // baseline per-device enqueue overhead for halo-free steps
+
+void sync_pruned_mask(const std::vector<DevicePartition>& parts,
+                      std::uint64_t& mask,
+                      std::vector<std::uint8_t>& fallback) {
+    mask = 0;
+    if (parts.size() > 64) {
+        fallback.assign(parts.size(), 0);
+        for (std::size_t i = 0; i < parts.size(); ++i) {
+            if (parts[i].element_count == 0) fallback[i] = 1;
+        }
+        return;
+    }
+    fallback.clear();
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        if (parts[i].element_count == 0) {
+            mask |= (std::uint64_t{1} << i);
+        }
+    }
+}
+
+bool is_pruned_in_mask(std::size_t i,
+                       std::size_t n,
+                       std::uint64_t mask,
+                       const std::vector<std::uint8_t>& fallback) {
+    if (n > 64) {
+        return i < fallback.size() && fallback[i] != 0;
+    }
+    return i < 64 && ((mask & (std::uint64_t{1} << i)) != 0);
+}
 
 void fill_cumulative_from_shares_adaptive(const std::vector<double>& shares,
                                           std::vector<float>& loads) {
@@ -1579,6 +1638,7 @@ bool Runtime::Impl::propose_adaptive_division(std::vector<DevicePartition>& new_
                                               BalanceRecord& record,
                                               const std::vector<double>& times,
                                               const std::vector<HaloSpec>& halos,
+                                              HaloSync halo_sync,
                                               std::vector<double>& effective_capacities,
                                               std::vector<double>& unperturbed_s_hat,
                                               std::vector<double>& normalized_tau,
@@ -1616,7 +1676,8 @@ bool Runtime::Impl::propose_adaptive_division(std::vector<DevicePartition>& new_
         if (partitions_[i].element_count > 0 && std::isfinite(cap) && cap > 0.0) {
             adaptive_cached_capacities_[i] = cap * win_n;
             effective_capacities[i] = cap;
-        } else if (partitions_[i].element_count == 0 &&
+        } else if ((partitions_[i].element_count == 0 ||
+                    is_pruned_in_mask(i, n, adaptive_pruned_mask_, adaptive_pruned_fallback_)) &&
                    std::isfinite(adaptive_cached_capacities_[i]) &&
                    adaptive_cached_capacities_[i] > 0.0) {
             effective_capacities[i] = adaptive_cached_capacities_[i] / win_n;
@@ -1711,8 +1772,10 @@ bool Runtime::Impl::propose_adaptive_division(std::vector<DevicePartition>& new_
             for (double& s : adaptive_work_shares_) s /= share_sum;
         }
 
-        // Reversible sub-threshold device pruning when share < s_min (~0.02) and
-        // per-iteration halo transfer / kernel-splitting overhead outweighs compute contribution.
+        // Overlap-aware reversible device pruning across all active partitions
+        // (no hardcoded 2% share cap): price boundary tax using measured Exposed
+        // Halo Overhead on incident neighbors when HaloSync::overlap has telemetry,
+        // or the two-tier (PCIe, MPI) transfer model otherwise.
         bool pruned_any = false;
         std::size_t active_count = 0;
         for (double s : adaptive_work_shares_) {
@@ -1725,24 +1788,70 @@ bool Runtime::Impl::propose_adaptive_division(std::vector<DevicePartition>& new_
             const std::size_t total_elems = partition_->global_elements;
             adaptive_prune_candidates_.clear();
             for (std::size_t i = 0; i < n; ++i) {
+                const bool clamped_by_elasticity =
+                    (i < adaptive_sens_clamped_.size() && adaptive_sens_clamped_[i] != 0);
                 const bool below_halo =
                     (max_halo_elems > 0 && total_elems > 0 &&
                      adaptive_work_shares_[i] * static_cast<double>(total_elems) <
                          static_cast<double>(max_halo_elems));
-                if (adaptive_work_shares_[i] > 0.0 &&
-                    (adaptive_work_shares_[i] < kAdaptivePruneShareFloor || below_halo)) {
+                if (adaptive_work_shares_[i] > 0.0 && (!clamped_by_elasticity || below_halo)) {
                     adaptive_prune_candidates_.push_back(i);
                 }
             }
             if (!adaptive_prune_candidates_.empty()) {
                 std::sort(adaptive_prune_candidates_.begin(), adaptive_prune_candidates_.end(),
                           [&](std::size_t a, std::size_t b) {
-                              return adaptive_work_shares_[a] < adaptive_work_shares_[b];
+                              if (adaptive_work_shares_[a] != adaptive_work_shares_[b]) {
+                                  return adaptive_work_shares_[a] < adaptive_work_shares_[b];
+                              }
+                              return a < b;
                           });
 
-                const double split_overhead = (halo_bytes_per_boundary > 0)
-                    ? get_migration_overhead(2 * halo_bytes_per_boundary, halo_field_count)
-                    : kAdaptiveKernelSplitOverheadSeconds;
+                const bool use_exposed_halo =
+                    (halo_sync == HaloSync::overlap && adaptive_has_halo_telemetry_);
+                const double inv_win_n = 1.0 / win_n;
+
+                auto find_left_active = [&](std::size_t pos) -> int {
+                    for (std::size_t j = pos; j > 0; --j) {
+                        if (adaptive_work_shares_[j - 1] > 0.0) {
+                            return static_cast<int>(j - 1);
+                        }
+                    }
+                    return -1;
+                };
+                auto find_right_active = [&](std::size_t pos) -> int {
+                    for (std::size_t j = pos + 1; j < n; ++j) {
+                        if (adaptive_work_shares_[j] > 0.0) {
+                            return static_cast<int>(j);
+                        }
+                    }
+                    return -1;
+                };
+                auto active_boundary_degree = [&](int pos) -> int {
+                    if (pos < 0) return 0;
+                    const std::size_t u = static_cast<std::size_t>(pos);
+                    return (find_left_active(u) >= 0 ? 1 : 0) +
+                           (find_right_active(u) >= 0 ? 1 : 0);
+                };
+                auto exposed_halo_per_iter = [&](int pos) -> double {
+                    if (pos < 0) return 0.0;
+                    const std::size_t u = static_cast<std::size_t>(pos);
+                    if (u >= adaptive_global_exposed_halo_.size()) return 0.0;
+                    const double h = adaptive_global_exposed_halo_[u];
+                    return (std::isfinite(h) && h > 0.0) ? (h * inv_win_n) : 0.0;
+                };
+                auto boundary_transfer_cost = [&](int a, int b) -> double {
+                    if (a < 0 || b < 0) return 0.0;
+                    const std::size_t bytes = 2 * halo_bytes_per_boundary;
+                    MigrationVolume vol{};
+                    if (partitions_[static_cast<std::size_t>(a)].owning_rank ==
+                        partitions_[static_cast<std::size_t>(b)].owning_rank) {
+                        vol.intra_bytes = bytes;
+                    } else {
+                        vol.inter_bytes = bytes;
+                    }
+                    return get_migration_overhead(vol, halo_field_count);
+                };
 
                 for (std::size_t idx : adaptive_prune_candidates_) {
                     if (active_count <= 1) break;
@@ -1770,13 +1879,44 @@ bool Runtime::Impl::propose_adaptive_division(std::vector<DevicePartition>& new_
                     estimate_iteration_times(times, partitions_, pruned_parts, record.window_iterations,
                                              t_now, t_pruned, &effective_capacities);
                     const double compute_gain = std::max(0.0, t_pruned - t_kept);
+
+                    double boundary_tax = kAdaptiveHaloFreeLaunchOverheadSeconds;
+                    if (halo_bytes_per_boundary > 0) {
+                        const int left_idx = find_left_active(idx);
+                        const int right_idx = find_right_active(idx);
+                        if (use_exposed_halo) {
+                            double exposed_tax = 0.0;
+                            if (left_idx >= 0) {
+                                const int deg = std::max(1, active_boundary_degree(left_idx));
+                                exposed_tax += exposed_halo_per_iter(left_idx) / static_cast<double>(deg);
+                            }
+                            if (right_idx >= 0) {
+                                const int deg = std::max(1, active_boundary_degree(right_idx));
+                                exposed_tax += exposed_halo_per_iter(right_idx) / static_cast<double>(deg);
+                            }
+                            boundary_tax = std::max(kAdaptiveKernelSplitOverheadSeconds, exposed_tax);
+                        } else {
+                            const double cost_before =
+                                boundary_transfer_cost(left_idx, static_cast<int>(idx)) +
+                                boundary_transfer_cost(static_cast<int>(idx), right_idx);
+                            const double cost_after =
+                                (left_idx >= 0 && right_idx >= 0)
+                                    ? boundary_transfer_cost(left_idx, right_idx)
+                                    : 0.0;
+                            boundary_tax =
+                                std::max(kAdaptiveKernelSplitOverheadSeconds, cost_before - cost_after);
+                        }
+                    }
+
                     const bool sub_halo =
                         (max_halo_elems > 0 &&
                          ((total_elems > 0 &&
                            adaptive_work_shares_[idx] * static_cast<double>(total_elems) <
                                static_cast<double>(max_halo_elems)) ||
                           (kept_parts.size() == n && kept_parts[idx].element_count < max_halo_elems)));
-                    if (sub_halo || split_overhead > compute_gain) {
+                    const bool clamped_by_elasticity =
+                        (idx < adaptive_sens_clamped_.size() && adaptive_sens_clamped_[idx] != 0);
+                    if (sub_halo || (!clamped_by_elasticity && boundary_tax > compute_gain)) {
                         adaptive_work_shares_.swap(adaptive_pruned_shares_);
                         pruned_any = true;
                         --active_count;
@@ -1818,11 +1958,13 @@ bool Runtime::Impl::maybe_rebalance_adaptive(const std::vector<FieldHandle>& req
                                              const AutoBalancePolicy& policy,
                                              BalanceRecord& record,
                                              std::size_t current_window,
-                                             const std::vector<HaloSpec>& halos) {
+                                             const std::vector<HaloSpec>& halos,
+                                             HaloSync halo_sync) {
     if (!partition_.has_value() || partitions_.empty()) {
         record.reason = "no partition defined";
         return false;
     }
+    sync_pruned_mask(partitions_, adaptive_pruned_mask_, adaptive_pruned_fallback_);
 
     const bool unbounded_total = (policy.total_iterations <= 0);
     const std::size_t remaining_iterations = unbounded_total
@@ -1951,6 +2093,7 @@ bool Runtime::Impl::maybe_rebalance_adaptive(const std::vector<FieldHandle>& req
             adaptive_last_needs_fast_verify_ = false;
 
             apply_partitions(fields, bad_parts, restore_parts, record);
+            sync_pruned_mask(partitions_, adaptive_pruned_mask_, adaptive_pruned_fallback_);
             return true;
         }
     }
@@ -1959,7 +2102,7 @@ bool Runtime::Impl::maybe_rebalance_adaptive(const std::vector<FieldHandle>& req
     bool hold_sensitivity_history = false;
     std::string proposal_note;
     const bool was_initial_horizon_sample = adaptive_prev_shares_.empty();
-    if (!propose_adaptive_division(adaptive_new_parts_, policy, record, times, halos,
+    if (!propose_adaptive_division(adaptive_new_parts_, policy, record, times, halos, halo_sync,
                                    adaptive_eff_cap_, adaptive_s_hat_, adaptive_tau_,
                                    hold_sensitivity_history, proposal_note)) {
         if (!hold_sensitivity_history) {
@@ -2092,6 +2235,7 @@ bool Runtime::Impl::maybe_rebalance_adaptive(const std::vector<FieldHandle>& req
     adaptive_verify_pending_ = true;
 
     apply_partitions(fields, old_parts, new_parts, record);
+    sync_pruned_mask(partitions_, adaptive_pruned_mask_, adaptive_pruned_fallback_);
     return true;
 }
 

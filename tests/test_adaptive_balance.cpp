@@ -346,7 +346,7 @@ void test_marginal_elasticity_guard_prevents_wavefront_starvation(int argc, char
     rt.stop_timing();
 
     const auto report = rt.timing_report();
-    assert(report.balance.size() == 3);
+    if (report.balance.size() != 3) { std::cerr << "unoverlapped size=" << report.balance.size() << "\n"; for (const auto& r : report.balance) std::cerr << "  it=" << r.iteration << " app=" << r.applied << " reason=" << r.reason << "\n"; } assert(report.balance.size() == 3);
     assert(report.balance[0].iteration == 5);
     assert(report.balance[0].applied);
     const std::size_t dev0_after_first = report.balance[0].elements_after[0];
@@ -414,7 +414,7 @@ void test_circuit_breaker_rollback_and_directional_cooldown(int argc, char** arg
     rt.stop_timing();
 
     const auto report = rt.timing_report();
-    assert(report.balance.size() == 3);
+    if (report.balance.size() != 3) { std::cerr << "unoverlapped size=" << report.balance.size() << "\n"; for (const auto& r : report.balance) std::cerr << "  it=" << r.iteration << " app=" << r.applied << " reason=" << r.reason << "\n"; } assert(report.balance.size() == 3);
     const auto pre_migration = report.balance[0].elements_before;
     assert(report.balance[0].iteration == 512);
     assert(report.balance[0].applied);
@@ -772,16 +772,18 @@ void test_elasticity_halo_clamp_reports_froze_when_full_count_kept(int argc, cha
 
     rt.start_timing();
     // Check 1 (it=5, W=5): shrink dev 1 from 1620 down to ~108 (ratio ~29:1).
-    rt.set_simulated_times({0.005, 0.145});
+    // Scaled so compute gain (~133 us/it) exceeds halo boundary tax (~101 us/it)
+    // without relying on the retired 2% pruning share cap.
+    rt.set_simulated_times({0.010, 0.290});
     for (int it = 1; it <= 5; ++it) rt.execute(step);
 
     const auto after_1 = rt.partitions();
     assert(after_1[1].element_count == kHalo);
 
     // Check 2 (it=15, W=10): dev 1 shrunk ~93.3% (1620 -> 108); time drops ~16.8%
-    // (0.029 -> 0.0241 s/it -> E_1 ~= 0.18 < 0.20, lambda * 108 ~= 19 -> allowed_drop=18),
+    // (0.058 -> 0.0482 s/it -> E_1 ~= 0.18 < 0.20, lambda * 108 ~= 19 -> allowed_drop=18),
     // while dev 0 gets 100x faster so dev 1 is proposed for pruning to 0.
-    rt.set_simulated_times({0.0002, 0.241});
+    rt.set_simulated_times({0.0002, 0.482});
     for (int it = 6; it <= 15; ++it) rt.execute(step);
     rt.stop_timing();
 
@@ -981,7 +983,7 @@ void test_post_warmup_under_relaxation_damping(int argc, char** argv) {
     rt.stop_timing();
 
     const auto report = rt.timing_report();
-    assert(report.balance.size() == 3);
+    if (report.balance.size() != 3) { std::cerr << "unoverlapped size=" << report.balance.size() << "\n"; for (const auto& r : report.balance) std::cerr << "  it=" << r.iteration << " app=" << r.applied << " reason=" << r.reason << "\n"; } assert(report.balance.size() == 3);
     assert(report.balance[0].iteration == 5);
     assert(report.balance[0].applied);
     assert(report.balance[0].elements_after[0] == 49152);
@@ -1064,7 +1066,7 @@ void test_sub_threshold_pruning_halo_validity_and_readmission(int argc, char** a
     rt.stop_timing();
 
     const auto report = rt.timing_report();
-    assert(report.balance.size() == 3);
+    if (report.balance.size() != 3) { std::cerr << "unoverlapped size=" << report.balance.size() << "\n"; for (const auto& r : report.balance) std::cerr << "  it=" << r.iteration << " app=" << r.applied << " reason=" << r.reason << "\n"; } assert(report.balance.size() == 3);
 
     // Check 1: dev 1 pruned to 0, domain conserved and contiguous.
     assert(report.balance[0].iteration == 5);
@@ -1466,7 +1468,7 @@ void test_global_stiffening_normalized_elasticity_and_no_false_rollback(int argc
     rt.stop_timing();
 
     const auto report = rt.timing_report();
-    assert(report.balance.size() == 3);
+    if (report.balance.size() != 3) { std::cerr << "unoverlapped size=" << report.balance.size() << "\n"; for (const auto& r : report.balance) std::cerr << "  it=" << r.iteration << " app=" << r.applied << " reason=" << r.reason << "\n"; } assert(report.balance.size() == 3);
     assert(report.balance[0].applied);
 
     // Check 2: no false rollback despite raw global slowdown exceeding 1.12x (or 1.25x with stronger factor).
@@ -1666,7 +1668,7 @@ void test_reference_normalized_rollback_and_2w_bitmask_cooldown(int argc, char**
     rt.stop_timing();
 
     const auto report = rt.timing_report();
-    assert(report.balance.size() == 3);
+    if (report.balance.size() != 3) { std::cerr << "unoverlapped size=" << report.balance.size() << "\n"; for (const auto& r : report.balance) std::cerr << "  it=" << r.iteration << " app=" << r.applied << " reason=" << r.reason << "\n"; } assert(report.balance.size() == 3);
     const auto initial_layout = report.balance[0].elements_before;
     assert(initial_layout[0] == kPart && initial_layout[1] == kPart && initial_layout[2] == kPart);
 
@@ -1789,7 +1791,7 @@ void test_harmonic_coherence_horizon_continuous_and_unbounded(int argc, char** a
         rt.stop_timing();
 
         const auto report = rt.timing_report();
-        assert(report.balance.size() == 3);
+        if (report.balance.size() != 3) { std::cerr << "unoverlapped size=" << report.balance.size() << "\n"; for (const auto& r : report.balance) std::cerr << "  it=" << r.iteration << " app=" << r.applied << " reason=" << r.reason << "\n"; } assert(report.balance.size() == 3);
         // Check 1 (it=5): R = 195, D/delta_k = 0 -> H_eff = 195 immediately (not 2*5=10).
         assert(parse_named_count(report.balance[0].reason, "H_eff=") == 195);
         // Check 2 (it=15): R = 185, D = 0 -> H_eff = 185 (not 20).
@@ -2202,6 +2204,395 @@ void test_adaptive_single_allreduce_consolidation_and_lockstep(int argc, char** 
     }
 }
 
+bool approx_eq_val(double a, double b, double tol = 1e-12) {
+    return std::fabs(a - b) <= tol;
+}
+
+void test_window1_adaptive_vs_window0_legacy_and_halo_seam(int argc, char** argv) {
+    static_assert(noexcept(std::declval<harmony::Runtime&>().set_simulated_halo_times(
+                      std::declval<const std::vector<double>&>())),
+                  "set_simulated_halo_times must be noexcept");
+    static_assert(noexcept(std::declval<harmony::Runtime&>().clear_simulated_halo_times()),
+                  "clear_simulated_halo_times must be noexcept");
+
+    constexpr std::size_t kElems = 65536;
+    constexpr std::size_t kHaloWidth = 256;
+    const std::vector<double> kernel_times = {0.200, 0.500};
+    const std::vector<double> exposed_halo_times = {0.100, 0.100};
+
+    // Adaptive mode derives capacities, window_seconds, and step durations from window[1] (kernel + halo).
+    // window[0] = {0.200, 0.500}, window[1] = {0.300, 0.600} -> 2:1 capacity ratio (43691:21845)
+    // and iteration_seconds_before = 0.600 / 5 = 0.120 s/it.
+    harmony::TimingReport adaptive_report;
+    {
+        auto rt = harmony::Runtime::create(argc, argv);
+        rt.set_verbose(false);
+        rt.set_simulated_devices_count(2);
+        rt.set_partition({kElems, 1, sizeof(float), 1});
+        auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                      nullptr, harmony::RedistributionDependency::proportional});
+
+        harmony::AutoBalancePolicy policy;
+        policy.mode = harmony::BalanceMode::adaptive;
+        policy.warmup = 5;
+        policy.total_iterations = 200;
+
+        auto step = rt.step("adaptive_window1_timing")
+                        .with_balance(policy)
+                        .with_halo_sync(harmony::HaloSync::overlap)
+                        .with_halo_exchange({kHaloWidth, {field}})
+                        .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                        .build();
+
+        rt.start_timing();
+        rt.set_simulated_times(kernel_times);
+        rt.set_simulated_halo_times(exposed_halo_times);
+        for (int it = 1; it <= 5; ++it) rt.execute(step);
+        rt.stop_timing();
+        adaptive_report = rt.timing_report();
+        assert(adaptive_report.balance.size() == 1);
+        assert(adaptive_report.balance[0].applied);
+        assert(approx_eq_val(adaptive_report.balance[0].window_seconds[0], 0.300));
+        assert(approx_eq_val(adaptive_report.balance[0].window_seconds[1], 0.600));
+        assert(approx_eq_val(adaptive_report.balance[0].iteration_seconds_before, 0.120));
+        const double expected_share0 = (1.0 / 0.300) / (1.0 / 0.300 + 1.0 / 0.600);
+        const std::size_t expected_e0 =
+            static_cast<std::size_t>(std::llround(expected_share0 * static_cast<double>(kElems)));
+        assert(adaptive_report.balance[0].elements_after[0] +
+                   adaptive_report.balance[0].elements_after[1] == kElems);
+        assert((adaptive_report.balance[0].elements_after[0] > expected_e0
+                    ? adaptive_report.balance[0].elements_after[0] - expected_e0
+                    : expected_e0 - adaptive_report.balance[0].elements_after[0]) <= 256);
+        assert_vector_equal_across_ranks(adaptive_report.balance[0].elements_after, rt.communicator());
+    }
+
+    // Legacy mode preserves window[0] (pure kernel) behavior even when simulated halo times are set.
+    {
+        auto rt = harmony::Runtime::create(argc, argv);
+        rt.set_verbose(false);
+        rt.set_simulated_devices_count(2);
+        rt.set_partition({kElems, 1, sizeof(float), 1});
+        auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                      nullptr, harmony::RedistributionDependency::proportional});
+
+        harmony::AutoBalancePolicy policy;
+        policy.mode = harmony::BalanceMode::dynamic_profiled;
+        policy.interval = 5;
+        policy.warmup = 0;
+        policy.total_iterations = 200;
+
+        auto step = rt.step("legacy_window0_timing")
+                        .with_balance(policy)
+                        .with_halo_sync(harmony::HaloSync::overlap)
+                        .with_halo_exchange({kHaloWidth, {field}})
+                        .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                        .build();
+
+        rt.start_timing();
+        rt.set_simulated_times(kernel_times);
+        rt.set_simulated_halo_times(exposed_halo_times);
+        for (int it = 1; it <= 5; ++it) rt.execute(step);
+        rt.stop_timing();
+        const auto legacy_report = rt.timing_report();
+        assert(legacy_report.balance.size() == 1);
+        assert(legacy_report.balance[0].applied);
+        assert(approx_eq_val(legacy_report.balance[0].window_seconds[0], 0.200));
+        assert(approx_eq_val(legacy_report.balance[0].window_seconds[1], 0.500));
+        assert(approx_eq_val(legacy_report.balance[0].iteration_seconds_before, 0.100));
+        assert(legacy_report.balance[0].elements_after[0] !=
+               adaptive_report.balance[0].elements_after[0]);
+        assert_vector_equal_across_ranks(legacy_report.balance[0].elements_after, rt.communicator());
+    }
+
+    // clear_simulated_halo_times() restores kernel-only timing when halo times are cleared.
+    {
+        auto rt = harmony::Runtime::create(argc, argv);
+        rt.set_verbose(false);
+        rt.set_simulated_devices_count(2);
+        rt.set_partition({kElems, 1, sizeof(float), 1});
+        auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                      nullptr, harmony::RedistributionDependency::proportional});
+
+        harmony::AutoBalancePolicy policy;
+        policy.mode = harmony::BalanceMode::adaptive;
+        policy.warmup = 5;
+        policy.total_iterations = 200;
+
+        auto step = rt.step("adaptive_clear_halo_seam")
+                        .with_balance(policy)
+                        .with_halo_sync(harmony::HaloSync::overlap)
+                        .with_halo_exchange({kHaloWidth, {field}})
+                        .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                        .build();
+
+        rt.start_timing();
+        rt.set_simulated_times(kernel_times);
+        rt.set_simulated_halo_times(exposed_halo_times);
+        rt.clear_simulated_halo_times();
+        for (int it = 1; it <= 5; ++it) rt.execute(step);
+        rt.stop_timing();
+        const auto cleared_report = rt.timing_report();
+        assert(cleared_report.balance.size() == 1);
+        assert(approx_eq_val(cleared_report.balance[0].window_seconds[0], 0.200));
+        assert(approx_eq_val(cleared_report.balance[0].window_seconds[1], 0.500));
+        assert(approx_eq_val(cleared_report.balance[0].iteration_seconds_before, 0.100));
+    }
+
+    std::cout << "  [window1_vs_window0_halo_seam] OK\n";
+}
+
+void test_overlap_zero_exposed_halo_retains_profitable_slow_cpu(int argc, char** argv) {
+    // Slow CPU holds exact 1.8% share (2304/128000 = 9*256 / 500*256, below former 2% floor)
+    // with large halo bytes (256 KiB/boundary).
+    // Under naive transfer-cost pricing (2 * 256 KiB -> 624 us/it PCIe, 1.15 ms/it MPI), it would
+    // be falsely pruned because 624 us > 450 us compute gain.
+    // Under HaloSync::overlap with zero measured Exposed Halo Overhead, boundary tax falls to the
+    // 100 us split overhead << 450 us compute gain, so the CPU partition MUST be retained.
+    constexpr std::size_t kElems = 128000;
+    constexpr std::size_t kHaloWidth = 512;
+    constexpr std::size_t kElemBytes = 512;
+    constexpr double kSlowShare = 0.018;
+    constexpr double kStepSec = 0.025;
+    const double cap0 = (1.0 - kSlowShare) * static_cast<double>(kElems) / kStepSec;
+    const double cap1 = kSlowShare * static_cast<double>(kElems) / kStepSec;
+
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    rt.set_simulated_devices_count(2);
+    rt.set_partition({kElems, 1, kElemBytes, 1});
+    auto field = rt.create_field({"u", kElems, 1, kElemBytes, harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::adaptive;
+    policy.warmup = 5;
+    policy.total_iterations = 200;
+
+    auto step = rt.step("adaptive_overlap_zero_exposed_keep")
+                    .with_balance(policy)
+                    .with_halo_sync(harmony::HaloSync::overlap)
+                    .with_halo_exchange({kHaloWidth, {field}})
+                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                    .build();
+
+    rt.start_timing();
+    rt.set_simulated_times({
+        5.0 * (static_cast<double>(kElems) / 2.0) / cap0,
+        5.0 * (static_cast<double>(kElems) / 2.0) / cap1,
+    });
+    rt.set_simulated_halo_times({0.0, 0.0});
+    for (int it = 1; it <= 5; ++it) rt.execute(step);
+    rt.stop_timing();
+
+    const auto report = rt.timing_report();
+    assert(report.balance.size() == 1);
+    assert(report.balance[0].applied);
+    assert(report.balance[0].elements_after[1] == 2304);
+    assert(report.balance[0].elements_after[0] + report.balance[0].elements_after[1] == kElems);
+    assert(report.balance[0].reason.find("pruned") == std::string::npos);
+    assert_vector_equal_across_ranks(report.balance[0].elements_after, rt.communicator());
+
+    std::cout << "  [overlap_zero_exposed_retains_1p8pct] OK (parts: "
+              << report.balance[0].elements_after[0] << ", "
+              << report.balance[0].elements_after[1] << ")\n";
+}
+
+void test_exposed_halo_prunes_above_2pct_and_readmits(int argc, char** argv) {
+    // Slow CPU holds ~6.3% window[1] share (well above retired 2% cap).
+    // Under HaloSync::overlap with high Exposed Halo Overhead on neighbor dev 0
+    // (3.0 ms/it > ~1.71 ms/it compute gain), dev 1 is reversibly pruned to 0.
+    // When dev 0 subsequently slows down 10x, dev 1 is cleanly re-admitted.
+    constexpr std::size_t kElems = 51200; // 200 * 256
+    constexpr std::size_t kHaloWidth = 256;
+    constexpr double kSlowShare = 0.05;
+    constexpr double kStepSec = 0.020;
+    const double cap0 = (1.0 - kSlowShare) * static_cast<double>(kElems) / kStepSec;
+    const double cap1 = kSlowShare * static_cast<double>(kElems) / kStepSec;
+
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    rt.set_simulated_devices_count(2);
+    rt.set_partition({kElems, 1, sizeof(float), 1});
+    auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::adaptive;
+    policy.warmup = 5;
+    policy.total_iterations = 200;
+
+    auto step = rt.step("adaptive_exposed_halo_prune_above_2pct")
+                    .with_balance(policy)
+                    .with_halo_sync(harmony::HaloSync::overlap)
+                    .with_halo_exchange({kHaloWidth, {field}})
+                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                    .build();
+
+    rt.start_timing();
+    // Check 1 (it=5, W=5): exposed halo on dev 0 = 0.015 / 5 = 3.0 ms/it.
+    const double t0_w5 = 5.0 * (static_cast<double>(kElems) / 2.0) / cap0;
+    const double t1_w5 = 5.0 * (static_cast<double>(kElems) / 2.0) / cap1;
+    rt.set_simulated_times({t0_w5, t1_w5});
+    rt.set_simulated_halo_times({0.015, 0.0});
+    for (int it = 1; it <= 5; ++it) rt.execute(step);
+
+    // Check 2 (it=15, W=10): verification window stays steady; dev 1 stays pruned (NaN safe).
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double t0_w10 = 10.0 * static_cast<double>(kElems) / cap0;
+    rt.set_simulated_times({t0_w10, nan});
+    rt.set_simulated_halo_times({0.030, 0.0});
+    for (int it = 6; it <= 15; ++it) rt.execute(step);
+
+    // Check 3 (it=35, W=20): dev 0 slows down ~10x -> dev 1 is cleanly re-admitted.
+    rt.set_simulated_times({5.410, nan});
+    rt.set_simulated_halo_times({0.060, 0.0});
+    for (int it = 16; it <= 35; ++it) rt.execute(step);
+    rt.stop_timing();
+
+    const auto report = rt.timing_report();
+    if (report.balance.size() != 3) { std::cerr << "unoverlapped size=" << report.balance.size() << "\n"; for (const auto& r : report.balance) std::cerr << "  it=" << r.iteration << " app=" << r.applied << " reason=" << r.reason << "\n"; } assert(report.balance.size() == 3);
+    assert(report.balance[0].applied);
+    assert(report.balance[0].elements_after[0] == kElems);
+    assert(report.balance[0].elements_after[1] == 0);
+    assert(report.balance[0].reason.find("pruned dev 1") != std::string::npos);
+
+    assert(!report.balance[1].applied);
+    assert(report.balance[1].elements_after[1] == 0);
+
+    assert(report.balance[2].applied);
+    assert(report.balance[2].elements_after[1] >= kHaloWidth);
+    assert(report.balance[2].elements_after[0] + report.balance[2].elements_after[1] == kElems);
+    assert(report.balance[2].reason.find("re-admitted dev 1") != std::string::npos);
+    assert_vector_equal_across_ranks(report.balance[2].elements_after, rt.communicator());
+
+    std::cout << "  [exposed_halo_prune_6pct_and_readmit] OK (dev1: 25600 -> 0 -> 0 -> "
+              << report.balance[2].elements_after[1] << ")\n";
+}
+
+void test_unoverlapped_halo_two_tier_prunes_above_2pct_and_readmits(int argc, char** argv) {
+    int comm_size = 1;
+    MPI_Comm_size(MPI_COMM_WORLD, &comm_size);
+
+    // Part A: Under HaloSync::global (unoverlapped), even zero simulated exposed halo falls back
+    // to the two-tier (PCIe, MPI) transfer model. At 5% share (2560/51200) and 10 ms/it,
+    // compute_gain = 500 us/it < 624 us/it (PCIe) < 1.15 ms/it (MPI) -> pruned & re-admitted.
+    constexpr std::size_t kElems = 51200; // 200 * 256
+    constexpr std::size_t kHaloWidth = 256;
+    constexpr std::size_t kElemBytes = 1024;
+    constexpr double kSlowShare = 0.05;
+    {
+        constexpr double kStepSec = 0.010;
+        const double cap0 = (1.0 - kSlowShare) * static_cast<double>(kElems) / kStepSec;
+        const double cap1 = kSlowShare * static_cast<double>(kElems) / kStepSec;
+
+        auto rt = harmony::Runtime::create(argc, argv);
+        rt.set_verbose(false);
+        rt.set_simulated_devices_count(2);
+        rt.set_partition({kElems, 1, kElemBytes, 1});
+        auto field = rt.create_field({"u", kElems, 1, kElemBytes, harmony::BufferUsage::read_write,
+                                      nullptr, harmony::RedistributionDependency::proportional});
+
+        harmony::AutoBalancePolicy policy;
+        policy.mode = harmony::BalanceMode::adaptive;
+        policy.warmup = 5;
+        policy.total_iterations = 200;
+
+        auto step = rt.step("adaptive_unoverlapped_prune_5pct")
+                        .with_balance(policy)
+                        .with_halo_sync(harmony::HaloSync::global)
+                        .with_halo_exchange({kHaloWidth, {field}})
+                        .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                        .build();
+
+        rt.start_timing();
+        // Inject realistic simulated migration duration matching the 25 MiB move at it=5
+        // (1 GB/s intra-rank PCIe on -np 1, 0.5 GB/s inter-rank MPI on -np 2, + 100 us sync)
+        // so the calibrated two-tier cost model reflects realistic link bandwidth rather than ~us RAM noop.
+        const double migrated_bytes = static_cast<double>(kElems / 2) * static_cast<double>(kElemBytes);
+        const double sim_slope = (comm_size == 1) ? 1.0e-9 : 2.0e-9;
+        rt.set_simulated_migration_seconds(migrated_bytes * sim_slope + 1.0e-4);
+        rt.set_simulated_times({
+            5.0 * (static_cast<double>(kElems) / 2.0) / cap0,
+            5.0 * (static_cast<double>(kElems) / 2.0) / cap1,
+        });
+        rt.set_simulated_halo_times({0.0, 0.0});
+        for (int it = 1; it <= 5; ++it) rt.execute(step);
+
+        // Check 2 (it=15, W=10): verification window stays steady; dev 1 stays pruned.
+        rt.set_simulated_times({10.0 * static_cast<double>(kElems) / cap0, 0.0});
+        for (int it = 6; it <= 15; ++it) rt.execute(step);
+
+        // Check 3 (it=35, W=20): slow dev 0 down 10x so dev 1's cached capacity is re-admitted.
+        rt.set_simulated_times({20.0 * 10.0 * kStepSec, 0.0});
+        for (int it = 16; it <= 35; ++it) rt.execute(step);
+        rt.stop_timing();
+
+        const auto report = rt.timing_report();
+        assert(report.balance.size() == 3);
+        assert(report.balance[0].applied);
+        assert(report.balance[0].elements_after[1] == 0);
+        assert(report.balance[0].reason.find("pruned dev 1") != std::string::npos);
+
+        assert(!report.balance[1].applied);
+        assert(report.balance[1].elements_after[1] == 0);
+
+        assert(report.balance[2].applied);
+        assert(report.balance[2].elements_after[1] >= kHaloWidth);
+        assert(report.balance[2].reason.find("re-admitted dev 1") != std::string::npos);
+        assert_vector_equal_across_ranks(report.balance[2].elements_after, rt.communicator());
+    }
+
+    // Part B: Two-tier (PCIe vs MPI) boundary tax distinction for a 5%-share CPU at 18 ms/it
+    // (compute_gain = 900 us/it): PCIe tax (~624 us/it) < 900 us/it < MPI tax (~1.15 ms/it).
+    // On -np 1 (intra-rank PCIe), dev 1 is retained; on -np 2 (inter-rank MPI), dev 1 is pruned.
+    {
+        constexpr double kStepSec = 0.018;
+        const double cap0 = (1.0 - kSlowShare) * static_cast<double>(kElems) / kStepSec;
+        const double cap1 = kSlowShare * static_cast<double>(kElems) / kStepSec;
+
+        auto rt = harmony::Runtime::create(argc, argv);
+        rt.set_verbose(false);
+        rt.set_simulated_devices_count(2);
+        rt.set_partition({kElems, 1, kElemBytes, 1});
+        auto field = rt.create_field({"u", kElems, 1, kElemBytes, harmony::BufferUsage::read_write,
+                                      nullptr, harmony::RedistributionDependency::proportional});
+
+        harmony::AutoBalancePolicy policy;
+        policy.mode = harmony::BalanceMode::adaptive;
+        policy.warmup = 5;
+        policy.total_iterations = 200;
+
+        auto step = rt.step("adaptive_two_tier_boundary_tax")
+                        .with_balance(policy)
+                        .with_halo_sync(harmony::HaloSync::local)
+                        .with_halo_exchange({kHaloWidth, {field}})
+                        .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                        .build();
+
+        rt.start_timing();
+        rt.set_simulated_times({
+            5.0 * (static_cast<double>(kElems) / 2.0) / cap0,
+            5.0 * (static_cast<double>(kElems) / 2.0) / cap1,
+        });
+        for (int it = 1; it <= 5; ++it) rt.execute(step);
+        rt.stop_timing();
+
+        const auto report = rt.timing_report();
+        assert(report.balance.size() == 1);
+        assert(report.balance[0].applied);
+        if (comm_size == 1) {
+            assert(report.balance[0].elements_after[1] == 2560);
+            assert(report.balance[0].reason.find("pruned") == std::string::npos);
+        } else {
+            assert(report.balance[0].elements_after[1] == 0);
+            assert(report.balance[0].reason.find("pruned dev 1") != std::string::npos);
+        }
+        assert_vector_equal_across_ranks(report.balance[0].elements_after, rt.communicator());
+    }
+
+    std::cout << "  [unoverlapped_two_tier_prune_5pct] OK (ranks=" << comm_size << ")\n";
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2240,6 +2631,10 @@ int main(int argc, char** argv) {
     test_secant_damping_cache_cliff_and_exogenous_drift_full_gain(argc, argv);
     test_reference_normalized_rollback_and_2w_bitmask_cooldown(argc, argv);
     test_hwtopolb_splitmix_seed_zero_determinism_and_no_state_pollution(argc, argv);
+    test_window1_adaptive_vs_window0_legacy_and_halo_seam(argc, argv);
+    test_overlap_zero_exposed_halo_retains_profitable_slow_cpu(argc, argv);
+    test_exposed_halo_prunes_above_2pct_and_readmits(argc, argv);
+    test_unoverlapped_halo_two_tier_prunes_above_2pct_and_readmits(argc, argv);
 
     if (rank == 0) {
         std::cout << "[PASS] test_adaptive_balance\n";
