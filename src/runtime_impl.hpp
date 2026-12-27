@@ -400,6 +400,9 @@ private:
                                    const std::vector<double>& times,
                                    const std::vector<HaloSpec>& halos,
                                    std::vector<double>& effective_capacities,
+                                   std::vector<double>& unperturbed_s_hat,
+                                   std::vector<double>& normalized_tau,
+                                   bool& hold_sensitivity_history,
                                    std::string& proposal_note);
     std::size_t update_adaptive_coherence_horizon(const std::vector<double>& times,
                                                   const std::vector<DevicePartition>& parts,
@@ -499,17 +502,22 @@ private:
     std::size_t adaptive_next_check_iteration_{0};
     std::size_t adaptive_coherence_horizon_{0};
     std::vector<double> adaptive_prev_shares_;
-    // S1: marginal elasticity guard & post-migration circuit-breaker rollback state.
+    // Share-space sensitivity (Secant Damping + normalized Marginal Elasticity)
+    // and reference-normalized circuit-breaker rollback state.
     bool adaptive_verify_pending_{false};
     bool adaptive_last_was_rollback_{false};
     std::vector<DevicePartition> prev_partitions_;
-    std::vector<std::size_t> adaptive_prev_elements_;
+    std::vector<double> adaptive_prev_applied_shares_;
+    std::vector<double> adaptive_prev_capacity_shares_;
+    std::vector<double> adaptive_prev_tau_shares_;
     std::vector<double> adaptive_prev_iter_times_;
     double adaptive_t_max_before_{0.0};
-    std::vector<int> adaptive_boundary_cooldown_dir_;
+    double adaptive_last_migration_cost_{0.0};
+    std::uint64_t cooldown_neg_mask_{0};
+    std::uint64_t cooldown_pos_mask_{0};
+    std::vector<std::int8_t> adaptive_boundary_cooldown_dir_fallback_;
     std::vector<std::size_t> adaptive_boundary_cooldown_until_;
-    // S9/S10: post-warmup under-relaxation damping & reversible device pruning state.
-    bool adaptive_damping_active_{false};
+    // Cached last measured non-zero capacities for reversible device pruning.
     std::vector<double> adaptive_cached_capacities_;
 
     // Timing.
