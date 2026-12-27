@@ -1681,7 +1681,7 @@ def generate_markdown_report(report_path: Path, runs, paired, telemetry_records,
     md.extend([
         "## 8. Technical Evidence Assessment\n",
         "### Observed",
-        "- **Command**: Execution of `run_super_matrix.sh` and `job_harmony_super.pbs` with prebuilt binaries (`bin/kneighbor`, `bin/leanmd`, `bin/topo_probe`, `tests/bin/test_async_halo_opencl`).",
+        "- **Command**: Execution of `run_super_matrix.sh` and `scripts/pbs/job_harmony_super.pbs` with prebuilt binaries (`bin/kneighbor`, `bin/leanmd`, `bin/topo_probe`, `tests/bin/test_async_halo_opencl`).",
         f"- **Environment**: Host compute allocation (`{hosts_str}`), devices (`{devices_str}`), mode (`{modes_str}`).",
         f"- **Exit Status**: {successful_runs} / {total_runs} runs completed with status SUCCESS.",
         "- **Measured Output**: Wall times, pure loop durations (`loop_time_s`), rebalance counts, structured CSV timing sections (`#run`, `#timeline`, `#device`, `#process`, `#balance`), and Historical Evidence logs parsed using strictly Python 3 standard library modules.\n",

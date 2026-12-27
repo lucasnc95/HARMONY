@@ -23,7 +23,7 @@ fi
 HARMONY_ROOT="${HARMONY_ROOT:-$PBS_O_WORKDIR}"
 cd "$PBS_O_WORKDIR"
 # Pin LIMC / OpenHPC modules consistently with job_harmony_super.pbs (never purge).
-MODULES="${MODULES:-gnu13/13.2.0 openmpi5/5.0.5 prun/2.2}"
+MODULES="${MODULES-gnu13/13.2.0 openmpi5/5.0.5 prun/2.2}"
 export ONE_RANK_PER_NODE=0
 # shellcheck disable=SC1091
 source "$HARMONY_ROOT/scripts/pbs/job_env.sh"
@@ -193,21 +193,33 @@ fi
 
 job_id="${PBS_JOBID:-manual_$(date +%Y%m%d_%H%M%S)}"
 job_id="${job_id//[^A-Za-z0-9._-]/_}"
-output_root="$HARMONY_ROOT/results/benchmark_run_${profile}_${job_id}"
+output_root="${OUT_DIR:-$HARMONY_ROOT/results/benchmark_run_${profile}_${job_id}}"
 mkdir -p "$output_root"
 nodefile_dir="$(mktemp -d "${TMPDIR:-/tmp}/harmony_${profile}.XXXXXX")"
 trap 'rm -rf -- "$nodefile_dir"' EXIT
 allocation_nodefile="$PBS_NODEFILE"
 
-# Expected PBS slot distribution: 3+3+2 across the three permitted nodes.
+# Expected PBS slot distribution: 3+3+2 across the three permitted nodes,
+# or 8 slots on a single local host (localhost, 127.0.0.1, or $(hostname -s)).
 make_nodefile() {
     local mode="$1"
     local target="$2"
-    awk -v mode="$mode" '
+    local local_host=""
+    local_host="$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo localhost)"
+    awk -v mode="$mode" -v local_host="$local_host" '
         {
-            host = $0
-            sub(/\..*/, "", host)
-            sub(/\[.*/, "", host)
+            raw = $0
+            sub(/\[.*/, "", raw)
+            host = raw
+            if (raw != "127.0.0.1") {
+                sub(/\..*/, "", host)
+            }
+            if (NR == 1) {
+                first_host = host
+                is_local_uniform = (host == "localhost" || raw == "127.0.0.1" || host == local_host)
+            } else if (host != first_host) {
+                is_local_uniform = 0
+            }
             if (host != "compute-0-2" && host != "compute-3-6" && host != "compute-1-0") {
                 invalid = 1
             }
@@ -216,6 +228,20 @@ make_nodefile() {
             all[NR] = $0
         }
         END {
+            if (is_local_uniform && NR == 8) {
+                if (mode == "2" || mode == "2-alt") {
+                    print all[1]
+                    print all[2]
+                } else if (mode == "4") {
+                    for (i = 1; i <= 4; i++) print all[i]
+                } else if (mode == "8") {
+                    for (i = 1; i <= 8; i++) print all[i]
+                } else {
+                    print "Error: unsupported nodefile mode: " mode > "/dev/stderr"
+                    exit 1
+                }
+                exit 0
+            }
             if (invalid || counts["compute-0-2"] != 3 ||
                 counts["compute-3-6"] != 3 || counts["compute-1-0"] != 2) {
                 print "Error: expected PBS slots 3+3+2 on compute-0-2, compute-3-6, compute-1-0" > "/dev/stderr"
@@ -305,6 +331,27 @@ launcher_for_subset() {
     local nodefile="$2"
     if [[ "$use_mpiexec_hostfile" -eq 1 && "$np" -ne 8 ]]; then
         printf '%s' "${mpiexec_prefix_cmd[*]} --hostfile $nodefile -np $np"
+    elif [[ "$use_mpiexec_hostfile" -eq 0 ]]; then
+        local -a tokens=()
+        local -a rewritten=()
+        local replaced=0
+        local i=0
+        read -r -a tokens <<< "$LAUNCHER"
+        while [[ $i -lt ${#tokens[@]} ]]; do
+            if [[ "$replaced" -eq 0 && ( "${tokens[$i]}" == "-np" || "${tokens[$i]}" == "-n" ) && $((i + 1)) -lt ${#tokens[@]} ]]; then
+                rewritten+=("-np" "$np")
+                i=$((i + 2))
+                replaced=1
+            else
+                rewritten+=("${tokens[$i]}")
+                i=$((i + 1))
+            fi
+        done
+        if [[ "$replaced" -eq 1 ]]; then
+            printf '%s' "${rewritten[*]}"
+        else
+            printf '%s' "$LAUNCHER"
+        fi
     else
         printf '%s' "$LAUNCHER"
     fi

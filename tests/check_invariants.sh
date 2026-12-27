@@ -77,7 +77,7 @@ for line in diff_output.splitlines():
 untracked_cmd = [
     "git", "ls-files", "--others", "--exclude-standard", "--",
     "colab/", "docs/adr/", "benchmarks/*.sh", "benchmarks/*.py",
-    "tests/test_*.py", "tests/*.sh", "*.pbs",
+    "tests/test_*.py", "tests/*.sh", "*.pbs", "scripts/pbs/*.pbs",
 ]
 untracked_files = subprocess.check_output(untracked_cmd, text=True, stderr=subprocess.DEVNULL).splitlines()
 for rel_path in untracked_files:

@@ -15,6 +15,7 @@
 #                      the time saved exceeds the migration cost
 #   dynamic_threshold  balancing attempts at every multiple of INTERVAL
 #   dynamic_profiled   balancing attempts at every multiple of INTERVAL
+#   adaptive           adaptive balancing with warm-up probe at iteration WARMUP
 # Configurations with balancing also have a warm-up probe at iteration WARMUP.
 #
 # Variables (qsub -v; lists separated by ':' or spaces):
@@ -29,6 +30,8 @@
 #   CPU_HOST_CORES  cores of each CPU device left to the MPI process (1)
 #   HALO_SYNC    overlap | local | global (overlap)
 #   OUT_DIR      results directory       (results/paper)
+#   CHECK        1 = run CHECK_ITERATIONS of each benchmark before measured runs (0)
+#   CHECK_ITERATIONS  iterations used when CHECK=1 (20)
 #   MONITOR      1 = record GPU state and node load during each run (1)
 #   STATS        periodic HARMONY statistics: iterations between prints, or a
 #                percentage of the iterations (e.g. 10%); empty = only the summary
@@ -65,6 +68,8 @@ THRESHOLD=${THRESHOLD:-0.01}
 CPU_HOST_CORES=${CPU_HOST_CORES:-1}
 HALO_SYNC=${HALO_SYNC:-overlap}
 OUT_DIR=${OUT_DIR:-results/paper}
+CHECK=${CHECK:-0}
+CHECK_ITERATIONS=${CHECK_ITERATIONS:-20}
 MONITOR=${MONITOR:-1}
 STATS=${STATS:-}
 WRAPPER="$HARMONY_ROOT/scripts/pbs/rank_wrapper.sh"
@@ -81,6 +86,7 @@ paper_config_args() {
         static_profiled)   echo "$all --balance-mode static --balance-strategy profiled $schedule" ;;
         dynamic_threshold) echo "$all --balance-mode dynamic --balance-strategy threshold --rebalance-threshold $THRESHOLD $schedule" ;;
         dynamic_profiled)  echo "$all --balance-mode dynamic --balance-strategy profiled $schedule" ;;
+        adaptive)          echo "$all --balance-mode adaptive --balance-warmup $2" ;;
         *) echo "unknown configuration '$1'" >&2; return 1 ;;
     esac
 }
@@ -88,17 +94,75 @@ paper_config_args() {
 # paper_prepare: GPU check of every rank and migration profile of the scenario.
 paper_prepare() {
     echo "Rank check (CPUs, memory and GPUs of each rank):"
-    if ! run_mpi "$WRAPPER" --check-gpus -- true < /dev/null; then
+    if ! run_mpi bash "$WRAPPER" --check-gpus -- true < /dev/null; then
         echo "error: GPU check failed; no test was run" >&2
         exit 3
     fi
 
     mkdir -p "$OUT_DIR/profiles"
+    if [ ! -s "$PROFILE" ] && [ -s "results/paper/profiles/${SCENARIO}.txt" ]; then
+        cp "results/paper/profiles/${SCENARIO}.txt" "$PROFILE"
+    fi
     if [ ! -s "$PROFILE" ]; then
         echo "Migration profile: $PROFILE"
-        run_mpi "$WRAPPER" -- "$HARMONY_ROOT/bin/migration_profiler" "$PROFILE" \
+        run_mpi bash "$WRAPPER" -- "$HARMONY_ROOT/bin/migration_profiler" "$PROFILE" \
             < /dev/null > "$OUT_DIR/profiles/${SCENARIO}.log" 2>&1 \
             || echo "warning: migration profiler failed (see $OUT_DIR/profiles/${SCENARIO}.log)" >&2
+    fi
+}
+
+# paper_check_length_option <benchmark> <iterations>: length flag for short check runs
+paper_check_length_option() {
+    case "$1" in
+        cardiac)
+            local ms
+            ms=$(awk -v n="$2" 'BEGIN { printf "%g", n * 0.05 }')
+            paper_length_option "$1" "$ms"
+            ;;
+        *)
+            paper_length_option "$1" "$2"
+            ;;
+    esac
+}
+
+# paper_error_summary <log>: first error message of a failed run
+paper_error_summary() {
+    grep -h -m 1 -E '^error:|what\(\)' "$1" 2> /dev/null || echo "see $1"
+}
+
+# paper_check: short pre-execution check across every requested benchmark/precision/config.
+paper_check() {
+    echo ""
+    echo "Check: $CHECK_ITERATIONS iterations of each benchmark (warm-up probe at $WARMUP)"
+    local failed=0 bench precision config app problem length iterations interval check_length_opt args dir start
+    for bench in $BENCHES; do
+        app=$(paper_app "$bench")
+        check_length_opt=$(paper_check_length_option "$bench" "$CHECK_ITERATIONS")
+        for precision in $PRECISIONS; do
+            problem=$(paper_problem "$bench" "$precision")
+            length=${LENGTH:-$(paper_length "$bench" "$precision")}
+            iterations=$(paper_iterations "$bench" "$length")
+            interval=${INTERVAL:-$(( iterations / 10 > 0 ? iterations / 10 : 1 ))}
+            for config in $CONFIGS; do
+                args=$(paper_config_args "$config" "$WARMUP" "$interval")
+                dir="$OUT_DIR/$bench/$precision/$SCENARIO/$config"
+                mkdir -p "$dir"
+                start=$SECONDS
+                # shellcheck disable=SC2086
+                if run_mpi "$app" $problem $check_length_opt --precision "$precision" $args \
+                    --halo-sync "$HALO_SYNC" --profiling-file "$PROFILE" \
+                    < /dev/null > "$dir/check.log" 2>&1; then
+                    printf '  %-8s %-18s ok (%d s)\n' "$bench" "$config" $((SECONDS - start))
+                else
+                    printf '  %-8s %-18s FAILED: %s\n' "$bench" "$config" "$(paper_error_summary "$dir/check.log")"
+                    failed=1
+                fi
+            done
+        done
+    done
+    if [ "$failed" = "1" ]; then
+        echo "error: a check failed; no measured run was started (see check.log in the result directories)" >&2
+        exit 2
     fi
 }
 
@@ -145,7 +209,7 @@ paper_run() {
             [ "$MONITOR" = "1" ] && monitor_args=("--monitor=$dir/monitor_run${run}")
             # < /dev/null: the launcher would otherwise read this script's input.
             # shellcheck disable=SC2086
-            if run_mpi "$WRAPPER" ${monitor_args[@]+"${monitor_args[@]}"} -- \
+            if run_mpi bash "$WRAPPER" ${monitor_args[@]+"${monitor_args[@]}"} -- \
                 "$app" $problem $length_option --precision "$precision" $args $stats_args --halo-sync "$HALO_SYNC" \
                 --profiling-file "$PROFILE" --timing-file "$dir/timings.txt" \
                 --report-csv "$dir/report_run${run}.csv" \
@@ -164,6 +228,9 @@ paper_run() {
 # paper_main: every benchmark and precision of the scenario.
 paper_main() {
     paper_prepare
+    if [ "$CHECK" = "1" ]; then
+        paper_check
+    fi
     local bench precision
     for bench in $BENCHES; do
         for precision in $PRECISIONS; do

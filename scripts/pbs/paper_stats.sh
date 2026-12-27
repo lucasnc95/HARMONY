@@ -82,7 +82,7 @@ fi
 {
     head -n 1 "$OUT.tmp"
     tail -n +2 "$OUT.tmp" | awk -F, '
-        BEGIN { split("gpu off static_threshold static_profiled dynamic_threshold dynamic_profiled", c, " ")
+        BEGIN { split("gpu off static_threshold static_profiled dynamic_threshold dynamic_profiled adaptive", c, " ")
                 for (i in c) rank[c[i]] = i }
         { print $1 "," $2 "," $3 "," (($4 in rank) ? rank[$4] : 9) "\t" $0 }' |
         sort -t, -k1,1 -k2,2 -k3,3 -k4,4n | cut -f2-

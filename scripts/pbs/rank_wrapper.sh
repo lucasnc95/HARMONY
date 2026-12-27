@@ -9,7 +9,7 @@
 #               any of them is a MIG instance (NVIDIA's OpenCL does not run
 #               on MIG). Used once at the start of each job.
 #
-# --monitor=P   while the program runs, records on this node:
+# --monitor=P   while the program runs, records on this node (local rank 0 only):
 #                 P_<host>_cpu.csv    every 2 s: CPU use of the node (all cores:
 #                                     total, user, system, iowait, busy cores),
 #                                     load, memory, and CPU use, threads and
@@ -52,7 +52,9 @@ if [ "$check" = "1" ] && command -v nvidia-smi > /dev/null 2>&1; then
     fi
 fi
 
-if [ -z "$monitor" ]; then
+local_rank="${OMPI_COMM_WORLD_LOCAL_RANK:-${PMIX_LOCAL_RANK:-${PMI_LOCAL_RANK:-${MPI_LOCALRANKID:-${MV2_COMM_WORLD_LOCAL_RANK:-0}}}}}"
+
+if [ -z "$monitor" ] || [ "$local_rank" != "0" ]; then
     exec "$@"
 fi
 

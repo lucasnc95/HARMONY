@@ -4,7 +4,7 @@ To enable rapid fail-fast verification of C++17 compilation, OpenCL runtime driv
 
 ## Status
 
-accepted
+superseded by ADR-0004
 
 ## Context
 
@@ -47,7 +47,7 @@ After the upstream JSON stats squash merge (PR #11) landed on `master` as commit
 
 ## Amendment (2026-12-20)
 
-Following completion of the authorized Layer 1 adaptive load-balancing runtime and driver updates under Issue #26 (#27–#30, #55, including `benchmarks/benchmark_common.hpp`), heterogeneous GPU+CPU OpenCL Colab provisioning (#31), and the comparative baseline-vs-adaptive Colab runner and notebook workflow (#32):
+Following completion of the authorized Layer 1 adaptive load-balancing runtime and driver updates under Issue #26 (#27–#30, #55, including `benchmarks/benchmark_common.hpp`), heterogeneous GPU+CPU OpenCL Colab provisioning (#31), and the comparative baseline-vs-adaptive Colab harness and notebook workflow (#32):
 - Re-sealed the frozen runtime core baseline in this ADR to `858432d9d1736fa9ebb52c6caf43fdb09f695580` (superseding `4b53488899c8697c257f08fb3b22693da2b4c4ef`).
 - `colab/run_comparative_benchmarks.sh` may continue accepting `--baseline-ref 4b53488899c8697c257f08fb3b22693da2b4c4ef` solely for historical A/B binary comparison in an isolated temporary worktree without modifying the active checkout.
 - All single-node Pre-Cluster Validation operational boundaries remain unchanged; multi-node PBS cluster performance and speedup claims remain **Unverified**.

@@ -5,6 +5,8 @@
 # ==============================================================================
 set -euo pipefail
 
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
 # Ensure non-interactive Debian package operations
 export DEBIAN_FRONTEND=noninteractive
 
@@ -12,8 +14,10 @@ export DEBIAN_FRONTEND=noninteractive
 export OMPI_ALLOW_RUN_AS_ROOT=1
 export OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1
 
-enable_cpu_opencl=0
-if [[ "${COLAB_ENABLE_CPU_OPENCL:-0}" == "1" ]]; then
+enable_cpu_opencl=1
+if [[ "${COLAB_ENABLE_CPU_OPENCL:-1}" == "0" ]]; then
+    enable_cpu_opencl=0
+elif [[ "${COLAB_ENABLE_CPU_OPENCL:-1}" == "1" ]]; then
     enable_cpu_opencl=1
 fi
 
@@ -23,21 +27,31 @@ while [[ $# -gt 0 ]]; do
             enable_cpu_opencl=1
             shift
             ;;
+        --no-cpu-opencl|--gpu-only)
+            enable_cpu_opencl=0
+            shift
+            ;;
         -h|--help)
             cat << 'EOF'
 Usage: colab/bootstrap.sh [OPTIONS]
 
-Provisions system packages and verifies OpenCL GPU discovery for HARMONY
-Pre-Cluster Validation in Google Colab.
+Provisions system packages, verifies OpenCL GPU + CPU discovery, and installs
+a qsub shim delegating to scripts/pbs/qsub_local.sh for Google Colab.
 
 Options:
-  --with-cpu-opencl  Also install and verify an OpenCL CPU ICD (pocl-opencl-icd)
-                     alongside the physical NVIDIA OpenCL GPU
+  --with-cpu-opencl  Install and verify an OpenCL CPU ICD (pocl-opencl-icd)
+                     alongside the physical NVIDIA OpenCL GPU (default)
+  --no-cpu-opencl    Skip OpenCL CPU ICD installation and verification (GPU only)
+  --gpu-only         Alias for --no-cpu-opencl
   -h, --help         Show this help message and exit
 
 Environment:
+  COLAB_ENABLE_CPU_OPENCL=0  Same as --no-cpu-opencl (default: 1)
   COLAB_ENABLE_CPU_OPENCL=1  Same as --with-cpu-opencl
   BOOTSTRAP_SKIP_APT=1       Skip apt-get package installation
+  QSUB_SHIM_DIR=<dir>        Target directory for the qsub shim
+                             (default: /usr/local/bin)
+  BOOTSTRAP_SKIP_QSUB_SHIM=1 Skip installing the qsub shim
 EOF
             exit 0
             ;;
@@ -206,14 +220,68 @@ if [[ "${enable_cpu_opencl}" -eq 1 ]]; then
         has_cpu_device=1
     fi
     if [ "${has_cpu_device}" -eq 0 ]; then
-        echo "ERROR: --with-cpu-opencl / COLAB_ENABLE_CPU_OPENCL=1 was requested, but no OpenCL CPU device was detected." >&2
+        echo "ERROR: OpenCL CPU device provisioning is enabled by default, but no OpenCL CPU device was detected." >&2
         echo "Install and verify an OpenCL CPU ICD (such as pocl-opencl-icd) registered in /etc/OpenCL/vendors/." >&2
+        echo "To intentionally run GPU-only, pass --no-cpu-opencl (or --gpu-only) or set COLAB_ENABLE_CPU_OPENCL=0." >&2
         echo "Platforms detected:" >&2
         echo "${clinfo_list}" >&2
         exit 1
     fi
     echo "Heterogeneous OpenCL Environment Verified: GPU + CPU devices detected."
 fi
+
+install_qsub_shim() {
+    if [[ "${BOOTSTRAP_SKIP_QSUB_SHIM:-0}" == "1" ]]; then
+        echo "Notice: BOOTSTRAP_SKIP_QSUB_SHIM=1 set. Skipping qsub shim installation."
+        return 0
+    fi
+
+    local qsub_shim_dir="${QSUB_SHIM_DIR:-/usr/local/bin}"
+    local local_runner="${REPO_ROOT}/scripts/pbs/qsub_local.sh"
+    if [[ ! -f "${local_runner}" ]]; then
+        echo "ERROR: Local PBS Runner not found at ${local_runner}." >&2
+        exit 1
+    fi
+
+    local shim_path="${qsub_shim_dir}/qsub"
+    local probe_dir="${qsub_shim_dir}"
+    while [[ ! -d "${probe_dir}" ]]; do
+        local parent_dir
+        parent_dir="$(dirname "${probe_dir}")"
+        if [[ "${parent_dir}" == "${probe_dir}" ]]; then
+            break
+        fi
+        probe_dir="${parent_dir}"
+    done
+
+    local shim_sudo_cmd=""
+    if [[ ! -w "${probe_dir}" ]] || ([[ -e "${shim_path}" ]] && [[ ! -w "${shim_path}" ]]); then
+        shim_sudo_cmd="$(resolve_sudo_cmd)"
+        if [[ "$(id -u)" -ne 0 && -z "${shim_sudo_cmd}" ]]; then
+            echo "ERROR: qsub shim directory ${qsub_shim_dir} is not writable and non-interactive sudo is unavailable." >&2
+            exit 1
+        fi
+    fi
+
+    local quoted_runner
+    printf -v quoted_runner '%q' "${local_runner}"
+    local shim_content
+    printf -v shim_content '#!/usr/bin/env bash\nexec bash %s "$@"\n' "${quoted_runner}"
+
+    if [[ -n "${shim_sudo_cmd}" ]]; then
+        ${shim_sudo_cmd} mkdir -p "${qsub_shim_dir}"
+        printf '%s' "${shim_content}" | ${shim_sudo_cmd} tee "${shim_path}" >/dev/null
+        ${shim_sudo_cmd} chmod +x "${shim_path}"
+    else
+        mkdir -p "${qsub_shim_dir}"
+        printf '%s' "${shim_content}" > "${shim_path}"
+        chmod +x "${shim_path}"
+    fi
+
+    echo "Installed qsub shim: ${shim_path} -> ${local_runner}"
+}
+
+install_qsub_shim
 
 echo "=== [Colab Bootstrap] Success: Valid OpenCL GPU Environment Configured ==="
 exit 0
