@@ -415,13 +415,23 @@ private:
     bool propose_division(std::vector<DevicePartition>& new_parts, const AutoBalancePolicy& policy,
                           BalanceRecord& record, const char* context,
                           const std::vector<double>* precollected_times = nullptr);
-    std::size_t max_bytes_received_by_a_rank(const std::vector<FieldHandle>& fields,
-                                             const std::vector<DevicePartition>& old_parts,
-                                             const std::vector<DevicePartition>& new_parts) const;
+    struct MigrationVolume {
+        std::size_t intra_bytes{0};
+        std::size_t inter_bytes{0};
+        bool empty() const noexcept { return intra_bytes == 0 && inter_bytes == 0; }
+    };
+    MigrationVolume critical_migration_volume(const std::vector<FieldHandle>& fields,
+                                                const std::vector<DevicePartition>& old_parts,
+                                                const std::vector<DevicePartition>& new_parts) const;
     void load_profiling_data(const std::string& profiling_file);
-    void update_migration_cost_model(std::size_t critical_bytes,
+    void seed_migration_priors_from_topo(const TopoMetrics& metrics);
+    double profile_segment_slope(std::size_t total_bytes) const;
+    double effective_intra_slope(std::size_t total_bytes) const;
+    double effective_inter_slope(std::size_t total_bytes) const;
+    void update_migration_cost_model(const MigrationVolume& volume,
                                      std::size_t field_count,
                                      double migration_seconds);
+    double get_migration_overhead(const MigrationVolume& volume, std::size_t field_count = 1) const;
     double get_migration_overhead(std::size_t volume, std::size_t field_count = 1) const;
 
     // --- logging.cpp --------------------------------------------------------
@@ -486,9 +496,16 @@ private:
     bool profiling_data_has_file_{false};
     std::string profiling_file_loaded_;
     bool migration_cost_calibrated_{false};
-    double migration_slope_{0.0};
+    bool migration_intra_calibrated_{false};
+    bool migration_inter_calibrated_{false};
+    double migration_slope_intra_{0.0};
+    double migration_slope_inter_{0.0};
+    double migration_topo_intra_prior_{0.0};
+    double migration_topo_inter_prior_{0.0};
     double migration_sync_latency_{0.0};
     std::size_t migration_calibration_samples_{0};
+    std::size_t migration_intra_samples_{0};
+    std::size_t migration_inter_samples_{0};
 
     // Adaptive load-balancing state (replicated deterministically across ranks).
     bool adaptive_schedule_initialized_{false};
