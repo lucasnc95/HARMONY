@@ -59,6 +59,10 @@ void append_unique(std::vector<cl_event>& out, const std::vector<cl_event>& even
 
 void Runtime::Impl::prune_micro_partitions_for_halos(std::size_t max_halo_width) {
     if (max_halo_width == 0 || partitions_.size() < 2 || !partition_.has_value()) return;
+    if (partition_generation_ == verified_halo_generation_ &&
+        max_halo_width <= verified_safe_halo_width_) {
+        return;
+    }
 
     auto has_unsafe_micro = [&](const std::vector<DevicePartition>& parts) {
         std::size_t active = 0;
@@ -137,6 +141,8 @@ void Runtime::Impl::prune_micro_partitions_for_halos(std::size_t max_halo_width)
     if (local_rebalance != 0) {
         rebalance_to(new_cum);
     }
+    verified_halo_generation_ = partition_generation_;
+    verified_safe_halo_width_ = max_halo_width;
 }
 
 void Runtime::Impl::execute(const ExecutionStep& step) {
@@ -528,8 +534,6 @@ namespace {
 constexpr std::size_t kAdaptiveDefaultWarmup = 10;
 constexpr std::size_t kAdaptiveVerifyWindow = 8;
 constexpr std::size_t kAdaptiveMaxWindow = 1024;
-constexpr std::size_t kAdaptiveSkewMinWindow = 64;
-constexpr std::size_t kAdaptiveSkewCheckMask = 15u;
 
 } // namespace
 
@@ -563,7 +567,6 @@ void Runtime::Impl::maybe_balance_after_step(const ExecutionStep& step) {
 
     bool scheduled = false;
     bool probe = false;
-    bool early_skew_wakeup = false;
     std::size_t adaptive_elapsed_window = 0;
 
     if (is_adaptive) {
@@ -575,20 +578,10 @@ void Runtime::Impl::maybe_balance_after_step(const ExecutionStep& step) {
             adaptive_next_check_iteration_ = initial_warmup;
             adaptive_polish_pending_ = true;
             adaptive_coherence_horizon_ = 2 * initial_warmup;
-            adaptive_skew_bits_ = 0;
-            adaptive_last_skew_window_.clear();
             adaptive_schedule_initialized_ = true;
         }
         adaptive_elapsed_window = it - adaptive_last_check_iteration_;
         scheduled = (it >= adaptive_next_check_iteration_);
-        if (!scheduled && policy.enable_skew_watchdog &&
-            adaptive_window_ >= kAdaptiveSkewMinWindow &&
-            adaptive_elapsed_window > 0 &&
-            (adaptive_elapsed_window & kAdaptiveSkewCheckMask) == 0 &&
-            it < adaptive_next_check_iteration_) {
-            scheduled = evaluate_adaptive_skew_watchdog();
-            early_skew_wakeup = scheduled;
-        }
         probe = scheduled && (adaptive_last_check_iteration_ == 0);
         if (!scheduled) return;
     } else {
@@ -635,16 +628,12 @@ void Runtime::Impl::maybe_balance_after_step(const ExecutionStep& step) {
 
     if (is_adaptive) {
         adaptive_last_check_iteration_ = it;
-        adaptive_skew_bits_ = 0;
-        adaptive_last_skew_window_.clear();
         if (adaptive_polish_pending_) {
             adaptive_polish_pending_ = false;
             adaptive_window_ =
                 std::min(std::max<std::size_t>(1, 2 * adaptive_warmup_steps_), kAdaptiveMaxWindow);
         } else if (record.applied && !adaptive_last_was_rollback_) {
             adaptive_window_ = kAdaptiveVerifyWindow;
-        } else if (early_skew_wakeup && !record.applied) {
-            // Keep adaptive_window_ unchanged on an early skew-watchdog no-op wakeup.
         } else {
             adaptive_window_ = std::min(adaptive_window_ << 1, kAdaptiveMaxWindow);
         }

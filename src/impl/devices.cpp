@@ -98,6 +98,9 @@ void Runtime::Impl::clear_runtime_state() {
 
     devices_.clear();
     partitions_.clear();
+    partition_generation_ = 0;
+    verified_halo_generation_ = 0;
+    verified_safe_halo_width_ = 0;
     all_device_counts_.clear();
     current_loads_.clear();
     device_timings_.clear();
@@ -129,8 +132,6 @@ void Runtime::Impl::clear_runtime_state() {
     adaptive_next_check_iteration_ = 0;
     adaptive_coherence_horizon_ = 0;
     adaptive_prev_shares_.clear();
-    adaptive_skew_bits_ = 0;
-    adaptive_last_skew_window_.clear();
     adaptive_verify_pending_ = false;
     adaptive_last_was_rollback_ = false;
     prev_partitions_.clear();

@@ -297,10 +297,6 @@ struct AutoBalancePolicy {
     // NUMA migration cost-to-gain ratio threshold (R2, default 0.50).
     // If < 0.0, falls back to Runtime::numa_cost_gain_ratio_threshold().
     double numa_cost_gain_ratio_threshold{0.50};
-
-    // Adaptive mode only: optional non-blocking OpenCL event skew watchdog
-    // evaluated at deterministic power-of-two stride checkpoints (every 16 steps) when W >= 64.
-    bool enable_skew_watchdog{false};
 };
 
 // Extra meaning of a field in a step (Runtime::step().tag_field()).
