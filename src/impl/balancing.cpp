@@ -96,12 +96,38 @@ void Runtime::Impl::collect_adaptive_times_and_validate(const std::vector<FieldH
     mix_val(static_cast<unsigned long long>(current_loads_.size()));
     mix_val(field_signature);
 
+    const std::size_t n = partitions_.size();
+    const bool use_sim = !simulated_times_.empty();
+    mix_val(use_sim ? 1ULL : 0ULL);
+    mix_val(collect_times ? 1ULL : 0ULL);
+    window_drained = false;
+
     const double h0 = static_cast<double>(sig0 & 0xFFFFULL);
     const double h1 = static_cast<double>(sig1 & 0xFFFFULL);
 
-    const std::size_t n = partitions_.size();
-    const bool use_sim = !simulated_times_.empty();
-    window_drained = false;
+    auto pack_validation = [&](std::vector<double>& send_buf, std::size_t offset) {
+        send_buf[offset + 0] = h0;
+        send_buf[offset + 1] = h0 * h0;
+        send_buf[offset + 2] = h1;
+        send_buf[offset + 3] = h1 * h1;
+    };
+    auto verify_validation = [&](const std::vector<double>& recv_buf, std::size_t offset) {
+        const double p = static_cast<double>(std::max(1, mpi_size_));
+        if (recv_buf[offset + 0] != p * h0 ||
+            recv_buf[offset + 1] != p * h0 * h0 ||
+            recv_buf[offset + 2] != p * h1 ||
+            recv_buf[offset + 3] != p * h1 * h1) {
+            throw Error(std::string(context) + ": inconsistent balance inputs across ranks");
+        }
+    };
+
+    // Always allocate uniform (2 * n + kValidationSlots) across both use_sim and non-use_sim,
+    // and regardless of collect_times (e.g., fields.empty()), so rank divergence in local flags
+    // still executes a single matching-count MPI_Allreduce and throws cleanly on hash mismatch.
+    const std::size_t time_slots = 2 * n;
+    const std::size_t total_slots = time_slots + static_cast<std::size_t>(kValidationSlots);
+    adaptive_allreduce_send_.assign(total_slots, 0.0);
+    adaptive_allreduce_recv_.assign(total_slots, 0.0);
 
     if (use_sim) {
         if (collect_times) {
@@ -132,37 +158,9 @@ void Runtime::Impl::collect_adaptive_times_and_validate(const std::vector<FieldH
                 adaptive_global_times_[i] = std::isfinite(k_t) ? (k_t + h_t) : k_t;
             }
         }
-        adaptive_allreduce_send_.resize(kValidationSlots);
-        adaptive_allreduce_recv_.resize(kValidationSlots);
-        adaptive_allreduce_send_[0] = h0;
-        adaptive_allreduce_send_[1] = h0 * h0;
-        adaptive_allreduce_send_[2] = h1;
-        adaptive_allreduce_send_[3] = h1 * h1;
-        {
-            PhaseTimer timer(*this, Phase::mpi_balance);
-            detail::check_mpi(MPI_Allreduce(adaptive_allreduce_send_.data(),
-                                            adaptive_allreduce_recv_.data(),
-                                            kValidationSlots, MPI_DOUBLE, MPI_SUM, comm_),
-                              context);
-        }
-        const double p = static_cast<double>(std::max(1, mpi_size_));
-        if (adaptive_allreduce_recv_[0] != p * h0 ||
-            adaptive_allreduce_recv_[1] != p * h0 * h0 ||
-            adaptive_allreduce_recv_[2] != p * h1 ||
-            adaptive_allreduce_recv_[3] != p * h1 * h1) {
-            throw Error(std::string(context) + ": inconsistent balance inputs across ranks");
-        }
-        return;
-    }
-
-    // Collect both window[1] (kernel + halo) in [0..n-1] and window[0] (pure kernel) in [n..2n-1]
-    // inside the single MPI_Allreduce(MPI_SUM) timing buffer.
-    const std::size_t time_slots = collect_times ? (2 * n) : 0;
-    const std::size_t total_slots = time_slots + static_cast<std::size_t>(kValidationSlots);
-    adaptive_allreduce_send_.assign(total_slots, 0.0);
-    adaptive_allreduce_recv_.assign(total_slots, 0.0);
-
-    if (collect_times) {
+    } else if (collect_times) {
+        // Collect both window[1] (kernel + halo) in [0..n-1] and window[0] (pure kernel) in [n..2n-1]
+        // inside the single MPI_Allreduce(MPI_SUM) timing buffer.
         fill_balance_window_elapsed_local(adaptive_local_elapsed_, &adaptive_local_elapsed_with_halo_);
         window_drained = true;
         for (std::size_t i = 0; i < n; ++i) {
@@ -176,11 +174,7 @@ void Runtime::Impl::collect_adaptive_times_and_validate(const std::vector<FieldH
         }
     }
 
-    adaptive_allreduce_send_[time_slots + 0] = h0;
-    adaptive_allreduce_send_[time_slots + 1] = h0 * h0;
-    adaptive_allreduce_send_[time_slots + 2] = h1;
-    adaptive_allreduce_send_[time_slots + 3] = h1 * h1;
-
+    pack_validation(adaptive_allreduce_send_, time_slots);
     {
         PhaseTimer timer(*this, Phase::mpi_balance);
         detail::check_mpi(MPI_Allreduce(adaptive_allreduce_send_.data(),
@@ -188,16 +182,9 @@ void Runtime::Impl::collect_adaptive_times_and_validate(const std::vector<FieldH
                                         static_cast<int>(total_slots), MPI_DOUBLE, MPI_SUM, comm_),
                           context);
     }
+    verify_validation(adaptive_allreduce_recv_, time_slots);
 
-    const double p = static_cast<double>(std::max(1, mpi_size_));
-    if (adaptive_allreduce_recv_[time_slots + 0] != p * h0 ||
-        adaptive_allreduce_recv_[time_slots + 1] != p * h0 * h0 ||
-        adaptive_allreduce_recv_[time_slots + 2] != p * h1 ||
-        adaptive_allreduce_recv_[time_slots + 3] != p * h1 * h1) {
-        throw Error(std::string(context) + ": inconsistent balance inputs across ranks");
-    }
-
-    if (collect_times) {
+    if (!use_sim && collect_times) {
         adaptive_global_times_.assign(adaptive_allreduce_recv_.begin(),
                                       adaptive_allreduce_recv_.begin() + static_cast<std::ptrdiff_t>(n));
         adaptive_global_kernel_times_.assign(
@@ -1354,6 +1341,8 @@ bool apply_boundary_cooldown(const std::vector<DevicePartition>& old_parts,
                              const std::vector<std::size_t>& cooldown_until,
                              std::size_t current_iteration,
                              std::size_t max_halo_width,
+                             std::vector<std::size_t>& old_cuts,
+                             std::vector<std::size_t>& cuts,
                              std::string& annotation) {
     const std::size_t n = old_parts.size();
     if (n < 2 || new_parts.size() != n) return false;
@@ -1361,8 +1350,8 @@ bool apply_boundary_cooldown(const std::vector<DevicePartition>& old_parts,
     if (cooldown_until.size() != num_bounds) return false;
     if (num_bounds <= 64 && (neg_mask | pos_mask) == 0) return false;
 
-    std::vector<std::size_t> old_cuts(num_bounds, 0);
-    std::vector<std::size_t> cuts(num_bounds, 0);
+    old_cuts.assign(num_bounds, 0);
+    cuts.assign(num_bounds, 0);
     std::size_t total = 0;
     std::size_t old_acc = 0;
     std::size_t new_acc = 0;
@@ -1502,7 +1491,18 @@ ShareSensitivityResult apply_share_space_sensitivity(
         const double dsh = s_hat_now[i] - s_hat_prev[i];
         if (!std::isfinite(dsh)) continue;
 
-        if (ds < 0.0 && s_hat_now[i] < s_cur[i]) {
+        if (ds * dsh < 0.0) {
+            // Opposing capacity bounce (e.g., cache cliff) -> 1D Secant Damping.
+            const double abs_ds = std::abs(ds);
+            const double abs_dsh = std::abs(dsh);
+            const double beta_i = abs_ds / (abs_ds + abs_dsh);
+            s_adj[i] = s_cur[i] + beta_i * (s_hat_now[i] - s_cur[i]);
+            result.secant_damped = true;
+            if (first_secant_dev < 0 || beta_i < min_secant_beta) {
+                first_secant_dev = static_cast<int>(i);
+                min_secant_beta = beta_i;
+            }
+        } else if (ds < 0.0 && s_hat_now[i] < s_cur[i]) {
             // Repeated shrink under capacity collapse -> normalized Marginal Elasticity.
             const double rel_ds = ds / s_prev[i]; // strictly < 0
             const double rel_dtau = (tau_now[i] - tau_prev[i]) / tau_prev[i];
@@ -1524,17 +1524,6 @@ ShareSensitivityResult apply_share_space_sensitivity(
                         }
                     }
                 }
-            }
-        } else if (ds * dsh < 0.0) {
-            // Opposing capacity bounce (e.g., cache cliff) -> 1D Secant Damping.
-            const double abs_ds = std::abs(ds);
-            const double abs_dsh = std::abs(dsh);
-            const double beta_i = abs_ds / (abs_ds + abs_dsh);
-            s_adj[i] = s_cur[i] + beta_i * (s_hat_now[i] - s_cur[i]);
-            result.secant_damped = true;
-            if (first_secant_dev < 0 || beta_i < min_secant_beta) {
-                first_secant_dev = static_cast<int>(i);
-                min_secant_beta = beta_i;
             }
         }
     }
@@ -1558,15 +1547,27 @@ ShareSensitivityResult apply_share_space_sensitivity(
         }
     }
 
-    // Renormalize active shares to 1.0 before discretization.
-    double sum = 0.0;
+    // Renormalize active shares to 1.0 before discretization, keeping clamped shares
+    // protected whenever non-clamped shares can absorb the residual.
+    double clamped_sum = 0.0;
+    double free_sum = 0.0;
     for (std::size_t i = 0; i < n; ++i) {
         if (!std::isfinite(s_adj[i]) || s_adj[i] < 0.0) {
             s_adj[i] = 0.0;
         }
-        sum += s_adj[i];
+        if (clamped[i]) {
+            clamped_sum += s_adj[i];
+        } else {
+            free_sum += s_adj[i];
+        }
     }
-    if (sum > 0.0) {
+    const double sum = clamped_sum + free_sum;
+    if (clamped_sum > 0.0 && clamped_sum < 1.0 && free_sum > 0.0) {
+        const double scale = (1.0 - clamped_sum) / free_sum;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (!clamped[i]) s_adj[i] *= scale;
+        }
+    } else if (sum > 0.0) {
         for (double& s : s_adj) s /= sum;
     }
 
@@ -1856,8 +1857,8 @@ bool Runtime::Impl::propose_adaptive_division(std::vector<DevicePartition>& new_
                 for (std::size_t idx : adaptive_prune_candidates_) {
                     if (active_count <= 1) break;
                     fill_cumulative_from_shares_adaptive(adaptive_work_shares_, adaptive_kept_loads_);
-                    const std::vector<DevicePartition> kept_parts =
-                        partitions_from_loads(adaptive_kept_loads_, /*allow_empty=*/pruned_any);
+                    fill_partitions_from_loads(adaptive_kept_loads_, adaptive_kept_parts_,
+                                               /*allow_empty=*/pruned_any);
 
                     adaptive_pruned_shares_.assign(adaptive_work_shares_.begin(),
                                                    adaptive_work_shares_.end());
@@ -1868,15 +1869,15 @@ bool Runtime::Impl::propose_adaptive_division(std::vector<DevicePartition>& new_
                     for (double& s : adaptive_pruned_shares_) s /= rem_sum;
 
                     fill_cumulative_from_shares_adaptive(adaptive_pruned_shares_, adaptive_pruned_loads_);
-                    const std::vector<DevicePartition> pruned_parts =
-                        partitions_from_loads(adaptive_pruned_loads_, /*allow_empty=*/true);
+                    fill_partitions_from_loads(adaptive_pruned_loads_, adaptive_pruned_parts_,
+                                               /*allow_empty=*/true);
 
                     double t_now = 0.0;
                     double t_kept = 0.0;
                     double t_pruned = 0.0;
-                    estimate_iteration_times(times, partitions_, kept_parts, record.window_iterations,
+                    estimate_iteration_times(times, partitions_, adaptive_kept_parts_, record.window_iterations,
                                              t_now, t_kept, &effective_capacities);
-                    estimate_iteration_times(times, partitions_, pruned_parts, record.window_iterations,
+                    estimate_iteration_times(times, partitions_, adaptive_pruned_parts_, record.window_iterations,
                                              t_now, t_pruned, &effective_capacities);
                     const double compute_gain = std::max(0.0, t_pruned - t_kept);
 
@@ -1894,7 +1895,7 @@ bool Runtime::Impl::propose_adaptive_division(std::vector<DevicePartition>& new_
                                 const int deg = std::max(1, active_boundary_degree(right_idx));
                                 exposed_tax += exposed_halo_per_iter(right_idx) / static_cast<double>(deg);
                             }
-                            boundary_tax = std::max(kAdaptiveKernelSplitOverheadSeconds, exposed_tax);
+                            boundary_tax = std::max(kAdaptiveHaloFreeLaunchOverheadSeconds, exposed_tax);
                         } else {
                             const double cost_before =
                                 boundary_transfer_cost(left_idx, static_cast<int>(idx)) +
@@ -1913,7 +1914,8 @@ bool Runtime::Impl::propose_adaptive_division(std::vector<DevicePartition>& new_
                          ((total_elems > 0 &&
                            adaptive_work_shares_[idx] * static_cast<double>(total_elems) <
                                static_cast<double>(max_halo_elems)) ||
-                          (kept_parts.size() == n && kept_parts[idx].element_count < max_halo_elems)));
+                          (adaptive_kept_parts_.size() == n &&
+                           adaptive_kept_parts_[idx].element_count < max_halo_elems)));
                     const bool clamped_by_elasticity =
                         (idx < adaptive_sens_clamped_.size() && adaptive_sens_clamped_[idx] != 0);
                     if (sub_halo || (!clamped_by_elasticity && boundary_tax > compute_gain)) {
@@ -1978,7 +1980,7 @@ bool Runtime::Impl::maybe_rebalance_adaptive(const std::vector<FieldHandle>& req
         return false;
     }
 
-    const std::vector<FieldHandle> fields = unique_existing_proportional_fields(requested_fields);
+    const std::vector<FieldHandle>& fields = requested_fields;
     if (!profiling_loaded_ || profiling_file_loaded_ != policy.profiling_file) {
         load_profiling_data(policy.profiling_file);
     }
@@ -2034,12 +2036,13 @@ bool Runtime::Impl::maybe_rebalance_adaptive(const std::vector<FieldHandle>& req
             }
         }
 
-        // Clamp gamma >= 1.0 so shrinking a donor partition or improving a non-recipient's
-        // cache residency never falsely rolls back an overall speedup (e.g., heterogeneous GPU+CPU).
+        // Keep gamma >= 1.0 so shrinking a donor partition or improving a non-recipient's
+        // cache residency never falsely rolls back an overall speedup (e.g., heterogeneous GPU+CPU
+        // and harmonic_horizon_polish_exit: 0.008 -> 0.00524 s/it).
         const double raw_gamma = (sum_non_rec_before > 0.0 && sum_non_rec_now > 0.0)
                                      ? (sum_non_rec_now / sum_non_rec_before)
                                      : 1.0;
-        const double gamma = std::max(1.0, raw_gamma);
+        const double gamma = (std::isfinite(raw_gamma) && raw_gamma >= 1.0) ? raw_gamma : 1.0;
         const double t_mig_amortized = adaptive_last_migration_cost_ / win_n;
         const double degrade_limit = gamma * adaptive_t_max_before_ + t_mig_amortized;
         const bool should_rollback =
@@ -2132,7 +2135,7 @@ bool Runtime::Impl::maybe_rebalance_adaptive(const std::vector<FieldHandle>& req
     const bool cooldown_blocked = apply_boundary_cooldown(
         old_parts, new_parts, cooldown_neg_mask_, cooldown_pos_mask_,
         adaptive_boundary_cooldown_dir_fallback_, adaptive_boundary_cooldown_until_,
-        iteration_counter_, max_halo_width, cooldown_note);
+        iteration_counter_, max_halo_width, adaptive_old_cuts_, adaptive_cuts_, cooldown_note);
     if (cooldown_blocked) {
         guard_note = cooldown_note;
         if (detail::same_partition_layout(old_parts, new_parts)) {
@@ -2250,8 +2253,10 @@ Runtime::Impl::MigrationVolume Runtime::Impl::critical_migration_volume(
     const std::vector<DevicePartition>& old_parts,
     const std::vector<DevicePartition>& new_parts) const {
     const std::size_t num_ranks = static_cast<std::size_t>(std::max(1, size()));
-    std::vector<std::size_t> rank_intra_bytes(num_ranks, 0);
-    std::vector<std::size_t> rank_inter_bytes(num_ranks, 0);
+    adaptive_rank_intra_bytes_.assign(num_ranks, 0);
+    adaptive_rank_inter_bytes_.assign(num_ranks, 0);
+    auto& rank_intra_bytes = adaptive_rank_intra_bytes_;
+    auto& rank_inter_bytes = adaptive_rank_inter_bytes_;
 
     for (FieldHandle fh : fields) {
         auto fit = fields_.find(fh.value);
@@ -2514,20 +2519,26 @@ void Runtime::Impl::update_migration_cost_model(const MigrationVolume& volume,
         ++migration_intra_samples_;
     } else {
         // Migration with inter-rank MPI traffic: subtract estimated intra-rank share
-        // (if mixed) and calibrate inter slope only without inflating intra slope.
+        // (if mixed) and calibrate inter slope only from strictly positive residuals
+        // so intra overestimation cannot drag migration_slope_inter_ toward 0.
         const double intra_share = (volume.intra_bytes > 0)
             ? (effective_intra_slope(total_bytes) * static_cast<double>(volume.intra_bytes))
             : 0.0;
-        const double inter_seconds = std::max(0.0, transfer_seconds - intra_share);
-        const double sample_m_inter = inter_seconds / static_cast<double>(volume.inter_bytes);
-        if (!migration_inter_calibrated_) {
-            migration_slope_inter_ = sample_m_inter;
-            migration_inter_calibrated_ = true;
-        } else {
-            migration_slope_inter_ =
-                (1.0 - kMigrationEwmaAlpha) * migration_slope_inter_ + kMigrationEwmaAlpha * sample_m_inter;
+        const double inter_seconds = transfer_seconds - intra_share;
+        if (inter_seconds > 0.0) {
+            double sample_m_inter = inter_seconds / static_cast<double>(volume.inter_bytes);
+            if (volume.intra_bytes > 0 && migration_intra_calibrated_) {
+                sample_m_inter = std::max(sample_m_inter, migration_slope_intra_);
+            }
+            if (!migration_inter_calibrated_) {
+                migration_slope_inter_ = sample_m_inter;
+                migration_inter_calibrated_ = true;
+            } else {
+                migration_slope_inter_ =
+                    (1.0 - kMigrationEwmaAlpha) * migration_slope_inter_ + kMigrationEwmaAlpha * sample_m_inter;
+            }
+            ++migration_inter_samples_;
         }
-        ++migration_inter_samples_;
     }
     ++migration_calibration_samples_;
 }

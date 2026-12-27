@@ -75,26 +75,27 @@ std::size_t Runtime::Impl::cut_unit(std::size_t parts) const {
     return gran;
 }
 
-std::vector<DevicePartition> Runtime::Impl::partitions_from_loads(const std::vector<float>& loads,
-                                                                  bool allow_empty) const {
-    std::vector<DevicePartition> out;
-    if (!partition_.has_value() || loads.empty()) return out;
+void Runtime::Impl::fill_partitions_from_loads(const std::vector<float>& loads,
+                                               std::vector<DevicePartition>& out,
+                                               bool allow_empty) const {
+    out.clear();
+    if (!partition_.has_value() || loads.empty()) return;
 
     const std::size_t n = partition_->global_elements;
     const std::size_t gran = std::max<std::size_t>(1, partition_->granularity);
 
     // Sanitize: finite, in [0, 1], non-decreasing, last == 1.
-    std::vector<float> cumulative = loads;
+    adaptive_cum_loads_.assign(loads.begin(), loads.end());
     float prev = 0.0f;
-    for (float& c : cumulative) {
-        if (!std::isfinite(c)) return out;
+    for (float& c : adaptive_cum_loads_) {
+        if (!std::isfinite(c)) return;
         c = std::clamp(std::max(c, prev), 0.0f, 1.0f);
         prev = c;
     }
-    cumulative.back() = 1.0f;
+    adaptive_cum_loads_.back() = 1.0f;
 
-    const std::size_t parts = cumulative.size();
-    std::vector<std::size_t> cuts(parts + 1, 0);
+    const std::size_t parts = adaptive_cum_loads_.size();
+    adaptive_part_cuts_.assign(parts + 1, 0);
     const std::size_t unit = cut_unit(parts);
     const std::size_t total_units = n / unit;
 
@@ -104,39 +105,46 @@ std::vector<DevicePartition> Runtime::Impl::partitions_from_loads(const std::vec
         // after the last whole unit.
         const std::size_t total_aligned = detail::align_down(n, unit);
         for (std::size_t i = 0; i + 1 < parts; ++i) {
-            if (allow_empty && (cumulative[i] >= 1.0f || cuts[i] == n)) {
-                cuts[i + 1] = n;
+            if (allow_empty && (adaptive_cum_loads_[i] >= 1.0f || adaptive_part_cuts_[i] == n)) {
+                adaptive_part_cuts_[i + 1] = n;
                 continue;
             }
-            const double raw = static_cast<double>(cumulative[i]) * static_cast<double>(total_units);
-            const std::size_t min_cut = allow_empty ? cuts[i] : (cuts[i] + unit);
+            const double raw = static_cast<double>(adaptive_cum_loads_[i]) * static_cast<double>(total_units);
+            const std::size_t min_cut = allow_empty ? adaptive_part_cuts_[i] : (adaptive_part_cuts_[i] + unit);
             const std::size_t max_cut = allow_empty ? total_aligned : (total_aligned - (parts - (i + 1)) * unit);
-            cuts[i + 1] = std::clamp<std::size_t>(static_cast<std::size_t>(std::llround(raw)) * unit, min_cut, max_cut);
+            adaptive_part_cuts_[i + 1] =
+                std::clamp<std::size_t>(static_cast<std::size_t>(std::llround(raw)) * unit, min_cut, max_cut);
         }
     } else {
         // Fewer units than devices: cuts rounded down to the granularity (some
         // partitions are empty).
         for (std::size_t i = 0; i + 1 < parts; ++i) {
-            if (allow_empty && (cumulative[i] >= 1.0f || cuts[i] == n)) {
-                cuts[i + 1] = n;
+            if (allow_empty && (adaptive_cum_loads_[i] >= 1.0f || adaptive_part_cuts_[i] == n)) {
+                adaptive_part_cuts_[i + 1] = n;
                 continue;
             }
-            const double raw = static_cast<double>(cumulative[i]) * static_cast<double>(n);
+            const double raw = static_cast<double>(adaptive_cum_loads_[i]) * static_cast<double>(n);
             const std::size_t cut = detail::align_down(static_cast<std::size_t>(std::llround(raw)), gran);
-            cuts[i + 1] = std::clamp(cut, cuts[i], n);
+            adaptive_part_cuts_[i + 1] = std::clamp(cut, adaptive_part_cuts_[i], n);
         }
     }
-    cuts.back() = n;
+    adaptive_part_cuts_.back() = n;
 
+    out.resize(parts);
     for (std::size_t g = 0; g < parts; ++g) {
-        DevicePartition dp;
+        DevicePartition& dp = out[g];
         dp.device_global_index = static_cast<int>(g);
         dp.owning_rank = owner_rank_of_global_device(static_cast<int>(g));
         dp.local_index = (dp.owning_rank == rank_) ? local_index_of_global_device(static_cast<int>(g)) : -1;
-        dp.global_offset = cuts[g];
-        dp.element_count = cuts[g + 1] - cuts[g];
-        out.push_back(dp);
+        dp.global_offset = adaptive_part_cuts_[g];
+        dp.element_count = adaptive_part_cuts_[g + 1] - adaptive_part_cuts_[g];
     }
+}
+
+std::vector<DevicePartition> Runtime::Impl::partitions_from_loads(const std::vector<float>& loads,
+                                                                  bool allow_empty) const {
+    std::vector<DevicePartition> out;
+    fill_partitions_from_loads(loads, out, allow_empty);
     return out;
 }
 

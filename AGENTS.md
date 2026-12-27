@@ -41,3 +41,8 @@ Run `bash tests/check_invariants.sh` to verify frozen runtime core invariants, C
 ## Amendment (2026-12-23)
 
 - Following repeated squash-merge failures, the runtime freeze guard now compares source contents with `tests/core_freeze_manifest.json` instead of requiring a reachable baseline commit. Refresh the manifest only alongside an explicitly authorized Layer 1 runtime change, using `python3 tests/check_core_freeze.py --write-baseline`.
+
+## Amendment (2026-12-27 / Issue #65)
+
+- Following authorized Layer 1 implementation of [ADR-0005](docs/adr/0005-parameter-free-topology-aware-adaptive-balancing.md) (`#66`–`#70`) and subsequent Standards/Spec review fixes, `tests/core_freeze_manifest.json` is re-sealed on branch `feat/adaptive-parameter-free-spec`.
+- Layer 2 evaluation harnesses (`benchmarks/`, `examples/`, `scripts/pbs/`, `colab/`) remain unmodified. Physical cluster GPU runs and OpenCL `window[1]` event accumulation remain unverified on CPU-only hosts.

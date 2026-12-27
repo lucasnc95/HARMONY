@@ -4,7 +4,7 @@ Following multi-node cluster evaluation where the initial `BalanceMode::adaptive
 
 ## Status
 
-accepted (specification frozen for authorized Layer 1 implementation; core runtime currently remains pinned to `tests/core_freeze_manifest.json`)
+accepted and implemented on branch `feat/adaptive-parameter-free-spec` (`#66`–`#70` and review fixes; `tests/core_freeze_manifest.json` re-sealed for authorized Layer 1 edits; physical cluster GPU runs remain unverified)
 
 ## Context
 
@@ -60,3 +60,17 @@ The next authorized Layer 1 revision of `BalanceMode::adaptive` will follow seve
 
 - **Supersedes ADR-0003 Heuristics**: Retires `S5` (`enable_skew_watchdog`), post-cut integer elasticity surgery, single-slope migration pricing, `window[0]`-only adaptive timing, and all eleven hardcoded tuning constants in `BalanceMode::adaptive`.
 - **Governance & Verification Gate**: No runtime source under `include/harmony/` or `src/` is modified by this ADR commit; `tests/core_freeze_manifest.json` remains intact until the dedicated Layer 1 implementation issue executes, updates unit tests, re-seals the manifest (`python3 tests/check_core_freeze.py --write-baseline`), and passes `bash tests/check_invariants.sh`. Multi-node cluster performance claims remain **Unverified** until paired **Unprofiled Repetition** runs complete on the target PBS allocation ([ADR-0001](./0001-non-invasive-pbs-super-job.md)).
+
+## Amendment (2026-12-27 / Issue #65)
+
+- Authorized Layer 1 implementation landed on branch `feat/adaptive-parameter-free-spec` across `#66`–`#70`, followed by Standards/Spec review fixes:
+  - Complete `clear_runtime_state()` reset of adaptive flags/metrics (`adaptive_discard_cold_start_pending_`, `adaptive_first_probe_done_`, `adaptive_horizon_polish_skip_`, `adaptive_last_gain_per_iter_`, `adaptive_last_needs_fast_verify_`).
+  - `apply_share_space_sensitivity()` checks **Secant Damping** (`delta_s * delta_s_hat < 0`) before normalized **Marginal Elasticity** (`delta_s < 0 && s_hat_now < s_cur`), and protects clamped shares during renormalization whenever non-clamped shares can absorb the residual.
+  - `update_migration_cost_model()` updates `migration_slope_inter_` only from strictly positive residuals `inter_seconds = transfer_seconds - intra_share > 0` (preserving `migration_slope_inter_ >= migration_slope_intra_` on mixed calibrated transfers).
+  - `collect_adaptive_times_and_validate()` deduplicates `(h0, h0^2, h1, h1^2)` packing/checking and uses uniform buffer sizing `(2 * n + 4)` across `use_sim` and `collect_times` flags so local rank divergence triggers a clean hash-mismatch error on the single `MPI_Allreduce`.
+  - Under `HaloSync::overlap` with measured **Exposed Halo Overhead**, the boundary-tax floor uses `kAdaptiveHaloFreeLaunchOverheadSeconds` (`5 us`) instead of the unoverlapped `kAdaptiveKernelSplitOverheadSeconds` (`100 us`).
+  - Circuit-breaker rollback retains the `gamma >= 1.0` floor (with finiteness guard) because removing it caused `harmonic_horizon_polish_exit` to falsely roll back a `0.008 -> 0.00524 s/it` overall speedup when a shrunk donor sped up per-element (`raw_gamma = 0.614`).
+  - Preallocated scratch buffers in `Runtime::Impl` eliminate steady-state heap allocations in `apply_boundary_cooldown()`, `propose_adaptive_division()`'s pruning loop, `fill_partitions_from_loads()`, and `critical_migration_volume()`.
+- `tests/core_freeze_manifest.json` is re-sealed with `python3 tests/check_core_freeze.py --write-baseline`.
+- Retained by spec/compatibility: `set_simulated_halo_times()` remains `noexcept`; `HWTopoLB` attempt 0 keeps literal `policy_seed` (`tests/test_algorithms.cpp` asserts `report.balance[0].seed == seed`); rollback `gamma` retains `>= 1.0` floor (`harmonic_horizon_polish_exit` regression guard); `maybe_rebalance_profiled()` keeps `critical_migration_volume()`; `use_power_cap` `MPI_Bcast` remains untouched outside the default deterministic path.
+- **Unverified**: physical cluster GPU runs and OpenCL `DeviceActivity::window[1]` event accumulation on real GPU hardware (CPU-only host validates simulated `k_t + h_t` seam only).
