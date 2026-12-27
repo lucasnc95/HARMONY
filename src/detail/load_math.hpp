@@ -9,6 +9,7 @@
 #include "harmony/types.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
 namespace harmony::detail {
@@ -68,6 +69,19 @@ inline std::size_t align_up(std::size_t x, std::size_t unit) noexcept {
     if (unit == 0) return x;
     const std::size_t rem = align_rem(x, unit);
     return (rem == 0) ? x : (x + (unit - rem));
+}
+
+// Deterministic 32-bit SplitMix bitwise mixer for per-attempt HWTopoLB seeds.
+// Always returns a non-zero seed so downstream perturb_shares() never invokes
+// std::random_device.
+inline unsigned int splitmix32_seed(unsigned int policy_seed, std::size_t iteration) noexcept {
+    std::uint32_t x = static_cast<std::uint32_t>(policy_seed) ^
+                      static_cast<std::uint32_t>(iteration * 0x9e3779b9u);
+    x += 0x9e3779b9u;
+    x = (x ^ (x >> 16)) * 0x85ebca6bu;
+    x = (x ^ (x >> 13)) * 0xc2b2ae35u;
+    x = x ^ (x >> 16);
+    return (x == 0u) ? 1u : static_cast<unsigned int>(x);
 }
 
 } // namespace harmony::detail
