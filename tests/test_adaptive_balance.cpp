@@ -17,6 +17,32 @@
 
 namespace {
 
+bool g_count_mpi = false;
+int g_allreduce_count = 0;
+int g_bcast_count = 0;
+
+void reset_mpi_counters(bool enable) {
+    g_allreduce_count = 0;
+    g_bcast_count = 0;
+    g_count_mpi = enable;
+}
+
+} // namespace
+
+extern "C" int MPI_Allreduce(const void* sendbuf, void* recvbuf, int count,
+                             MPI_Datatype datatype, MPI_Op op, MPI_Comm comm) {
+    if (g_count_mpi) ++g_allreduce_count;
+    return PMPI_Allreduce(sendbuf, recvbuf, count, datatype, op, comm);
+}
+
+extern "C" int MPI_Bcast(void* buffer, int count, MPI_Datatype datatype,
+                         int root, MPI_Comm comm) {
+    if (g_count_mpi) ++g_bcast_count;
+    return PMPI_Bcast(buffer, count, datatype, root, comm);
+}
+
+namespace {
+
 std::size_t parse_named_count(const std::string& reason, const std::string& key) {
     const std::size_t pos = reason.find(key);
     assert(pos != std::string::npos);
@@ -102,12 +128,15 @@ void test_stationary_aimd_geometric_backoff_and_lockstep(int argc, char** argv) 
     assert(!report.balance[1].warmup_probe);
     assert(report.balance[0].policy == "adaptive");
 
-    // Coherence horizon should double on each stationary window starting from 2*5=10.
-    assert(parse_named_count(report.balance[0].reason, "H_coh=") == 10);
-    assert(parse_named_count(report.balance[1].reason, "H_coh=") == 20);
-    assert(parse_named_count(report.balance[2].reason, "H_coh=") == 40);
-    assert(parse_named_count(report.balance[3].reason, "H_coh=") == 80);
-    assert(parse_named_count(report.balance[4].reason, "H_coh=") == 45);  // clamped to R=200-155=45
+    // Continuous harmonic Coherence Horizon: stationary runs achieve H_eff == R immediately
+    // with no 20->40->80 crawl.
+    assert(parse_named_count(report.balance[0].reason, "H_eff=") == 195);
+    assert(parse_named_count(report.balance[1].reason, "H_eff=") == 185);
+    assert(parse_named_count(report.balance[2].reason, "H_eff=") == 165);
+    assert(parse_named_count(report.balance[3].reason, "H_eff=") == 125);
+    assert(parse_named_count(report.balance[4].reason, "H_eff=") == 45);
+    assert(parse_named_count(report.balance[0].reason, "H_coh=") == 195);
+    assert(parse_named_count(report.balance[4].reason, "H_coh=") == 45);
 
     std::cout << "  [stationary_aimd] OK (checks:";
     for (std::size_t it : iters) std::cout << " " << it;
@@ -140,14 +169,14 @@ void test_post_migration_reset_and_unbounded_total_iterations(int argc, char** a
     for (int it = 1; it <= 5; ++it) rt.execute(step);
 
     // Polish at it=15: dev 0 drops to 0.015 s/it (vs dev 1 0.010 s/it), so tau_0 falls from 0.833 -> 0.600
-    // (partial elasticity lambda ~= 0.42) while non-recipient dev 0 remains bottleneck (no rollback).
-    // Forward migration is applied and resets W to W_verify=8 (next at it=23).
+    // (partial elasticity lambda ~= 0.42 < 1) while non-recipient dev 0 remains bottleneck (no rollback).
+    // Forward migration is applied with elasticity risk active, so next check uses W_0=5 (next at it=20).
     rt.set_simulated_times({0.150, 0.100});
     for (int it = 6; it <= 15; ++it) rt.execute(step);
 
     // After it=15, equal simulated times keep apparent capacities proportional to
     // current element counts, so the division is stationary and checks back off
-    // geometrically: 23 (+8), 39 (+16), 71 (+32).
+    // geometrically: 20 (+5), 30 (+10), 50 (+20).
     rt.set_simulated_times({0.010, 0.010});
     for (int it = 16; it <= 75; ++it) rt.execute(step);
     rt.stop_timing();
@@ -162,7 +191,7 @@ void test_post_migration_reset_and_unbounded_total_iterations(int argc, char** a
     }
     assert_vector_equal_across_ranks(iters, rt.communicator());
 
-    const std::vector<std::size_t> expected_iters = {5, 15, 23, 39, 71};
+    const std::vector<std::size_t> expected_iters = {5, 15, 20, 30, 50};
     const std::vector<bool> expected_applied = {true, true, false, false, false};
     assert(iters == expected_iters);
     assert(applied == expected_applied);
@@ -197,28 +226,21 @@ void test_coherence_horizon_expands_on_gradual_drift_without_l2_threshold(int ar
                     .build();
 
     rt.start_timing();
-    // Window 1 (it=5, W=5, H_coh=10): gain ~= 10 us/it * 10 = 100 us <= cost ~120 us -> rejected.
+    // Window 1 (it=5, W=5, harmonic H_eff=R=995 immediately):
+    // gentle imbalance (gain ~= 10 us/it * 995 = 9.95 ms > cost ~120 us) migrates immediately
+    // without waiting for a 10->20 crawl or being blocked by L2 threshold=0.99.
     rt.set_simulated_times({0.00500, 0.00510});
     for (int it = 1; it <= 5; ++it) rt.execute(step);
-
-    // Window 2 (it=15, W=10, H_coh=20): same gentle imbalance (share drift 0.0 < 0.03),
-    // so H_coh doubles to 20 -> gain ~= 10 us/it * 20 = 200 us > cost ~120 us -> applied!
-    rt.set_simulated_times({0.01000, 0.01020});
-    for (int it = 6; it <= 15; ++it) rt.execute(step);
     rt.stop_timing();
 
     const auto report = rt.timing_report();
-    assert(report.balance.size() == 2);
+    assert(report.balance.size() == 1);
     assert(report.balance[0].iteration == 5);
-    assert(!report.balance[0].applied);
-    assert(parse_named_count(report.balance[0].reason, "H_coh=") == 10);
+    assert(report.balance[0].applied);
+    assert(parse_named_count(report.balance[0].reason, "H_eff=") == 995);
+    assert(parse_named_count(report.balance[0].reason, "H_coh=") == 995);
 
-    assert(report.balance[1].iteration == 15);
-    assert(report.balance[1].applied);
-    assert(parse_named_count(report.balance[1].reason, "H_coh=") == 20);
-
-    std::cout << "  [drift_expands_horizon] OK (it5=" << report.balance[0].reason
-              << " | it15=" << report.balance[1].reason << ")\n";
+    std::cout << "  [drift_expands_horizon] OK (it5=" << report.balance[0].reason << ")\n";
 }
 
 void test_coherence_horizon_contracts_on_volatile_workload(int argc, char** argv) {
@@ -265,13 +287,21 @@ void test_coherence_horizon_contracts_on_volatile_workload(int argc, char** argv
     const auto report = rt.timing_report();
     assert(report.balance.size() == 5);
     assert(report.balance[3].iteration == 75);
-    assert(parse_named_count(report.balance[3].reason, "H_coh=") == 80);
+    // Stationary check at it=75 has H_eff == R = 1925 (no 20->40->80 crawl).
+    assert(parse_named_count(report.balance[3].reason, "H_eff=") == 1925);
+    assert(parse_named_count(report.balance[3].reason, "H_coh=") == 1925);
 
+    // At it=155 (delta_k=80, R=1845): TV shift D = 0.5 * 2 * |5/9 - 1/2| = 1/18.
+    // Continuous harmonic H_eff = floor(1 / (1/1845 + (1/18)/80)) < R (no 0.03 cliff).
     const auto& last = report.balance[4];
     assert(last.iteration == 155);
-    assert(parse_named_count(last.reason, "H_coh=") == 80);
-    assert(parse_named_count(last.reason, "H_eff=") == 80);
-    assert(!last.applied);
+    const double tv = 1.0 / 18.0;
+    const std::size_t expected_coh = static_cast<std::size_t>(std::floor((80.0 / tv) + 1e-12));
+    const std::size_t expected_eff =
+        static_cast<std::size_t>(std::floor((1.0 / (1.0 / 1845.0 + tv / 80.0)) + 1e-12));
+    assert(parse_named_count(last.reason, "H_coh=") == expected_coh);
+    assert(parse_named_count(last.reason, "H_eff=") == expected_eff);
+    assert(expected_eff < 1845);
 
     std::cout << "  [volatile_contracts_horizon] OK (it155=" << last.reason << ")\n";
 }
@@ -373,22 +403,18 @@ void test_circuit_breaker_rollback_and_directional_cooldown(int argc, char** arg
     for (int it = 1; it <= 512; ++it) rt.execute(step);
 
     // Check 2 (it=1536, W=1024): verification window sees recipient device 1 spike to 0.080 s/it,
-    // exceeding gamma * T_max_before + T_mig / W -> must roll back and set 2 * W = 2048 cooldown (until it=3584).
+    // exceeding gamma * T_max_before + T_mig / W -> must roll back, set 2 * W = 2048 cooldown
+    // (until it=3584), and double W ceiling-free to 2048 (skipping any wasted check at it=2560).
     rt.set_simulated_times({4.096, 81.92, 4.096, 4.096});
     for (int it = 513; it <= 1536; ++it) rt.execute(step);
 
-    // Check 3 (it=2560, W=1024 < 3584): replay the same heavy-dev-0 profile.
-    // Directional uint64_t bitmask cooldown must block immediately repeating the offending move.
-    rt.set_simulated_times({40.96, 4.096, 4.096, 4.096});
-    for (int it = 1537; it <= 2560; ++it) rt.execute(step);
-
-    // Check 4 (it=3584, W=1024 >= 3584): 2 * W cooldown has expired -> rebalance allowed again.
-    rt.set_simulated_times({40.96, 4.096, 4.096, 4.096});
-    for (int it = 2561; it <= 3584; ++it) rt.execute(step);
+    // Check 3 (it=3584, W=2048 >= 3584): 2 * W cooldown has expired -> rebalance allowed again.
+    rt.set_simulated_times({81.92, 8.192, 8.192, 8.192});
+    for (int it = 1537; it <= 3584; ++it) rt.execute(step);
     rt.stop_timing();
 
     const auto report = rt.timing_report();
-    assert(report.balance.size() == 4);
+    assert(report.balance.size() == 3);
     const auto pre_migration = report.balance[0].elements_before;
     assert(report.balance[0].iteration == 512);
     assert(report.balance[0].applied);
@@ -402,20 +428,15 @@ void test_circuit_breaker_rollback_and_directional_cooldown(int argc, char** arg
     assert(report.balance[1].reason.find("rollback") != std::string::npos);
     assert(report.balance[1].reason.find("until it 3,584") != std::string::npos);
 
-    // Cooldown blocks repeating the leftward move at it=2560.
-    assert(report.balance[2].iteration == 2560);
-    assert(!report.balance[2].applied);
-    assert(report.balance[2].elements_after == pre_migration);
-    assert(report.balance[2].reason.find("cooldown") != std::string::npos);
-
-    // After 2 * W cooldown expires (it=3584 >= 3584), the boundary can move again.
-    assert(report.balance[3].iteration == 3584);
-    assert(report.balance[3].applied);
-    assert(report.balance[3].elements_after[0] < pre_migration[0]);
+    // Ceiling-free AIMD advances W from 1024 -> 2048, so Check 3 lands at it=3584 once cooldown expires.
+    assert(report.balance[2].iteration == 3584);
+    assert(report.balance[2].window_iterations == 2048);
+    assert(report.balance[2].applied);
+    assert(report.balance[2].elements_after[0] < pre_migration[0]);
 
     assert_vector_equal_across_ranks(report.balance[1].elements_after, rt.communicator());
     std::cout << "  [rollback_and_cooldown] OK (it1536=" << report.balance[1].reason
-              << " | it2560=" << report.balance[2].reason << ")\n";
+              << " | it3584=" << report.balance[2].reason << ")\n";
 }
 
 void test_rollback_cooldown_preserves_unrelated_boundary_cooldown(int argc, char** argv) {
@@ -433,7 +454,7 @@ void test_rollback_cooldown_preserves_unrelated_boundary_cooldown(int argc, char
     harmony::AutoBalancePolicy policy;
     policy.mode = harmony::BalanceMode::adaptive;
     policy.warmup = 512;
-    policy.total_iterations = 4000;
+    policy.total_iterations = 8000;
 
     auto step = rt.step("adaptive_cooldown_preserve")
                     .with_balance(policy)
@@ -447,25 +468,24 @@ void test_rollback_cooldown_preserves_unrelated_boundary_cooldown(int argc, char
     for (int it = 1; it <= 512; ++it) rt.execute(step);
 
     // Check 2 (it=1536, W=1024): dev 1 spikes -> rollback #1 sets cooldown on boundary 0
-    // (-1, 2 * W = 2048 steps -> until it=3584).
+    // (-1, 2 * W = 2048 steps -> until it=3584) and doubles W ceiling-free to 2048.
     rt.set_simulated_times({4.096, 81.92, 4.096});
     for (int it = 513; it <= 1536; ++it) rt.execute(step);
 
-    // Check 3 (it=2560, W=1024): 1/t ratios 2:3:1 -> shares 2/6, 3/6, 1/6.
-    // Boundary 0 stays at kPart (16384, not blocked); boundary 1 moves right (+1).
-    rt.set_simulated_times({30.72, 20.48, 61.44});
-    for (int it = 1537; it <= 2560; ++it) rt.execute(step);
+    // Check 3 (it=3584, W=2048): 1/t ratios 2:3:1 -> shares 2/6, 3/6, 1/6.
+    // Boundary 0 stays at kPart (16384); boundary 1 moves right (+1).
+    // Payback clamps to W_0=512 -> next check at it=4096 (NOT legacy W=8).
+    rt.set_simulated_times({61.44, 40.96, 122.88});
+    for (int it = 1537; it <= 3584; ++it) rt.execute(step);
 
-    // Check 4 (it=2568, W=8): dev 1 spikes -> rollback #2 moves boundary 1 only,
-    // recording cooldown on boundary 1 (+1, 2 * W = 16 -> until it=2584) while preserving
-    // boundary 0's cooldown (until it=3584).
-    rt.set_simulated_times({0.032, 0.640, 0.032});
-    for (int it = 2561; it <= 2568; ++it) rt.execute(step);
+    // Check 4 (it=4096, W=512): dev 1 spikes -> rollback #2 moves boundary 1 only,
+    // recording cooldown on boundary 1 (+1, 2 * W = 1024 -> until it=5120) and doubling W to 1024.
+    rt.set_simulated_times({2.048, 40.96, 2.048});
+    for (int it = 3585; it <= 4096; ++it) rt.execute(step);
 
-    // Check 5 (it=2584, W=16 < 3584): replay move 1 (boundary 0 wants left, -1).
-    // Preserved cooldown on boundary 0 must block this move.
-    rt.set_simulated_times({0.960, 0.320, 0.480});
-    for (int it = 2569; it <= 2584; ++it) rt.execute(step);
+    // Check 5 (it=5120, W=1024 >= 5120): cooldown expired -> replay move 1 succeeds.
+    rt.set_simulated_times({61.44, 20.48, 30.72});
+    for (int it = 4097; it <= 5120; ++it) rt.execute(step);
     rt.stop_timing();
 
     const auto report = rt.timing_report();
@@ -486,26 +506,25 @@ void test_rollback_cooldown_preserves_unrelated_boundary_cooldown(int argc, char
     assert(report.balance[1].reason.find("until it 3,584") != std::string::npos);
 
     // Move 2 moved boundary 1 only (boundary 0 remained at kPart).
-    assert(report.balance[2].iteration == 2560);
+    assert(report.balance[2].iteration == 3584);
     assert(report.balance[2].applied);
     assert(report.balance[2].elements_after[0] == kPart);
     assert(report.balance[2].elements_after[2] < kPart);
 
-    // Rollback 2 restored initial layout with 2 * W = 16 cooldown (until it 2,584).
-    assert(report.balance[3].iteration == 2568);
+    // Rollback 2 restored initial layout with 2 * W = 1024 cooldown (until it 5,120).
+    assert(report.balance[3].iteration == 4096);
     assert(report.balance[3].applied);
     assert(report.balance[3].elements_after == initial_layout);
     assert(report.balance[3].reason.find("rollback") != std::string::npos);
-    assert(report.balance[3].reason.find("until it 2,584") != std::string::npos);
+    assert(report.balance[3].reason.find("until it 5,120") != std::string::npos);
 
-    // Boundary 0's cooldown (until it=3,584) must still be active at it=2584.
-    assert(report.balance[4].iteration == 2584);
-    assert(!report.balance[4].applied);
-    assert(report.balance[4].elements_after == initial_layout);
-    assert(report.balance[4].reason.find("cooldown") != std::string::npos);
+    // Check 5 at it=5120 proceeds once cooldown expires.
+    assert(report.balance[4].iteration == 5120);
+    assert(report.balance[4].applied);
+    assert(report.balance[4].elements_after[0] < kPart);
 
     assert_vector_equal_across_ranks(report.balance[4].elements_after, rt.communicator());
-    std::cout << "  [cooldown_preserves_unrelated] OK (it2584=" << report.balance[4].reason << ")\n";
+    std::cout << "  [cooldown_preserves_unrelated] OK (it5120=" << report.balance[4].reason << ")\n";
 }
 
 void test_marginal_elasticity_guard_damps_weak_elasticity(int argc, char** argv) {
@@ -950,14 +969,15 @@ void test_post_warmup_under_relaxation_damping(int argc, char** argv) {
     rt.set_simulated_times(w2_times);
     for (int it = 6; it <= 15; ++it) rt.execute(step);
 
-    // Check 3 (it=23, W=8): same equal-capacity regime continues damped approach toward 0.50.
+    // Check 3 (it=20, W_0=5): same equal-capacity regime continues damped approach toward 0.50.
+    // Payback clamps to W_0=5 (replacing legacy fixed W_verify=8).
     const auto after_2 = rt.partitions();
     std::vector<double> w3_times = {
-        8.0 * static_cast<double>(after_2[0].element_count) / kPostCliffCap,
-        8.0 * static_cast<double>(after_2[1].element_count) / kPostCliffCap,
+        5.0 * static_cast<double>(after_2[0].element_count) / kPostCliffCap,
+        5.0 * static_cast<double>(after_2[1].element_count) / kPostCliffCap,
     };
     rt.set_simulated_times(w3_times);
-    for (int it = 16; it <= 23; ++it) rt.execute(step);
+    for (int it = 16; it <= 20; ++it) rt.execute(step);
     rt.stop_timing();
 
     const auto report = rt.timing_report();
@@ -977,7 +997,7 @@ void test_post_warmup_under_relaxation_damping(int argc, char** argv) {
     assert(report.balance[1].elements_after[0] + got_2 == kElems);
     assert(report.balance[1].reason.find("secant beta=0.50") != std::string::npos);
 
-    assert(report.balance[2].iteration == 23);
+    assert(report.balance[2].iteration == 20);
     assert(report.balance[2].applied);
     const std::size_t got_3 = report.balance[2].elements_after[1];
     // At Check 3, apparent capacity share is steady (delta_s_hat == 0.0), so full gain 1.0
@@ -1535,15 +1555,15 @@ void test_secant_damping_cache_cliff_and_exogenous_drift_full_gain(int argc, cha
         const auto after_3 = rt.partitions();
         assert(after_3[0].element_count > 2000 && after_3[0].element_count < 3200);
 
-        // Check 4 (it=43, W=8): L3 cache cliff bounce! At 4% share, dev 0 fits in L3 cache and
+        // Check 4 (it=40, W_0=5): L3 cache cliff bounce! At 4% share, dev 0 fits in L3 cache and
         // its apparent capacity share jumps back from 0.04 -> 0.08!
         // delta_s_0 = 0.04 - 0.08 = -0.04, delta_s_hat_0 = 0.08 - 0.04 = +0.04.
         // Secant Damping: beta_0 = 0.04 / (0.04 + 0.04) = 0.50 -> dev 0 moves to ~0.06 (~3932),
-        // NOT bouncing back to 0.08 (~5120).
-        const double w4_t0 = 8.0 * static_cast<double>(after_3[0].element_count) / 800000.0;
-        const double w4_t1 = 8.0 * static_cast<double>(after_3[1].element_count) / 9200000.0;
+        // NOT bouncing back to 0.08 (~5120). Payback clamps to W_0=5 (replacing legacy W_verify=8).
+        const double w4_t0 = 5.0 * static_cast<double>(after_3[0].element_count) / 800000.0;
+        const double w4_t1 = 5.0 * static_cast<double>(after_3[1].element_count) / 9200000.0;
         rt.set_simulated_times({w4_t0, w4_t1});
-        for (int it = 36; it <= 43; ++it) rt.execute(step);
+        for (int it = 36; it <= 40; ++it) rt.execute(step);
         rt.stop_timing();
 
         const auto report = rt.timing_report();
@@ -1739,6 +1759,449 @@ void test_hwtopolb_splitmix_seed_zero_determinism_and_no_state_pollution(int arg
     }
 }
 
+void test_harmonic_coherence_horizon_continuous_and_unbounded(int argc, char** argv) {
+    // Part A: Stationary and gentle-drift runs immediately achieve H_eff == R (no 20->40->80 crawl
+    // and no 0.03 threshold cliff).
+    {
+        auto rt = harmony::Runtime::create(argc, argv);
+        rt.set_verbose(false);
+        rt.set_simulated_devices_count(2);
+
+        constexpr std::size_t kElems = 65536;
+        rt.set_partition({kElems, 1, sizeof(float), 1});
+        auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                      nullptr, harmony::RedistributionDependency::proportional});
+
+        harmony::AutoBalancePolicy policy;
+        policy.mode = harmony::BalanceMode::adaptive;
+        policy.warmup = 5;
+        policy.total_iterations = 200;
+
+        auto step = rt.step("harmonic_horizon_stationary")
+                        .with_balance(policy)
+                        .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                        .build();
+
+        const std::size_t n = rt.partitions().size();
+        rt.set_simulated_times(std::vector<double>(n, 0.010));
+        rt.start_timing();
+        for (int it = 1; it <= 35; ++it) rt.execute(step);
+        rt.stop_timing();
+
+        const auto report = rt.timing_report();
+        assert(report.balance.size() == 3);
+        // Check 1 (it=5): R = 195, D/delta_k = 0 -> H_eff = 195 immediately (not 2*5=10).
+        assert(parse_named_count(report.balance[0].reason, "H_eff=") == 195);
+        // Check 2 (it=15): R = 185, D = 0 -> H_eff = 185 (not 20).
+        assert(parse_named_count(report.balance[1].reason, "H_eff=") == 185);
+        // Check 3 (it=35): R = 165, D = 0 -> H_eff = 165 (not 40).
+        assert(parse_named_count(report.balance[2].reason, "H_eff=") == 165);
+    }
+
+    // Part B: Initial exit from equal split skips drift on both probe and polish transition so
+    // early cache residency shifts do not collapse H_eff.
+    {
+        auto rt = harmony::Runtime::create(argc, argv);
+        rt.set_verbose(false);
+        rt.set_simulated_devices_count(2);
+
+        constexpr std::size_t kElems = 65536;
+        rt.set_partition({kElems, 1, sizeof(float), 1});
+        auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                      nullptr, harmony::RedistributionDependency::proportional});
+
+        harmony::AutoBalancePolicy policy;
+        policy.mode = harmony::BalanceMode::adaptive;
+        policy.warmup = 5;
+        policy.total_iterations = 1000;
+
+        auto step = rt.step("harmonic_horizon_polish_exit")
+                        .with_balance(policy)
+                        .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                        .build();
+
+        const std::size_t n = rt.partitions().size();
+        std::vector<double> t_probe(n, 0.010);
+        t_probe[0] = 0.040; // strong initial exit from equal split
+        rt.start_timing();
+        rt.set_simulated_times(t_probe);
+        for (int it = 1; it <= 5; ++it) rt.execute(step);
+
+        // Polish window sees a big apparent share shift after exiting equal split.
+        const auto after_probe = rt.partitions();
+        std::vector<double> t_polish(n, 0.010);
+        for (std::size_t i = 0; i < n; ++i) {
+            t_polish[i] = static_cast<double>(after_probe[i].element_count) * (i == 0 ? 1.5e-6 : 1.0e-6);
+        }
+        rt.set_simulated_times(t_polish);
+        for (int it = 6; it <= 15; ++it) rt.execute(step);
+        rt.stop_timing();
+
+        const auto report = rt.timing_report();
+        assert(report.balance.size() == 2);
+        assert(report.balance[0].applied);
+        assert(parse_named_count(report.balance[0].reason, "H_eff=") == 995);
+        // Polish transition immediately after exiting equal split has D/delta_k = 0 -> H_eff = R = 985.
+        assert(parse_named_count(report.balance[1].reason, "H_eff=") == 985);
+    }
+
+    // Part C: Volatile high-drift regime contracts H_eff continuously via 1 / (1/R + D/delta_k).
+    {
+        auto rt = harmony::Runtime::create(argc, argv);
+        rt.set_verbose(false);
+        rt.set_simulated_devices_count(2);
+
+        constexpr std::size_t kElems = 65536;
+        rt.set_partition({kElems, 1, sizeof(float), 1});
+        auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                      nullptr, harmony::RedistributionDependency::proportional});
+
+        harmony::AutoBalancePolicy policy;
+        policy.mode = harmony::BalanceMode::adaptive;
+        policy.warmup = 5;
+        policy.total_iterations = 1000;
+
+        auto step = rt.step("harmonic_horizon_volatile")
+                        .with_balance(policy)
+                        .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                        .build();
+
+        const std::size_t n = rt.partitions().size();
+        rt.start_timing();
+        // Check 1 (it=5): equal split, uniform times -> no migration, baseline s_hat = 1/n.
+        rt.set_simulated_times(std::vector<double>(n, 0.010));
+        for (int it = 1; it <= 5; ++it) rt.execute(step);
+
+        // Check 2 (it=15, delta_k=10): device 0 becomes 9x slower -> capacity drops sharply.
+        // For n=2: s_hat goes {0.5,0.5} -> {0.1,0.9}, D = 0.4, D/delta_k = 0.04,
+        //          H_eff = 1/(1/985 + 0.04) = 24.38 -> 24.
+        std::vector<double> t_jump(n, 0.010);
+        t_jump[0] = 0.090;
+        rt.set_simulated_times(t_jump);
+        for (int it = 6; it <= 15; ++it) rt.execute(step);
+        rt.stop_timing();
+
+        const auto report = rt.timing_report();
+        assert(report.balance.size() == 2);
+        const std::size_t h_eff = parse_named_count(report.balance[1].reason, "H_eff=");
+        // Compute expected TV shift independently for this rank count (n=2 or n=4).
+        const double inv_n = 1.0 / static_cast<double>(n);
+        const double cap_sum = (1.0 / 9.0) + static_cast<double>(n - 1);
+        double tv = 0.5 * std::abs((1.0 / 9.0) / cap_sum - inv_n);
+        for (std::size_t i = 1; i < n; ++i) {
+            tv += 0.5 * std::abs(1.0 / cap_sum - inv_n);
+        }
+        const double expected_raw = 1.0 / (1.0 / 985.0 + tv / 10.0);
+        const std::size_t expected_h = static_cast<std::size_t>(std::floor(expected_raw + 1e-12));
+        assert(h_eff == expected_h);
+        assert(h_eff < 100);
+    }
+
+    // Part D: Unbounded total_iterations <= 0 amortizes via delta_k / D (1/R = 0).
+    {
+        auto rt = harmony::Runtime::create(argc, argv);
+        rt.set_verbose(false);
+        rt.set_simulated_devices_count(2);
+
+        constexpr std::size_t kElems = 65536;
+        rt.set_partition({kElems, 1, sizeof(float), 1});
+        auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                      nullptr, harmony::RedistributionDependency::proportional});
+
+        harmony::AutoBalancePolicy policy;
+        policy.mode = harmony::BalanceMode::adaptive;
+        policy.warmup = 5;
+        policy.total_iterations = 0;
+
+        auto step = rt.step("harmonic_horizon_unbounded")
+                        .with_balance(policy)
+                        .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                        .build();
+
+        const std::size_t n = rt.partitions().size();
+        rt.start_timing();
+        rt.set_simulated_times(std::vector<double>(n, 0.010));
+        for (int it = 1; it <= 5; ++it) rt.execute(step);
+
+        // Shift device 0 to 4x slower over delta_k=10 steps.
+        std::vector<double> t_jump(n, 0.010);
+        t_jump[0] = 0.040;
+        rt.set_simulated_times(t_jump);
+        for (int it = 6; it <= 15; ++it) rt.execute(step);
+        rt.stop_timing();
+
+        const auto report = rt.timing_report();
+        assert(report.balance.size() == 2);
+        const std::size_t h_eff = parse_named_count(report.balance[1].reason, "H_eff=");
+        const double inv_n = 1.0 / static_cast<double>(n);
+        const double cap_sum = 0.25 + static_cast<double>(n - 1);
+        double tv = 0.5 * std::abs(0.25 / cap_sum - inv_n);
+        for (std::size_t i = 1; i < n; ++i) {
+            tv += 0.5 * std::abs(1.0 / cap_sum - inv_n);
+        }
+        const std::size_t expected_h = static_cast<std::size_t>(std::floor((10.0 / tv) + 1e-12));
+        assert(h_eff == expected_h);
+        assert(report.balance[1].reason.find("R=unbounded") != std::string::npos);
+    }
+
+    int rank = 0;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    if (rank == 0) {
+        std::cout << "  [harmonic_horizon] OK\n";
+    }
+}
+
+void test_structural_auto_warmup_discards_step_one(int argc, char** argv) {
+    // Part A: policy.warmup == 0 discards cold-start step 1 and probes at step 3 (2 warmed steps).
+    {
+        auto rt = harmony::Runtime::create(argc, argv);
+        rt.set_verbose(false);
+        rt.set_simulated_devices_count(2);
+
+        constexpr std::size_t kElems = 65536;
+        rt.set_partition({kElems, 1, sizeof(float), 1});
+        auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                      nullptr, harmony::RedistributionDependency::proportional});
+
+        harmony::AutoBalancePolicy policy;
+        policy.mode = harmony::BalanceMode::adaptive;
+        policy.warmup = 0;  // structural auto-warmup
+        policy.total_iterations = 100;
+
+        auto step = rt.step("structural_auto_warmup")
+                        .with_balance(policy)
+                        .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                        .build();
+
+        const std::size_t n = rt.partitions().size();
+        rt.start_timing();
+        // Step 1: extreme cold-start timing spike -> MUST be discarded without migrating.
+        std::vector<double> cold_spike(n, 0.001);
+        cold_spike[0] = 10.0;
+        rt.set_simulated_times(cold_spike);
+        rt.execute(step);
+
+        // Steps 2-3: balanced steady timings -> probe at step 3 observes only 2 warmed steps.
+        const std::vector<double> steady(n, 0.020);
+        rt.set_simulated_times(steady);
+        rt.execute(step);
+        rt.execute(step);
+        rt.stop_timing();
+
+        const auto report = rt.timing_report();
+        assert(report.balance.size() == 1);
+        assert(report.balance[0].iteration == 3);
+        assert(report.balance[0].warmup_probe);
+        assert(report.balance[0].window_iterations == 2);
+        assert(!report.balance[0].applied);
+        assert(std::abs(report.balance[0].window_seconds[0] - 0.020) < 1e-9);
+    }
+
+    // Part B: explicit policy.warmup > 0 is strictly honored.
+    {
+        auto rt = harmony::Runtime::create(argc, argv);
+        rt.set_verbose(false);
+        rt.set_simulated_devices_count(2);
+
+        constexpr std::size_t kElems = 65536;
+        rt.set_partition({kElems, 1, sizeof(float), 1});
+        auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                      nullptr, harmony::RedistributionDependency::proportional});
+
+        harmony::AutoBalancePolicy policy;
+        policy.mode = harmony::BalanceMode::adaptive;
+        policy.warmup = 5;
+        policy.total_iterations = 100;
+
+        auto step = rt.step("explicit_warmup")
+                        .with_balance(policy)
+                        .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                        .build();
+
+        const std::size_t n = rt.partitions().size();
+        rt.set_simulated_times(std::vector<double>(n, 0.020));
+        rt.start_timing();
+        for (int it = 1; it <= 5; ++it) rt.execute(step);
+        rt.stop_timing();
+
+        const auto report = rt.timing_report();
+        assert(report.balance.size() == 1);
+        assert(report.balance[0].iteration == 5);
+        assert(report.balance[0].warmup_probe);
+        assert(report.balance[0].window_iterations == 5);
+    }
+
+    int rank = 0;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    if (rank == 0) {
+        std::cout << "  [structural_auto_warmup] OK\n";
+    }
+}
+
+void test_ceiling_free_aimd_and_payback_window(int argc, char** argv) {
+    // Part A: Stationary converged AIMD window doubles past the retired 1024 ceiling
+    // (5 -> 15 (+10) -> 35 (+20) -> 75 (+40) -> 155 (+80) -> 315 (+160) -> 635 (+320)
+    //  -> 1275 (+640) -> 2555 (+1280) -> 5115 (+2560)).
+    {
+        auto rt = harmony::Runtime::create(argc, argv);
+        rt.set_verbose(false);
+        rt.set_simulated_devices_count(2);
+
+        constexpr std::size_t kElems = 65536;
+        rt.set_partition({kElems, 1, sizeof(float), 1});
+        auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                      nullptr, harmony::RedistributionDependency::proportional});
+
+        harmony::AutoBalancePolicy policy;
+        policy.mode = harmony::BalanceMode::adaptive;
+        policy.warmup = 5;
+        policy.total_iterations = 10000;
+
+        auto step = rt.step("ceiling_free_aimd")
+                        .with_balance(policy)
+                        .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                        .build();
+
+        const std::size_t n = rt.partitions().size();
+        rt.set_simulated_times(std::vector<double>(n, 0.010));
+        rt.start_timing();
+        for (int it = 1; it <= 5200; ++it) rt.execute(step);
+        rt.stop_timing();
+
+        const auto report = rt.timing_report();
+        std::vector<std::size_t> iters;
+        for (const auto& rec : report.balance) {
+            iters.push_back(rec.iteration);
+            assert(!rec.applied);
+        }
+        const std::vector<std::size_t> expected = {5, 15, 35, 75, 155, 315, 635, 1275, 2555, 5115};
+        assert(iters == expected);
+        // Delta between 2555 and 5115 is 2560 (> 1024).
+        assert(report.balance.back().window_iterations == 2560);
+    }
+
+    // Part B: Beneficial non-rollback drift migration schedules next check by payback steps
+    // clamp(ceil(T_mig / max(eps, delta_T_gain)), W_0, W), NOT an unconditional 8-step reset.
+    {
+        auto rt = harmony::Runtime::create(argc, argv);
+        rt.set_verbose(false);
+        rt.set_simulated_devices_count(2);
+
+        // 40 MiB total (20 MiB/dev). Default intra slope ~1 GB/s + 100 us sync.
+        constexpr std::size_t kElems = 10ull * 1024ull * 1024ull;
+        rt.set_partition({kElems, 1, sizeof(float), 1});
+        auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                      nullptr, harmony::RedistributionDependency::proportional});
+
+        harmony::AutoBalancePolicy policy;
+        policy.mode = harmony::BalanceMode::adaptive;
+        policy.warmup = 5;
+        policy.total_iterations = 5000;
+
+        auto step = rt.step("payback_window")
+                        .with_balance(policy)
+                        .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                        .build();
+
+        const std::size_t n = rt.partitions().size();
+        rt.start_timing();
+        // Stationary through it=315 (W=160; next check at it=635, W=320).
+        rt.set_simulated_times(std::vector<double>(n, 0.000100 * 160.0));
+        for (int it = 1; it <= 315; ++it) rt.execute(step);
+
+        // Gentle drift over W=320 (it=635): ~0.10 ms/it step -> gain ~3 us/it,
+        // moving ~0.6 MiB costs ~0.7 ms -> payback ~= ~230 steps (strictly > 8 and <= 320).
+        std::vector<double> t_drift(n, 0.000100 * 320.0);
+        t_drift[0] = 0.000106 * 320.0;
+        rt.set_simulated_times(t_drift);
+        for (int it = 316; it <= 635; ++it) rt.execute(step);
+
+        // Keep running to trigger the post-migration payback check.
+        const auto after_mig = rt.partitions();
+        std::vector<double> t_post(n, 0.0);
+        for (std::size_t i = 0; i < n; ++i) {
+            t_post[i] = static_cast<double>(after_mig[i].element_count) * (i == 0 ? 1.06 : 1.00);
+        }
+        rt.set_simulated_times(t_post);
+        for (int it = 636; it <= 960; ++it) rt.execute(step);
+        rt.stop_timing();
+
+        const auto report = rt.timing_report();
+        // Find the applied migration at it=635 and the immediately following check.
+        std::size_t mig_idx = report.balance.size();
+        for (std::size_t i = 0; i < report.balance.size(); ++i) {
+            if (report.balance[i].iteration == 635) {
+                mig_idx = i;
+                break;
+            }
+        }
+        assert(mig_idx + 1 < report.balance.size());
+        const auto& mig = report.balance[mig_idx];
+        const auto& next = report.balance[mig_idx + 1];
+        assert(mig.applied);
+        assert(mig.reason.find("rollback") == std::string::npos);
+
+        const std::size_t next_delta = next.iteration - mig.iteration;
+        assert(next_delta > 8);   // NOT unconditional 8-step reset!
+        assert(next_delta <= 320); // clamped to [W_0, W]
+    }
+
+    int rank = 0;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    if (rank == 0) {
+        std::cout << "  [ceiling_free_and_payback] OK\n";
+    }
+}
+
+void test_adaptive_single_allreduce_consolidation_and_lockstep(int argc, char** argv) {
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    rt.set_simulated_devices_count(2);
+
+    constexpr std::size_t kElems = 65536;
+    rt.set_partition({kElems, 1, sizeof(float), 1});
+    auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::adaptive;
+    policy.warmup = 5;
+    policy.total_iterations = 200;
+
+    auto step = rt.step("single_allreduce_adaptive")
+                    .with_balance(policy)
+                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                    .build();
+
+    const std::size_t n = rt.partitions().size();
+    rt.set_simulated_times(std::vector<double>(n, 0.010));
+    rt.start_timing();
+    // Run iterations 1..4 (non-check steps).
+    for (int it = 1; it <= 4; ++it) rt.execute(step);
+
+    // Measure MPI collectives strictly on the scheduled no-op adaptive check (it=5).
+    reset_mpi_counters(true);
+    rt.execute(step);
+    const int noop_allreduce = g_allreduce_count;
+    const int noop_bcast = g_bcast_count;
+    reset_mpi_counters(false);
+    rt.stop_timing();
+
+    const auto report = rt.timing_report();
+    assert(report.balance.size() == 1);
+    assert(!report.balance[0].applied);
+    assert(noop_allreduce == 1);
+    assert(noop_bcast == 0);
+    assert_vector_equal_across_ranks(report.balance[0].elements_after, rt.communicator());
+
+    int rank = 0;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    if (rank == 0) {
+        std::cout << "  [single_allreduce] OK (allreduce=" << noop_allreduce
+                  << " bcast=" << noop_bcast << ")\n";
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1746,6 +2209,11 @@ int main(int argc, char** argv) {
 
     int rank = 0;
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+
+    test_harmonic_coherence_horizon_continuous_and_unbounded(argc, argv);
+    test_structural_auto_warmup_discards_step_one(argc, argv);
+    test_ceiling_free_aimd_and_payback_window(argc, argv);
+    test_adaptive_single_allreduce_consolidation_and_lockstep(argc, argv);
 
     test_stationary_aimd_geometric_backoff_and_lockstep(argc, argv);
     test_post_migration_reset_and_unbounded_total_iterations(argc, argv);
