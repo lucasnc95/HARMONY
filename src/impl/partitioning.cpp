@@ -51,6 +51,7 @@ int Runtime::Impl::local_index_of_global_device(int g) const {
 // Splits the domain evenly (same cut rules as any other division).
 void Runtime::Impl::rebuild_partitions_equal_like_wrapper() {
     partitions_.clear();
+    bump_partition_generation();
     if (!partition_.has_value()) return;
 
     int total_devices = 0;
@@ -101,15 +102,16 @@ std::vector<DevicePartition> Runtime::Impl::partitions_from_loads(const std::vec
         // Cuts in whole units, at least one unit per partition unless empty
         // partitions are allowed; the last partition also takes the elements
         // after the last whole unit.
+        const std::size_t total_aligned = detail::align_down(n, unit);
         for (std::size_t i = 0; i + 1 < parts; ++i) {
             if (allow_empty && (cumulative[i] >= 1.0f || cuts[i] == n)) {
                 cuts[i + 1] = n;
                 continue;
             }
             const double raw = static_cast<double>(cumulative[i]) * static_cast<double>(total_units);
-            const std::size_t min_cut = allow_empty ? (cuts[i] / unit) : (cuts[i] / unit + 1);
-            const std::size_t max_cut = allow_empty ? total_units : (total_units - (parts - (i + 1)));
-            cuts[i + 1] = std::clamp<std::size_t>(static_cast<std::size_t>(std::llround(raw)), min_cut, max_cut) * unit;
+            const std::size_t min_cut = allow_empty ? cuts[i] : (cuts[i] + unit);
+            const std::size_t max_cut = allow_empty ? total_aligned : (total_aligned - (parts - (i + 1)) * unit);
+            cuts[i + 1] = std::clamp<std::size_t>(static_cast<std::size_t>(std::llround(raw)) * unit, min_cut, max_cut);
         }
     } else {
         // Fewer units than devices: cuts rounded down to the granularity (some
@@ -120,7 +122,7 @@ std::vector<DevicePartition> Runtime::Impl::partitions_from_loads(const std::vec
                 continue;
             }
             const double raw = static_cast<double>(cumulative[i]) * static_cast<double>(n);
-            const std::size_t cut = (static_cast<std::size_t>(std::llround(raw)) / gran) * gran;
+            const std::size_t cut = detail::align_down(static_cast<std::size_t>(std::llround(raw)), gran);
             cuts[i + 1] = std::clamp(cut, cuts[i], n);
         }
     }

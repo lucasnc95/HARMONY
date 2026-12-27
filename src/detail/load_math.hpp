@@ -52,6 +52,24 @@ double compute_partition_capacities(
 // to normalized shares and renormalizes to sum to 1.0.
 void perturb_shares(std::vector<double>& shares, float perturbation_factor, unsigned int seed);
 
+// Alignment helpers that use single-cycle bitwise masks for power-of-two units
+// and fall back to integer division/modulo for non-power-of-two units.
+inline std::size_t align_down(std::size_t x, std::size_t unit) noexcept {
+    if (unit == 0) return x;
+    return ((unit & (unit - 1)) == 0) ? (x & ~(unit - 1)) : (x / unit) * unit;
+}
+
+inline std::size_t align_rem(std::size_t x, std::size_t unit) noexcept {
+    if (unit == 0) return 0;
+    return ((unit & (unit - 1)) == 0) ? (x & (unit - 1)) : (x % unit);
+}
+
+inline std::size_t align_up(std::size_t x, std::size_t unit) noexcept {
+    if (unit == 0) return x;
+    const std::size_t rem = align_rem(x, unit);
+    return (rem == 0) ? x : (x + (unit - rem));
+}
+
 } // namespace harmony::detail
 
 #endif // HARMONY_DETAIL_LOAD_MATH_HPP

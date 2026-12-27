@@ -89,6 +89,7 @@ void Runtime::Impl::apply_partitions(const std::vector<FieldHandle>& fields,
     sync_devices_or_ranks();
     redistribute_selected_registered_fields(fields, old_parts, new_parts, synchronize_ranks);
     partitions_ = new_parts;
+    bump_partition_generation();
     current_loads_ = loads_from_partitions(partitions_);
     sync_devices_or_ranks();
     reset_balance_window_events();
