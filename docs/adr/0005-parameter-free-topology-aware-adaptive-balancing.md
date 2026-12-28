@@ -74,3 +74,13 @@ The next authorized Layer 1 revision of `BalanceMode::adaptive` will follow seve
 - `tests/core_freeze_manifest.json` is re-sealed with `python3 tests/check_core_freeze.py --write-baseline`.
 - Retained by spec/compatibility: `set_simulated_halo_times()` remains `noexcept`; `HWTopoLB` attempt 0 keeps literal `policy_seed` (`tests/test_algorithms.cpp` asserts `report.balance[0].seed == seed`); rollback `gamma` retains `>= 1.0` floor (`harmonic_horizon_polish_exit` regression guard); `maybe_rebalance_profiled()` keeps `critical_migration_volume()`; `use_power_cap` `MPI_Bcast` remains untouched outside the default deterministic path.
 - **Unverified**: physical cluster GPU runs and OpenCL `DeviceActivity::window[1]` event accumulation on real GPU hardware (CPU-only host validates simulated `k_t + h_t` seam only).
+
+## Amendment (2026-12-28 / Issue #65 Post-Colab T4 Calibration Fixes #72–#75)
+
+- Following authorized post-Colab T4 calibration fixes on branch `feat/adaptive-parameter-free-spec`:
+  - `#72` (`5897432`): tier-appropriate multi-rank `--profiling-file` priors and deadlock-free mixed `(PCIe + MPI)` EWMA calibration.
+  - `#73` (`2dfdfd7`): capacity-weighted reference-stiffness **Marginal Elasticity** across active `j != i`, overshoot-only 1D **Secant Damping** (`ds * dsh < 0 && ds * proposed_move < 0`), and non-sticky sensitivity hold release after one verification window (pinned wavefronts excepted).
+  - `#74` (`6c82a81`): **Device Pruning** evaluated against undamped equilibrium shares and net topological **Exposed Halo Overhead** delta (no crediting surviving `left <-> right` border halos on interior partition pruning).
+  - `#75` (`cfc6088`): retired post-warmup `2 * W_0` delay in favor of unified payback scheduling, online parameter-free timing-jitter gate (`min_res` EWMA over active linear residuals), and noise-tolerant super-linear circuit-breaker rollback.
+- `tests/core_freeze_manifest.json` (26 files) is re-sealed for these authorized Layer 1 updates.
+- **Unverified**: Colab T4 v2 re-validation and physical multi-node cluster PBS **Unprofiled Repetition** runs remain pending until executed.

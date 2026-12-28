@@ -73,3 +73,13 @@ Always use terms as defined in [`GLOSSARY.md`](GLOSSARY.md):
 
 - Following authorized Layer 1 implementation of [ADR-0005](docs/adr/0005-parameter-free-topology-aware-adaptive-balancing.md) (`#66`–`#70`) and Standards/Spec review fixes (`src/runtime_impl.hpp`, `src/impl/devices.cpp`, `src/impl/partitioning.cpp`, `src/impl/balancing.cpp`, plus regression tests in `tests/test_adaptive_balance.cpp` and `tests/test_migration_cost.cpp`), `tests/core_freeze_manifest.json` is re-sealed on branch `feat/adaptive-parameter-free-spec`.
 - Physical cluster GPU execution and OpenCL `DeviceActivity::window[1]` accumulation remain unverified on CPU-only hosts.
+
+## Amendment (2026-12-28 / Issue #65 Post-Colab T4 Calibration Fixes #72–#75)
+
+- Following authorized post-Colab T4 calibration fixes on branch `feat/adaptive-parameter-free-spec`:
+  - `#72` (`5897432`): tier-appropriate multi-rank `--profiling-file` priors and deadlock-free mixed `(PCIe + MPI)` EWMA calibration.
+  - `#73` (`2dfdfd7`): capacity-weighted reference-stiffness **Marginal Elasticity** across active `j != i`, overshoot-only 1D **Secant Damping** (`ds * dsh < 0 && ds * proposed_move < 0`), and non-sticky sensitivity hold release after one verification window (pinned wavefronts excepted).
+  - `#74` (`6c82a81`): **Device Pruning** evaluated against undamped equilibrium shares and net topological **Exposed Halo Overhead** delta (no crediting surviving `left <-> right` border halos on interior partition pruning).
+  - `#75` (`cfc6088`): retired post-warmup `2 * W_0` delay in favor of unified payback scheduling, online parameter-free timing-jitter gate (`min_res` EWMA over active linear residuals), and noise-tolerant super-linear circuit-breaker rollback.
+- `tests/core_freeze_manifest.json` (26 files) is re-sealed for these authorized Layer 1 updates.
+- Colab T4 v2 re-validation and physical multi-node cluster PBS **Unprofiled Repetition** runs remain pending until executed.
