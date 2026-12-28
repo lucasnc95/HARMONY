@@ -1195,6 +1195,7 @@ namespace {
 constexpr std::size_t kAdaptiveMaxHorizon = (1ull << 24);         // cap when total_iterations <= 0
 constexpr double kAdaptiveKernelSplitOverheadSeconds = 1.0e-4;    // baseline interior+border split overhead for halo steps
 constexpr double kAdaptiveHaloFreeLaunchOverheadSeconds = 5.0e-6; // baseline per-device enqueue overhead for halo-free steps
+constexpr double kMigrationEwmaAlpha = 0.5;                       // EWMA smoothing factor for online calibration
 
 void sync_pruned_mask(const std::vector<DevicePartition>& parts,
                       std::uint64_t& mask,
@@ -2075,6 +2076,21 @@ bool Runtime::Impl::maybe_rebalance_adaptive(const std::vector<FieldHandle>& req
     bool window_drained = false;
     collect_adaptive_times_and_validate(fields, "MPI_Allreduce(adaptive balance times)", window_drained);
     const std::vector<double>& times = adaptive_global_times_;
+    const double win_n_cur = static_cast<double>(std::max<std::size_t>(window_iterations, 1));
+    // Capture prior jitter and skip flag before rollback, horizon update, or EWMA update
+    // so a sudden uniform jump is not pre-absorbed into its own gate.
+    const double current_jitter = adaptive_step_jitter_;
+    const bool skip_jitter_update = adaptive_prev_shares_.empty() || adaptive_horizon_polish_skip_;
+    auto update_checked_timing_baseline = [&]() {
+        if (times.empty()) return;
+        adaptive_prev_checked_iter_times_.resize(partitions_.size());
+        adaptive_prev_checked_elements_.resize(partitions_.size());
+        for (std::size_t i = 0; i < partitions_.size(); ++i) {
+            adaptive_prev_checked_elements_[i] = partitions_[i].element_count;
+            adaptive_prev_checked_iter_times_[i] =
+                (i < times.size()) ? (times[i] / win_n_cur) : 0.0;
+        }
+    };
 
     // Reference-normalized circuit-breaker rollback: during the verification window
     // immediately following an applied migration, scale T_max_before by non-recipient
@@ -2128,9 +2144,28 @@ bool Runtime::Impl::maybe_rebalance_adaptive(const std::vector<FieldHandle>& req
                                      : 1.0;
         const double gamma = (std::isfinite(raw_gamma) && raw_gamma >= 1.0) ? raw_gamma : 1.0;
         const double t_mig_amortized = adaptive_last_migration_cost_ / win_n;
-        const double degrade_limit = gamma * adaptive_t_max_before_ + t_mig_amortized;
-        const bool should_rollback =
-            (bottleneck_idx >= 0 && bottleneck_is_recipient && t_max_now > degrade_limit);
+        const double noise_margin = std::max(t_mig_amortized, current_jitter);
+        const double degrade_limit = gamma * adaptive_t_max_before_ + noise_margin;
+        // Require super-linear per-element degradation on the bottleneck recipient relative to
+        // reference evolution gamma (always true for re-admitted devices with prev_elems == 0).
+        bool recipient_superlinear = false;
+        if (bottleneck_idx >= 0) {
+            const std::size_t b = static_cast<std::size_t>(bottleneck_idx);
+            const std::size_t prev_n = prev_partitions_[b].element_count;
+            const std::size_t cur_n = partitions_[b].element_count;
+            if (prev_n == 0) {
+                recipient_superlinear = true;
+            } else if (cur_n > 0 && b < adaptive_prev_iter_times_.size()) {
+                const double t_b_before = adaptive_prev_iter_times_[b];
+                if (std::isfinite(t_b_before) && t_b_before > 0.0) {
+                    const double rate_now = t_max_now / static_cast<double>(cur_n);
+                    const double rate_before = t_b_before / static_cast<double>(prev_n);
+                    recipient_superlinear = (rate_now > gamma * rate_before);
+                }
+            }
+        }
+        const bool should_rollback = (bottleneck_idx >= 0 && bottleneck_is_recipient &&
+                                      recipient_superlinear && t_max_now > degrade_limit);
 
         adaptive_verify_pending_ = false;
         const double t_max_before = adaptive_t_max_before_;
@@ -2163,8 +2198,11 @@ bool Runtime::Impl::maybe_rebalance_adaptive(const std::vector<FieldHandle>& req
                             detail::format_seconds(t_max_now) + "/it (limit " +
                             detail::format_seconds(degrade_limit) + "/it, gamma=" + gss.str() +
                             ", " + detail::format_seconds(t_max_before) + "/it before + mig " +
-                            detail::format_seconds(t_mig_amortized) + "/it; cooldown until it " +
-                            detail::format_count(cooldown_until) +
+                            detail::format_seconds(t_mig_amortized) + "/it" +
+                            (current_jitter > 0.0
+                                 ? ", jitter " + detail::format_seconds(current_jitter) + "/it"
+                                 : std::string()) +
+                            "; cooldown until it " + detail::format_count(cooldown_until) +
                             (unbounded_total ? ", R=unbounded)"
                                              : ", R=" + detail::format_count(remaining_iterations) + ")");
 
@@ -2175,6 +2213,8 @@ bool Runtime::Impl::maybe_rebalance_adaptive(const std::vector<FieldHandle>& req
             adaptive_prev_applied_shares_.clear();
             adaptive_prev_capacity_shares_.clear();
             adaptive_prev_tau_shares_.clear();
+            adaptive_prev_checked_iter_times_.clear();
+            adaptive_prev_checked_elements_.clear();
             adaptive_elasticity_hold_streak_ = 0;
             adaptive_last_was_rollback_ = true;
             adaptive_last_gain_per_iter_ = 0.0;
@@ -2183,6 +2223,39 @@ bool Runtime::Impl::maybe_rebalance_adaptive(const std::vector<FieldHandle>& req
             apply_partitions(fields, bad_parts, restore_parts, record);
             sync_pruned_mask(partitions_, adaptive_pruned_mask_, adaptive_pruned_fallback_);
             return true;
+        }
+    }
+
+    // Update online per-iteration timing jitter (sigma_T) from the active-device minimum
+    // absolute residual against prior linear capacity predictions (zero extra collectives).
+    if (!skip_jitter_update &&
+        adaptive_prev_checked_iter_times_.size() == partitions_.size() &&
+        adaptive_prev_checked_elements_.size() == partitions_.size()) {
+        double min_res = std::numeric_limits<double>::infinity();
+        bool have_res = false;
+        for (std::size_t i = 0; i < partitions_.size() && i < times.size(); ++i) {
+            const std::size_t cur_n = partitions_[i].element_count;
+            const std::size_t prev_n = adaptive_prev_checked_elements_[i];
+            const double t_now = times[i] / win_n_cur;
+            const double t_prev = adaptive_prev_checked_iter_times_[i];
+            if (cur_n == 0 || prev_n == 0) continue;
+            if (!std::isfinite(t_now) || t_now <= 0.0 || !std::isfinite(t_prev) || t_prev <= 0.0) {
+                continue;
+            }
+            const double t_pred = t_prev * (static_cast<double>(cur_n) / static_cast<double>(prev_n));
+            const double res = std::abs(t_now - t_pred);
+            if (std::isfinite(res) && res < min_res) {
+                min_res = res;
+                have_res = true;
+            }
+        }
+        if (have_res) {
+            if (adaptive_step_jitter_ <= 0.0) {
+                adaptive_step_jitter_ = min_res;
+            } else {
+                adaptive_step_jitter_ = (1.0 - kMigrationEwmaAlpha) * adaptive_step_jitter_ +
+                                        kMigrationEwmaAlpha * min_res;
+            }
         }
     }
 
@@ -2209,6 +2282,7 @@ bool Runtime::Impl::maybe_rebalance_adaptive(const std::vector<FieldHandle>& req
                              (unbounded_total ? ", R=unbounded)"
                                               : ", R=" + detail::format_count(remaining_iterations) + ")");
         }
+        update_checked_timing_baseline();
         reset_balance_window_events(!window_drained);
         return false;
     }
@@ -2229,6 +2303,7 @@ bool Runtime::Impl::maybe_rebalance_adaptive(const std::vector<FieldHandle>& req
         if (detail::same_partition_layout(old_parts, new_parts)) {
             const std::size_t h_eff = update_adaptive_coherence_horizon(
                 adaptive_s_hat_, current_window, remaining_iterations, unbounded_total);
+            update_checked_timing_baseline();
             reset_balance_window_events(!window_drained);
             record.iteration_seconds_after = record.iteration_seconds_before;
             record.reason = guard_note + "; " + proposal_note +
@@ -2271,16 +2346,39 @@ bool Runtime::Impl::maybe_rebalance_adaptive(const std::vector<FieldHandle>& req
         std::max(0.0, record.iteration_seconds_before - record.iteration_seconds_after);
     const double estimated_gain = gain_per_iteration * static_cast<double>(effective_horizon);
 
+    // Allow structural topology changes (pruning, re-admission, sub-halo safety moves)
+    // to bypass the timing-jitter gate.
+    bool is_structural_topology_change = false;
+    for (std::size_t i = 0; i < old_parts.size() && i < new_parts.size(); ++i) {
+        const std::size_t old_n = old_parts[i].element_count;
+        const std::size_t new_n = new_parts[i].element_count;
+        if ((old_n == 0) != (new_n == 0)) {
+            is_structural_topology_change = true;
+            break;
+        }
+        if (max_halo_width > 0 && old_n > 0 && old_n < max_halo_width &&
+            (new_n == 0 || new_n >= max_halo_width)) {
+            is_structural_topology_change = true;
+            break;
+        }
+    }
+
     // Every rank computes this deterministically from rank-identical inputs and the single
     // consolidated MPI_Allreduce(MPI_SUM) timing vector — no extra decision collectives needed.
-    const bool apply_migration = (effective_horizon != 0 && migration_cost < estimated_gain);
+    const bool beats_jitter = is_structural_topology_change || (gain_per_iteration > current_jitter);
+    const bool apply_migration =
+        (effective_horizon != 0 && migration_cost < estimated_gain && beats_jitter);
 
     std::string final_note = proposal_note;
     append_partition_state_note(final_note);
     record.reason = (guard_note.empty() ? std::string() : guard_note + "; ") +
                     final_note + "; gain " + detail::format_seconds(estimated_gain) +
-                    (apply_migration ? " > " : " <= ") +
+                    ((effective_horizon != 0 && migration_cost < estimated_gain) ? " > " : " <= ") +
                     "cost " + detail::format_seconds(migration_cost) +
+                    (!beats_jitter
+                         ? ("; gain/it " + detail::format_seconds(gain_per_iteration) +
+                            " <= jitter " + detail::format_seconds(current_jitter))
+                         : std::string()) +
                     " (H_eff=" + detail::format_count(effective_horizon) +
                     ", H_coh=" + detail::format_count(adaptive_coherence_horizon_) +
                     (unbounded_total ? ", R=unbounded)" : ", R=" + detail::format_count(remaining_iterations) + ")");
@@ -2294,6 +2392,7 @@ bool Runtime::Impl::maybe_rebalance_adaptive(const std::vector<FieldHandle>& req
         } else if (hold_sensitivity_history) {
             ++adaptive_elasticity_hold_streak_;
         }
+        update_checked_timing_baseline();
         reset_balance_window_events(!window_drained);
         return false;
     }
@@ -2359,6 +2458,7 @@ bool Runtime::Impl::maybe_rebalance_adaptive(const std::vector<FieldHandle>& req
     adaptive_last_needs_fast_verify_ = hold_sensitivity_history || readmitted_any;
     adaptive_verify_pending_ = true;
 
+    update_checked_timing_baseline();
     apply_partitions(fields, old_parts, new_parts, record);
     sync_pruned_mask(partitions_, adaptive_pruned_mask_, adaptive_pruned_fallback_);
     return true;
@@ -2459,7 +2559,6 @@ namespace {
 constexpr double kDefaultIntraMigrationSlopeSeconds = 1.0e-9;   // 1.0 GB/s conservative PCIe default
 constexpr double kDefaultInterMigrationSlopeSeconds = 2.0e-9;   // 0.5 GB/s conservative MPI default (slope_intra <= slope_inter)
 constexpr double kDefaultFieldSyncLatencySeconds = 1.0e-4;      // 100 us per-field barrier/sync latency
-constexpr double kMigrationEwmaAlpha = 0.5;                     // EWMA smoothing factor for online calibration
 
 } // namespace
 

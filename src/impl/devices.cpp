@@ -134,7 +134,6 @@ void Runtime::Impl::clear_runtime_state() {
     adaptive_schedule_initialized_ = false;
     adaptive_discard_cold_start_pending_ = false;
     adaptive_first_probe_done_ = false;
-    adaptive_polish_pending_ = false;
     adaptive_warmup_steps_ = 0;
     adaptive_window_ = 0;
     adaptive_last_check_iteration_ = 0;
@@ -154,6 +153,9 @@ void Runtime::Impl::clear_runtime_state() {
     adaptive_last_gain_per_iter_ = 0.0;
     adaptive_last_needs_fast_verify_ = false;
     adaptive_elasticity_hold_streak_ = 0;
+    adaptive_step_jitter_ = 0.0;
+    adaptive_prev_checked_iter_times_.clear();
+    adaptive_prev_checked_elements_.clear();
     cooldown_neg_mask_ = 0;
     cooldown_pos_mask_ = 0;
     adaptive_boundary_cooldown_dir_fallback_.clear();

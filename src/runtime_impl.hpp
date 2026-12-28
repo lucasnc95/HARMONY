@@ -526,7 +526,6 @@ private:
     bool adaptive_schedule_initialized_{false};
     bool adaptive_discard_cold_start_pending_{false};
     bool adaptive_first_probe_done_{false};
-    bool adaptive_polish_pending_{false};
     std::size_t adaptive_warmup_steps_{0};
     std::size_t adaptive_window_{0};
     std::size_t adaptive_last_check_iteration_{0};
@@ -548,6 +547,10 @@ private:
     double adaptive_last_gain_per_iter_{0.0};
     bool adaptive_last_needs_fast_verify_{false};
     std::size_t adaptive_elasticity_hold_streak_{0};
+    // Online per-iteration timing jitter (sigma_T) and prior checked baseline.
+    double adaptive_step_jitter_{0.0};
+    std::vector<double> adaptive_prev_checked_iter_times_;
+    std::vector<std::size_t> adaptive_prev_checked_elements_;
     std::uint64_t cooldown_neg_mask_{0};
     std::uint64_t cooldown_pos_mask_{0};
     std::vector<std::int8_t> adaptive_boundary_cooldown_dir_fallback_;

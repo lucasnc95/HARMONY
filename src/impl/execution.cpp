@@ -600,7 +600,6 @@ void Runtime::Impl::maybe_balance_after_step(const ExecutionStep& step) {
                 adaptive_discard_cold_start_pending_ = true;
             }
             adaptive_first_probe_done_ = false;
-            adaptive_polish_pending_ = true;
             adaptive_coherence_horizon_ = 0;
             adaptive_horizon_polish_skip_ = false;
             adaptive_prev_shares_.clear();
@@ -678,12 +677,7 @@ void Runtime::Impl::maybe_balance_after_step(const ExecutionStep& step) {
             : ((it < static_cast<std::size_t>(policy.total_iterations))
                    ? (static_cast<std::size_t>(policy.total_iterations) - it)
                    : 0);
-        if (adaptive_polish_pending_) {
-            adaptive_polish_pending_ = false;
-            adaptive_window_ = adaptive_last_needs_fast_verify_
-                ? adaptive_warmup_steps_
-                : double_adaptive_window(adaptive_warmup_steps_, unbounded_total, remaining_iterations);
-        } else if (record.applied && !adaptive_last_was_rollback_) {
+        if (record.applied && !adaptive_last_was_rollback_) {
             if (adaptive_last_needs_fast_verify_) {
                 adaptive_window_ = adaptive_warmup_steps_;
             } else {
