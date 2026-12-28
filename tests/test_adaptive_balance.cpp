@@ -392,7 +392,7 @@ void test_circuit_breaker_rollback_and_directional_cooldown(int argc, char** arg
     harmony::AutoBalancePolicy policy;
     policy.mode = harmony::BalanceMode::adaptive;
     policy.warmup = 512;
-    policy.total_iterations = 4000;
+    policy.total_iterations = 5000;
 
     auto step = rt.step("adaptive_rollback")
                     .with_balance(policy)
@@ -411,13 +411,17 @@ void test_circuit_breaker_rollback_and_directional_cooldown(int argc, char** arg
     rt.set_simulated_times({2.048, 40.96, 2.048, 2.048});
     for (int it = 513; it <= 1024; ++it) rt.execute(step);
 
-    // Check 3 (it=2048, W=1024 >= 2048): 2 * W cooldown has expired -> rebalance allowed again.
+    // Check 3 (it=2048, W=1024 == 2048): inclusive 2 * W cooldown blocks the repeated move.
     rt.set_simulated_times({40.96, 4.096, 4.096, 4.096});
     for (int it = 1025; it <= 2048; ++it) rt.execute(step);
+
+    // Check 4 (it=4096, W=2048 > 2048): cooldown has expired -> rebalance allowed again.
+    rt.set_simulated_times({81.92, 8.192, 8.192, 8.192});
+    for (int it = 2049; it <= 4096; ++it) rt.execute(step);
     rt.stop_timing();
 
     const auto report = rt.timing_report();
-    if (report.balance.size() != 3) { std::cerr << "unoverlapped size=" << report.balance.size() << "\n"; for (const auto& r : report.balance) std::cerr << "  it=" << r.iteration << " app=" << r.applied << " reason=" << r.reason << "\n"; } assert(report.balance.size() == 3);
+    if (report.balance.size() != 4) { std::cerr << "unoverlapped size=" << report.balance.size() << "\n"; for (const auto& r : report.balance) std::cerr << "  it=" << r.iteration << " app=" << r.applied << " reason=" << r.reason << "\n"; } assert(report.balance.size() == 4);
     const auto pre_migration = report.balance[0].elements_before;
     assert(report.balance[0].iteration == 512);
     assert(report.balance[0].applied);
@@ -431,15 +435,22 @@ void test_circuit_breaker_rollback_and_directional_cooldown(int argc, char** arg
     assert(report.balance[1].reason.find("rollback") != std::string::npos);
     assert(report.balance[1].reason.find("until it 2,048") != std::string::npos);
 
-    // Ceiling-free AIMD advances W from 512 -> 1024, so Check 3 lands at it=2048 once cooldown expires.
+    // Ceiling-free AIMD advances W from 512 -> 1024; Check 3 at it=2048 is blocked by inclusive cooldown.
     assert(report.balance[2].iteration == 2048);
     assert(report.balance[2].window_iterations == 1024);
-    assert(report.balance[2].applied);
-    assert(report.balance[2].elements_after[0] < pre_migration[0]);
+    assert(!report.balance[2].applied);
+    assert(report.balance[2].reason.find("boundary cooldown active") != std::string::npos);
+
+    // Check 4 at it=4096 proceeds once cooldown has expired (4096 > 2048).
+    assert(report.balance[3].iteration == 4096);
+    assert(report.balance[3].window_iterations == 2048);
+    assert(report.balance[3].applied);
+    assert(report.balance[3].elements_after[0] < pre_migration[0]);
 
     assert_vector_equal_across_ranks(report.balance[1].elements_after, rt.communicator());
     std::cout << "  [rollback_and_cooldown] OK (it1024=" << report.balance[1].reason
-              << " | it2048=" << report.balance[2].reason << ")\n";
+              << " | it2048=" << report.balance[2].reason
+              << " | it4096=" << report.balance[3].reason << ")\n";
 }
 
 void test_rollback_cooldown_preserves_unrelated_boundary_cooldown(int argc, char** argv) {
@@ -1671,13 +1682,17 @@ void test_reference_normalized_rollback_and_2w_bitmask_cooldown(int argc, char**
     rt.set_simulated_times({0.200, 0.400, 0.100});
     for (int it = 6; it <= 10; ++it) rt.execute(step);
 
-    // Check 3 (it=20, W=10 >= 20): 2 * W cooldown has expired (old 64-step floor would block until it=74).
+    // Check 3 (it=20, W=10 == 20): inclusive 2 * W cooldown blocks the repeated move.
     rt.set_simulated_times({0.600, 0.200, 0.300});
     for (int it = 11; it <= 20; ++it) rt.execute(step);
+
+    // Check 4 (it=40, W=20 > 20): 2 * W cooldown has expired (old 64-step floor would block until it=74).
+    rt.set_simulated_times({1.200, 0.400, 0.600});
+    for (int it = 21; it <= 40; ++it) rt.execute(step);
     rt.stop_timing();
 
     const auto report = rt.timing_report();
-    if (report.balance.size() != 3) { std::cerr << "unoverlapped size=" << report.balance.size() << "\n"; for (const auto& r : report.balance) std::cerr << "  it=" << r.iteration << " app=" << r.applied << " reason=" << r.reason << "\n"; } assert(report.balance.size() == 3);
+    if (report.balance.size() != 4) { std::cerr << "unoverlapped size=" << report.balance.size() << "\n"; for (const auto& r : report.balance) std::cerr << "  it=" << r.iteration << " app=" << r.applied << " reason=" << r.reason << "\n"; } assert(report.balance.size() == 4);
     const auto initial_layout = report.balance[0].elements_before;
     assert(initial_layout[0] == kPart && initial_layout[1] == kPart && initial_layout[2] == kPart);
 
@@ -1688,9 +1703,13 @@ void test_reference_normalized_rollback_and_2w_bitmask_cooldown(int argc, char**
     assert(report.balance[1].reason.find("until it 20") != std::string::npos);
 
     assert(report.balance[2].iteration == 20);
-    assert(report.balance[2].applied);
-    assert(report.balance[2].elements_after[0] < kPart);
-    assert_vector_equal_across_ranks(report.balance[2].elements_after, rt.communicator());
+    assert(!report.balance[2].applied);
+    assert(report.balance[2].reason.find("boundary cooldown active") != std::string::npos);
+
+    assert(report.balance[3].iteration == 40);
+    assert(report.balance[3].applied);
+    assert(report.balance[3].elements_after[0] < kPart);
+    assert_vector_equal_across_ranks(report.balance[3].elements_after, rt.communicator());
 
     int rank = 0;
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
@@ -3927,6 +3946,370 @@ void test_adaptive_auto_execution_report_aligns_with_decisions(int argc, char** 
     }
 }
 
+void test_rollback_2w_cooldown_blocks_doubled_check_and_expires(int argc, char** argv) {
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    rt.set_simulated_devices_count(3);
+
+    constexpr std::size_t kElems = 49152;
+    constexpr std::size_t kPart = kElems / 3;
+    rt.set_partition({kElems, 1, sizeof(float), 1});
+    auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::adaptive;
+    policy.warmup = 5;
+    policy.total_iterations = 400;
+
+    auto step = rt.step("adaptive_rollback_2w_enforce")
+                    .with_balance(policy)
+                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                    .build();
+
+    rt.start_timing();
+    // Check 1 (it=5, W=5): boundary 0 moves left (-1); boundary 1 stays at 2 * kPart.
+    rt.set_simulated_times({0.300, 0.100, 0.150});
+    for (int it = 1; it <= 5; ++it) rt.execute(step);
+
+    // Check 2 (it=10, W=5): recipient dev 1 spikes -> rollback sets cooldown on cut 0
+    // for 2 * W = 10 steps (inclusive through it=20) and doubles W to 10.
+    rt.set_simulated_times({0.200, 0.400, 0.100});
+    for (int it = 6; it <= 10; ++it) rt.execute(step);
+
+    // Check 3 (it=20, W=10): tries to repeat the rolled-back left shift on cut 0.
+    // Inclusive 2 * W cooldown through it=20 MUST block it (and double W to 20).
+    rt.set_simulated_times({0.600, 0.200, 0.300});
+    for (int it = 11; it <= 20; ++it) rt.execute(step);
+
+    // Check 4 (it=40, W=20): cooldown expired (40 > 20) -> move succeeds.
+    rt.set_simulated_times({1.200, 0.400, 0.600});
+    for (int it = 21; it <= 40; ++it) rt.execute(step);
+    rt.stop_timing();
+
+    const auto report = rt.timing_report();
+    assert(report.balance.size() >= 3);
+    assert(report.balance[1].iteration == 10 && report.balance[1].applied);
+    assert(report.balance[1].reason.find("until it 20") != std::string::npos);
+
+    // Check 3 MUST be blocked by cooldown on cut 0.
+    assert(report.balance[2].iteration == 20);
+    if (report.balance[2].applied) {
+        std::cerr << "RED[1]: it=20 applied instead of blocked: " << report.balance[2].reason << "\n";
+    }
+    assert(!report.balance[2].applied);
+    assert(report.balance[2].elements_after[0] == kPart);
+    assert(report.balance[2].reason.find("boundary cooldown active") != std::string::npos);
+    assert(report.balance.size() == 4);
+
+    // Check 4 MUST apply once cooldown has expired.
+    assert(report.balance[3].iteration == 40);
+    assert(report.balance[3].applied);
+    assert(report.balance[3].elements_after[0] < kPart);
+    assert_vector_equal_across_ranks(report.balance[3].elements_after, rt.communicator());
+
+    int rank = 0;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    if (rank == 0) {
+        std::cout << "  [rollback_2w_enforced] OK (it20=" << report.balance[2].reason << ")\n";
+    }
+}
+
+void test_rollback_gamma_capacity_weighted_heterogeneous(int argc, char** argv) {
+    // 3-device heterogeneous node: GPU0 (fast, 47.5%), GPU1 (fast, 47.5%), CPU2 (slow, 5%).
+    // Check 1 converges to 47.5/47.5/5. Check 2 shifts 5% from GPU0 -> GPU1 (GPU1 is recipient;
+    // GPU0 and CPU2 are non-recipients). Check 3 drifts slow CPU2 1.6x slower while GPU1 degrades
+    // super-linearly to 0.033 s/it (strictly bottleneck over CPU2's 0.032 s/it).
+    // Unweighted sum(t/n) lets CPU2 inflate gamma to ~1.54 (limit 0.0343 > 0.033, misses rollback);
+    // capacity-weighted gamma ~= 1.04 (limit 0.0233 < 0.033) correctly rolls back GPU1.
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    rt.set_simulated_devices_count(3);
+
+    constexpr std::size_t kElems = 102400; // 400 * 256
+    rt.set_partition({kElems, 1, sizeof(float), 256});
+    auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::adaptive;
+    policy.warmup = 5;
+    policy.total_iterations = 400;
+
+    auto step = rt.step("adaptive_rollback_gamma_hetero")
+                    .with_balance(policy)
+                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                    .build();
+
+    const double kStep = 0.020;
+    const double cap0_w1 = 0.475 * static_cast<double>(kElems) / kStep;
+    const double cap1_w1 = 0.475 * static_cast<double>(kElems) / kStep;
+    const double cap2_w1 = 0.050 * static_cast<double>(kElems) / kStep;
+    const auto p0 = rt.partitions();
+
+    rt.start_timing();
+    // Check 1 (it=5, W=5): converge to ~47.5 / 47.5 / 5.0.
+    rt.set_simulated_times({
+        5.0 * static_cast<double>(p0[0].element_count) / cap0_w1,
+        5.0 * static_cast<double>(p0[1].element_count) / cap1_w1,
+        5.0 * static_cast<double>(p0[2].element_count) / cap2_w1,
+    });
+    for (int it = 1; it <= 5; ++it) rt.execute(step);
+    const auto p1 = rt.partitions();
+
+    // Check 2 (it=10, W=5): GPU0 drops slightly to 42.5%, GPU1 rises to 52.5% (recipient), CPU2 holds 5%.
+    const double cap0_w2 = 0.425 * static_cast<double>(kElems) / kStep;
+    const double cap1_w2 = 0.525 * static_cast<double>(kElems) / kStep;
+    std::size_t cur_it = 5;
+    std::size_t win_start = 5;
+    while (rt.timing_report().balance.size() < 2 && cur_it < 30) {
+        const double w = static_cast<double>(cur_it + 1 - win_start);
+        rt.set_simulated_times({
+            w * static_cast<double>(p1[0].element_count) / cap0_w2,
+            w * static_cast<double>(p1[1].element_count) / cap1_w2,
+            w * static_cast<double>(p1[2].element_count) / cap2_w1,
+        });
+        rt.execute(step);
+        ++cur_it;
+    }
+    assert(rt.timing_report().balance.size() == 2);
+    assert(rt.timing_report().balance[1].applied);
+    const auto p2 = rt.partitions();
+    win_start = cur_it;
+
+    // Check 3: CPU2 (5%) drifts 1.6x slower (0.032 s/it); GPU0 (42.5%) stays linear (0.020 s/it);
+    // GPU1 (recipient, 52.5%) spikes super-linearly to 0.033 s/it (strict bottleneck).
+    while (rt.timing_report().balance.size() < 3 && cur_it < 60) {
+        const double w = static_cast<double>(cur_it + 1 - win_start);
+        rt.set_simulated_times({
+            w * static_cast<double>(p2[0].element_count) / cap0_w2,
+            w * 0.033,
+            w * static_cast<double>(p2[2].element_count) / (cap2_w1 / 1.6),
+        });
+        rt.execute(step);
+        ++cur_it;
+    }
+    rt.stop_timing();
+
+    const auto report = rt.timing_report();
+    assert(report.balance.size() == 3);
+    assert(report.balance[2].applied);
+    assert(report.balance[2].reason.find("rollback") != std::string::npos);
+    assert(report.balance[2].elements_after == rt.timing_report().balance[1].elements_before);
+    assert_vector_equal_across_ranks(report.balance[2].elements_after, rt.communicator());
+
+    int rank = 0;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    if (rank == 0) {
+        std::cout << "  [rollback_gamma_hetero] OK (reason=" << report.balance[2].reason << ")\n";
+    }
+}
+
+void test_hold_release_preserves_sibling_secant_damping(int argc, char** argv) {
+    // 3-partition check:
+    //   Check 1: dev 0 shrinks (0.333 -> 0.20), dev 1 grows (0.333 -> 0.45), dev 2 grows (0.333 -> 0.35).
+    //   Check 2: dev 0 slows slightly despite shrink -> elasticity freezes once (hold_streak: 0 -> 1).
+    //   Check 3: dev 0 releases its non-pinned hold on the same check that dev 1 overshoots
+    //            across s_cur (ds_1 > 0, s_hat_now < s_cur). Hold release MUST preserve dev 1's
+    //            Secant Damping instead of overwriting adaptive_adj_shares_ with unperturbed_s_hat.
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    rt.set_simulated_devices_count(3);
+
+    constexpr std::size_t kElems = 131072;
+    rt.set_partition({kElems, 1, sizeof(float), 256});
+    auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::adaptive;
+    policy.warmup = 5;
+    policy.total_iterations = 500;
+
+    auto step = rt.step("adaptive_hold_release_secant")
+                    .with_balance(policy)
+                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                    .build();
+
+    rt.start_timing();
+    // Check 1 (it=5, W=5): throughputs proportional to 0.20 : 0.45 : 0.35.
+    rt.set_simulated_times({5.0 / 0.20, 5.0 / 0.45, 5.0 / 0.35});
+    for (int it = 1; it <= 5; ++it) rt.execute(step);
+    const auto p1 = rt.partitions();
+    const double s1_dev1 = static_cast<double>(p1[1].element_count) / static_cast<double>(kElems);
+
+    // Check 2: dev 0 slows slightly (25.0 -> 28.0 per-iter, non-pinned) -> elasticity freezes once.
+    std::size_t cur_it = 5;
+    std::size_t win_start = 5;
+    while (rt.timing_report().balance.size() < 2 && cur_it < 40) {
+        const double w = static_cast<double>(cur_it + 1 - win_start);
+        rt.set_simulated_times({w * 28.0, w * (1.0 / 0.45), w * (1.0 / 0.35)});
+        rt.execute(step);
+        ++cur_it;
+    }
+    assert(rt.timing_report().balance.size() == 2);
+    assert(!rt.timing_report().balance[1].applied);
+    assert(rt.timing_report().balance[1].reason.find("elasticity froze dev 0") != std::string::npos);
+
+    // Check 3: dev 0 still slows (non-pinned hold releases), while dev 1 collapses to target ~0.25
+    // (overshooting below s_cur ~0.45 after growing from 0.333 -> 0.45 => Secant Damping!).
+    // Throughputs: dev 0 = 0.15, dev 1 = 0.25, dev 2 = 0.60 (unperturbed s_hat_1 = 0.25).
+    win_start = cur_it;
+    while (rt.timing_report().balance.size() < 3 && cur_it < 100) {
+        const double w = static_cast<double>(cur_it + 1 - win_start);
+        rt.set_simulated_times({
+            w * 28.0,
+            w * (static_cast<double>(p1[1].element_count) / (0.25 * kElems)),
+            w * (static_cast<double>(p1[2].element_count) / (0.60 * kElems)),
+        });
+        rt.execute(step);
+        ++cur_it;
+    }
+    rt.stop_timing();
+
+    const auto rep = rt.timing_report();
+    assert(rep.balance.size() == 3);
+    assert(rep.balance[2].reason.find("secant beta=") != std::string::npos);
+    const double s2_dev1 =
+        static_cast<double>(rep.balance[2].elements_after[1]) / static_cast<double>(kElems);
+    // Undamped s_hat_1 would drop near 0.25; secant-damped must stay strictly above 0.30.
+    assert(s2_dev1 > 0.30 && s2_dev1 < s1_dev1);
+    assert_vector_equal_across_ranks(rep.balance[2].elements_after, rt.communicator());
+
+    int rank = 0;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    if (rank == 0) {
+        std::cout << "  [hold_release_preserves_secant] OK (reason=" << rep.balance[2].reason
+                  << " dev1_share=" << s2_dev1 << ")\n";
+    }
+}
+
+void test_interior_partition_pruning_credits_own_exposed_halo(int argc, char** argv) {
+    // 3-partition topology (GPU0 | CPU0 | GPU1) under HaloSync::overlap.
+    // GPU0 and GPU1 have 0.0 exposed halo; interior CPU0 carries 4.0 ms/it of its own
+    // exposed halo while offering only 2.22 ms/it equilibrium compute gain (0.45 / 0.10 / 0.45).
+    // Pruning CPU0 eliminates CPU0's own exposed halo (4.0 ms/it > 2.22 ms/it), so CPU0 MUST be pruned.
+    constexpr std::size_t kElems = 49152;
+    constexpr std::size_t kHaloWidth = 256;
+    constexpr double kStepSec = 0.020;
+
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    rt.set_simulated_devices_count(3);
+    rt.set_partition({kElems, 1, sizeof(float), 1});
+    auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::adaptive;
+    policy.warmup = 5;
+    policy.total_iterations = 200;
+
+    auto step = rt.step("adaptive_interior_own_halo")
+                    .with_balance(policy)
+                    .with_halo_sync(harmony::HaloSync::overlap)
+                    .with_halo_exchange({kHaloWidth, {field}})
+                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                    .build();
+
+    const double cap0 = 0.45 * static_cast<double>(kElems) / kStepSec;
+    const double cap1 = 0.10 * static_cast<double>(kElems) / kStepSec;
+    const double cap2 = 0.45 * static_cast<double>(kElems) / kStepSec;
+    const auto p0 = rt.partitions();
+
+    rt.start_timing();
+    rt.set_simulated_times({
+        5.0 * static_cast<double>(p0[0].element_count) / cap0,
+        5.0 * static_cast<double>(p0[1].element_count) / cap1,
+        5.0 * static_cast<double>(p0[2].element_count) / cap2,
+    });
+    rt.set_simulated_halo_times({0.0, 0.020, 0.0});
+    for (int it = 1; it <= 5; ++it) rt.execute(step);
+    rt.stop_timing();
+
+    const auto report = rt.timing_report();
+    assert(report.balance.size() == 1);
+    assert(report.balance[0].applied);
+    assert(report.balance[0].elements_after[1] == 0);
+    assert(report.balance[0].reason.find("pruned dev 1") != std::string::npos);
+    assert(report.balance[0].elements_after[0] + report.balance[0].elements_after[2] == kElems);
+    assert_vector_equal_across_ranks(report.balance[0].elements_after, rt.communicator());
+
+    int rank = 0;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    if (rank == 0) {
+        std::cout << "  [interior_own_exposed_halo] OK (reason=" << report.balance[0].reason << ")\n";
+    }
+}
+
+void test_pinned_wavefront_under_50pct_shrink_stays_frozen(int argc, char** argv) {
+    // A pinned wavefront shrinks by ~33% (50% -> 33.3%, strictly < 50% shrink) with its
+    // execution duration completely unchanged at 0.040 s/it (E~ == 0.0).
+    // Even without the legacy 0.5 / 0.9 magic thresholds, it MUST stay frozen on Check 3.
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    rt.set_simulated_devices_count(2);
+
+    constexpr std::size_t kElems = 131072;
+    rt.set_partition({kElems, 1, sizeof(float), 256});
+    auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::adaptive;
+    policy.warmup = 5;
+    policy.total_iterations = 200;
+
+    auto step = rt.step("adaptive_pinned_wavefront_33pct")
+                    .with_balance(policy)
+                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                    .build();
+
+    rt.start_timing();
+    // Check 1 (it=5, W=5): 50/50 -> 33.3/66.7 (~33% shrink on dev 0).
+    rt.set_simulated_times({5.0 * 0.040, 5.0 * 0.020});
+    for (int it = 1; it <= 5; ++it) rt.execute(step);
+    const auto p1 = rt.partitions();
+    assert(p1[0].element_count > 40000 && p1[0].element_count < 47000); // ~33% shrink from 65536
+
+    // Check 2: dev 0 pinned at exact 0.040 s/it -> freezes (hold_streak: 0 -> 1).
+    std::size_t cur_it = 5;
+    std::size_t win_start = 5;
+    while (rt.timing_report().balance.size() < 2 && cur_it < 40) {
+        const double w = static_cast<double>(cur_it + 1 - win_start);
+        rt.set_simulated_times({w * 0.040, w * 0.020});
+        rt.execute(step);
+        ++cur_it;
+    }
+    assert(rt.timing_report().balance.size() == 2);
+    assert(!rt.timing_report().balance[1].applied);
+    assert(rt.timing_report().balance[1].reason.find("elasticity froze dev 0") != std::string::npos);
+
+    // Check 3: dev 0 STILL pinned at exact 0.040 s/it -> MUST remain frozen!
+    win_start = cur_it;
+    while (rt.timing_report().balance.size() < 3 && cur_it < 100) {
+        const double w = static_cast<double>(cur_it + 1 - win_start);
+        rt.set_simulated_times({w * 0.040, w * 0.020});
+        rt.execute(step);
+        ++cur_it;
+    }
+    rt.stop_timing();
+
+    const auto rep = rt.timing_report();
+    assert(rep.balance.size() == 3);
+    assert(!rep.balance[2].applied);
+    assert(rep.balance[2].elements_after[0] == p1[0].element_count);
+    assert(rep.balance[2].reason.find("elasticity froze dev 0") != std::string::npos);
+    assert_vector_equal_across_ranks(rep.balance[2].elements_after, rt.communicator());
+
+    int rank = 0;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    if (rank == 0) {
+        std::cout << "  [pinned_wavefront_33pct] OK (dev0=" << p1[0].element_count
+                  << " reason=" << rep.balance[2].reason << ")\n";
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -3982,6 +4365,11 @@ int main(int argc, char** argv) {
     test_noise_tolerant_superlinear_rollback(argc, argv);
     test_peer_speedup_does_not_freeze_linear_cpu_elasticity(argc, argv);
     test_adaptive_auto_execution_report_aligns_with_decisions(argc, argv);
+    test_rollback_2w_cooldown_blocks_doubled_check_and_expires(argc, argv);
+    test_rollback_gamma_capacity_weighted_heterogeneous(argc, argv);
+    test_hold_release_preserves_sibling_secant_damping(argc, argv);
+    test_interior_partition_pruning_credits_own_exposed_halo(argc, argv);
+    test_pinned_wavefront_under_50pct_shrink_stays_frozen(argc, argv);
 
     if (rank == 0) {
         std::cout << "[PASS] test_adaptive_balance\n";
