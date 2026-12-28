@@ -553,7 +553,7 @@ void test_marginal_elasticity_guard_damps_weak_elasticity(int argc, char** argv)
     for (int it = 1; it <= 5; ++it) rt.execute(step);
 
     // Check 2 (it=10, W=5): time on device 0 drops from 0.040 -> 0.025 s/it after an ~87.5% shrink
-    // -> normalized E_tilde_0 ~= 0.14 (weak elasticity).
+    // -> normalized E_tilde_0 ~= 0.43 (weak elasticity under alpha = 1.0).
     // Share-space clamping must damp the shrink severely rather than dropping dev 0 to ~256.
     rt.set_simulated_times({0.125, 0.020, 0.020, 0.020});
     for (int it = 6; it <= 10; ++it) rt.execute(step);
@@ -568,7 +568,7 @@ void test_marginal_elasticity_guard_damps_weak_elasticity(int argc, char** argv)
     assert(report.balance[1].applied);
     const std::size_t dev0_after_second = report.balance[1].elements_after[0];
     assert(dev0_after_second < dev0_after_first);  // damped, not frozen
-    assert(dev0_after_second > 1500);              // strongly protected vs unclamped ~256
+    assert(dev0_after_second > 1000);              // strongly protected vs unclamped ~256
     assert(report.balance[1].reason.find("elasticity damped") != std::string::npos);
 
     std::size_t total = 0;
@@ -621,7 +621,7 @@ void test_marginal_elasticity_guard_preserves_granularity_alignment(int argc, ch
     assert(report.balance[1].applied);
     const std::size_t dev0_after_second = report.balance[1].elements_after[0];
     assert(dev0_after_second < dev0_after_first);
-    assert(dev0_after_second > 1500);
+    assert(dev0_after_second > 1000);
     assert(dev0_after_second % kGran == 0);
     assert(report.balance[1].reason.find("elasticity damped") != std::string::npos);
 
@@ -780,10 +780,10 @@ void test_elasticity_halo_clamp_reports_froze_when_full_count_kept(int argc, cha
     const auto after_1 = rt.partitions();
     assert(after_1[1].element_count == kHalo);
 
-    // Check 2 (it=10, W=5): dev 1 shrunk ~93.3% (1620 -> 108); time drops ~16.8%
-    // (0.058 -> 0.0482 s/it -> E_1 ~= 0.18 < 0.20, lambda * 108 ~= 19 -> allowed_drop=18),
+    // Check 2 (it=10, W=5): dev 1 shrunk ~93.3% (1620 -> 108) with genuine inelastic response
+    // (0.058 -> 0.058 s/it -> E~ = 0.0, lambda = 0.0 under alpha = max(1.0, raw_alpha)),
     // while dev 0 gets 100x faster so dev 1 is proposed for pruning to 0.
-    rt.set_simulated_times({0.0001, 0.241});
+    rt.set_simulated_times({0.0001, 0.290});
     for (int it = 6; it <= 10; ++it) rt.execute(step);
     rt.stop_timing();
 
@@ -2712,29 +2712,31 @@ void test_sensitivity_secant_precedes_elasticity_and_protects_clamped_renorm(int
         for (int it = 1; it <= 5; ++it) rt.execute(step);
         const auto p1 = rt.partitions();
 
-        // Check 2 (it=10, W=5): dev 0 grows further (0.50 -> ~0.55), dev 1 shrinks with partial
-        // elasticity clamp under capacity-weighted alpha=0.8789 (t_tilde ~= 0.0489 < 0.0533,
-        // E~ ~= 0.32 -> lambda ~= 0.32), dev 2 holds constant reference rate.
+        // Check 2 (it=10, W=5): dev 0 grows further (0.50 -> ~0.56), dev 1 shrinks with partial
+        // elasticity clamp under alpha=1.0 (0.0533 -> 0.043, E~ ~= 0.78), dev 2 sets the Check 2
+        // bottleneck at 0.045 so Check 3 can keep dev 0 as the bottleneck (0.0445) while dev 1
+        // freezes genuinely inelastic (0.0435 > 0.043) with no rollback.
         const double s1_0 = static_cast<double>(p1[0].element_count) / static_cast<double>(kElems);
         const double s1_2 = static_cast<double>(p1[2].element_count) / static_cast<double>(kElems);
         rt.set_simulated_times({
             5.0 * (0.160 / 0.60) * 0.25 * s1_0,
-            5.0 * 0.043, // partial drop under alpha=0.8789 -> partial elasticity clamp
-            5.0 * 0.160 * s1_2,
+            5.0 * 0.043, // partial drop under alpha=1.0 -> partial elasticity clamp
+            5.0 * 0.180 * s1_2,
         });
         for (int it = 6; it <= 10; ++it) rt.execute(step);
         const auto p2 = rt.partitions();
 
         // Check 3 (it=15, W=5): Check 2 applied and updated history (|step_move| > 2*quantum);
-        // dev 0 overshoots downward (ds>0, s_hat_0 < s_cur_0 -> Secant, bottleneck 0.042 <= 0.043
-        // so no rollback), dev 1 hits full Elasticity freeze (lambda=0 at p2[1], E~ ~= -8.32),
-        // dev 2 hits Secant while growing so withheld (~0.080) >> total_grow_room (~0.011).
+        // dev 0 overshoots downward (ds>0, s_hat_0 < s_cur_0 -> Secant, bottleneck 0.0445 <= 0.045
+        // so no rollback), dev 1 hits full Elasticity freeze (lambda=0 at p2[1], genuine inelastic
+        // 0.0435 > 0.043 under alpha = 1.0 without triggering rollback), dev 2 hits Secant while
+        // growing so withheld (~0.093) >> total_grow_room (~0.035).
         // Check 3 is applied, exercising protected clamped renormalization; clamped dev 1 MUST
         // retain at least its clamped share (within 1 cut unit = 256).
         rt.set_simulated_times({
-            5.0 * 0.042, // slower than Check 2 -> Secant overshoot, bottleneck without rollback
-            5.0 * 0.035, // weak drop vs Check 2 under alpha~=0.59 -> lambda=0 freeze, withheld >> grow_room
-            5.0 * 0.010, // faster -> grows under Secant damping
+            5.0 * 0.0445, // slower than Check 2 -> Secant overshoot, bottleneck <= 0.045 (no rollback)
+            5.0 * 0.0435, // genuine inelastic freeze (0.0435 > 0.043, E~<0) under alpha=1.0, <= 0.045
+            5.0 * 0.010,  // faster -> grows under Secant damping
         });
         for (int it = 11; it <= 15; ++it) rt.execute(step);
         rt.stop_timing();
@@ -3551,6 +3553,148 @@ void test_noise_tolerant_superlinear_rollback(int argc, char** argv) {
     }
 }
 
+void test_peer_speedup_does_not_freeze_linear_cpu_elasticity(int argc, char** argv) {
+    int rank = 0;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+
+    // Part A: Peer GPU speedup (1.5x) while CPU shrinks -15% linearly (modeling T4 ocean/cardiac
+    // @20 -> @30). Clamping reference stiffness alpha >= 1.0 prevents raw_alpha < 1.0 from
+    // fabricating negative E~ and freezing the linearly scaling CPU.
+    {
+        auto rt = harmony::Runtime::create(argc, argv);
+        rt.set_verbose(false);
+        rt.set_simulated_devices_count(2);
+
+        constexpr std::size_t kElems = 131072;
+        rt.set_partition({kElems, 1, sizeof(float), 256});
+        auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                      nullptr, harmony::RedistributionDependency::proportional});
+
+        harmony::AutoBalancePolicy policy;
+        policy.mode = harmony::BalanceMode::adaptive;
+        policy.warmup = 5;
+        policy.total_iterations = 500;
+
+        auto step = rt.step("peer_speedup_linear_cpu")
+                        .with_balance(policy)
+                        .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                        .build();
+
+        const double cap_gpu_w1 = 0.575e6;
+        const double cap_gpu_w2 = 1.5 * cap_gpu_w1; // 1.5x peer GPU speedup -> raw_alpha = 0.67
+        const double cap_cpu = 0.425e6;             // constant linear CPU capacity
+
+        rt.start_timing();
+        // Check 1 (it=5, W=5): 50/50 -> ~57.5/42.5 (dev 1 shrinks ~-15%).
+        rt.set_simulated_times({5.0 * 65536.0 / cap_gpu_w1, 5.0 * 65536.0 / cap_cpu});
+        for (int it = 1; it <= 5; ++it) rt.execute(step);
+        const auto p1 = rt.partitions();
+        assert(p1[1].element_count > 54000 && p1[1].element_count < 57000);
+
+        // Check 2: peer GPU speeds up 1.5x while CPU remains 100% linear (E~ = 1.00).
+        std::size_t cur_it = 5;
+        while (rt.timing_report().balance.size() < 2 && cur_it < 40) {
+            const double w = static_cast<double>(cur_it + 1 - 5);
+            rt.set_simulated_times({
+                w * static_cast<double>(p1[0].element_count) / cap_gpu_w2,
+                w * static_cast<double>(p1[1].element_count) / cap_cpu,
+            });
+            rt.execute(step);
+            ++cur_it;
+        }
+        rt.stop_timing();
+
+        const auto rep = rt.timing_report();
+        assert(rep.balance.size() == 2);
+        if (rank == 0) {
+            std::cout << "  [peer_speedup_part_a] applied=" << rep.balance[1].applied
+                      << " reason='" << rep.balance[1].reason
+                      << "' cpu_elems=" << rep.balance[1].elements_after[1] << "\n";
+        }
+        assert(rep.balance[1].reason.find("elasticity froze") == std::string::npos);
+        assert(rep.balance[1].reason.find("elasticity") == std::string::npos);
+        assert(rep.balance[1].applied);
+        const std::size_t expected_cpu =
+            static_cast<std::size_t>(std::llround((cap_cpu / (cap_gpu_w2 + cap_cpu)) * kElems));
+        const std::size_t got_cpu = rep.balance[1].elements_after[1];
+        assert((got_cpu > expected_cpu ? got_cpu - expected_cpu : expected_cpu - got_cpu) <= 512);
+        assert_vector_equal_across_ranks(rep.balance[1].elements_after, rt.communicator());
+    }
+
+    // Part B: Non-pinned freeze after a moderate shrink (50% -> 30%) freezes once on Check 2
+    // (hold_streak: 0 -> 1) and MUST release and apply immediately on Check 3 (never freezing
+    // twice consecutively against the stale held baseline).
+    {
+        auto rt = harmony::Runtime::create(argc, argv);
+        rt.set_verbose(false);
+        rt.set_simulated_devices_count(2);
+
+        constexpr std::size_t kElems = 131072;
+        rt.set_partition({kElems, 1, sizeof(float), 256});
+        auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                      nullptr, harmony::RedistributionDependency::proportional});
+
+        harmony::AutoBalancePolicy policy;
+        policy.mode = harmony::BalanceMode::adaptive;
+        policy.warmup = 5;
+        policy.total_iterations = 1000;
+
+        auto step = rt.step("non_pinned_single_freeze_release")
+                        .with_balance(policy)
+                        .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                        .build();
+
+        rt.start_timing();
+        // Check 1 (it=5, W=5): 50/50 -> ~70/30 (moderate non-pinned shrink on dev 1).
+        rt.set_simulated_times({5.0 * 0.015, 5.0 * 0.035});
+        for (int it = 1; it <= 5; ++it) rt.execute(step);
+        const auto p1 = rt.partitions();
+
+        // Check 2: transient/throttled dev 1 slows slightly (0.035 -> 0.040) despite shrink ->
+        // freezes once to verify against wavefront cliff.
+        std::size_t cur_it = 5;
+        std::size_t win_start_it = 5;
+        while (rt.timing_report().balance.size() < 2 && cur_it < 40) {
+            const double w = static_cast<double>(cur_it + 1 - win_start_it);
+            rt.set_simulated_times({w * 0.015, w * 0.040});
+            rt.execute(step);
+            ++cur_it;
+        }
+        assert(rt.timing_report().balance.size() == 2);
+        assert(!rt.timing_report().balance[1].applied);
+        assert(rt.timing_report().balance[1].reason.find("elasticity froze dev 1") !=
+               std::string::npos);
+
+        // Check 3 (the very next check!): must release stale non-pinned freeze and apply
+        // immediately rather than freezing a second time.
+        win_start_it = cur_it;
+        while (rt.timing_report().balance.size() < 3 && cur_it < 100) {
+            const double w = static_cast<double>(cur_it + 1 - win_start_it);
+            rt.set_simulated_times({w * 0.015, w * 0.040});
+            rt.execute(step);
+            ++cur_it;
+        }
+        rt.stop_timing();
+
+        const auto rep = rt.timing_report();
+        assert(rep.balance.size() == 3);
+        if (rank == 0) {
+            std::cout << "  [peer_speedup_part_b] check3_applied=" << rep.balance[2].applied
+                      << " reason='" << rep.balance[2].reason
+                      << "' cpu_elems=" << rep.balance[2].elements_after[1]
+                      << " (prev=" << p1[1].element_count << ")\n";
+        }
+        assert(rep.balance[2].reason.find("elasticity froze") == std::string::npos);
+        assert(rep.balance[2].applied);
+        assert(rep.balance[2].elements_after[1] < p1[1].element_count);
+        assert_vector_equal_across_ranks(rep.balance[2].elements_after, rt.communicator());
+    }
+
+    if (rank == 0) {
+        std::cout << "  [peer_speedup_elasticity] OK\n";
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -3604,6 +3748,7 @@ int main(int argc, char** argv) {
     test_prompt_post_warmup_payback_check(argc, argv);
     test_stationary_micro_migration_jitter_suppression(argc, argv);
     test_noise_tolerant_superlinear_rollback(argc, argv);
+    test_peer_speedup_does_not_freeze_linear_cpu_elasticity(argc, argv);
 
     if (rank == 0) {
         std::cout << "[PASS] test_adaptive_balance\n";

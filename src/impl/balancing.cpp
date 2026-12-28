@@ -1519,11 +1519,15 @@ ShareSensitivityResult apply_share_space_sensitivity(
                     sum_cap_now += s_cur[j] / t_now[j];
                 }
             }
-            const double alpha =
+            const double raw_alpha =
                 (sum_cap_prev > 0.0 && sum_cap_now > 0.0 &&
                  std::isfinite(sum_cap_prev / sum_cap_now))
                     ? (sum_cap_prev / sum_cap_now)
                     : 1.0;
+            // Only normalize global stiffening (alpha >= 1.0, mirroring rollback gamma >= 1.0)
+            // so peer GPU clock boost / speedup (raw_alpha < 1.0) never inflates t_tilde_now
+            // and freezes a linearly scaling CPU.
+            const double alpha = (std::isfinite(raw_alpha) && raw_alpha >= 1.0) ? raw_alpha : 1.0;
             const double t_tilde_now = (alpha > 0.0) ? (t_now[i] / alpha) : t_now[i];
             const double rel_ds = ds / s_prev[i]; // strictly < 0
             const double rel_dt = (t_tilde_now - t_prev[i]) / t_prev[i];
@@ -1735,12 +1739,18 @@ bool Runtime::Impl::propose_adaptive_division(std::vector<DevicePartition>& new_
         adaptive_s_cur_, unperturbed_s_hat, normalized_tau,
         adaptive_prev_applied_shares_, adaptive_prev_capacity_shares_, adaptive_prev_tau_shares_,
         quantum_share, adaptive_adj_shares_, adaptive_sens_clamped_);
+    std::string sens_note = sens.note;
+    bool sens_elasticity_clamped = sens.elasticity_clamped;
     if (sens.elasticity_clamped) {
         if (adaptive_elasticity_hold_streak_ == 0 || sens.pinned_wavefront) {
             hold_sensitivity_history = true;
         } else {
-            // Release stale non-pinned freeze after one held verification window so transient
-            // noise or moderate CPU thermal drift never locks partitions permanently.
+            // Release stale non-pinned freeze on the very next check after one held verification
+            // window so transient noise or moderate CPU thermal drift never freezes twice in a row.
+            std::fill(adaptive_sens_clamped_.begin(), adaptive_sens_clamped_.end(), 0);
+            adaptive_adj_shares_.assign(unperturbed_s_hat.begin(), unperturbed_s_hat.end());
+            sens_elasticity_clamped = false;
+            sens_note = "beta=1.00";
             hold_sensitivity_history = false;
         }
     } else {
@@ -2026,13 +2036,13 @@ bool Runtime::Impl::propose_adaptive_division(std::vector<DevicePartition>& new_
                              record.iteration_seconds_before, record.iteration_seconds_after,
                              &effective_capacities);
 
-    proposal_note = sens.note;
+    proposal_note = sens_note;
 
     if (detail::same_partition_layout(partitions_, new_parts)) {
         current_loads_ = loads_from_partitions(partitions_);
         record.iteration_seconds_after = record.iteration_seconds_before;
-        if (sens.elasticity_clamped) {
-            record.reason = sens.note;
+        if (sens_elasticity_clamped) {
+            record.reason = sens_note;
         } else {
             record.reason = "proposed division equals the current one (" + proposal_note + ")";
         }
