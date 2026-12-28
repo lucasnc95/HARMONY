@@ -1851,6 +1851,27 @@ bool Runtime::Impl::propose_adaptive_division(std::vector<DevicePartition>& new_
                     (halo_sync == HaloSync::overlap && adaptive_has_halo_telemetry_);
                 const double inv_win_n = 1.0 / win_n;
 
+                // Evaluate equilibrium compute gain against undamped capacity shares
+                // among active partitions so transient Secant/Elasticity damping never
+                // makes 0% pruning appear faster than keeping a profitable device.
+                adaptive_eq_shares_.assign(n, 0.0);
+                double eq_sum = 0.0;
+                for (std::size_t i = 0; i < n; ++i) {
+                    if (adaptive_work_shares_[i] > 0.0 &&
+                        i < unperturbed_s_hat.size() &&
+                        std::isfinite(unperturbed_s_hat[i]) &&
+                        unperturbed_s_hat[i] > 0.0) {
+                        adaptive_eq_shares_[i] = unperturbed_s_hat[i];
+                        eq_sum += unperturbed_s_hat[i];
+                    }
+                }
+                if (eq_sum > 0.0) {
+                    for (double& s : adaptive_eq_shares_) s /= eq_sum;
+                } else {
+                    adaptive_eq_shares_.assign(adaptive_work_shares_.begin(),
+                                               adaptive_work_shares_.end());
+                }
+
                 auto find_left_active = [&](std::size_t pos) -> int {
                     for (std::size_t j = pos; j > 0; --j) {
                         if (adaptive_work_shares_[j - 1] > 0.0) {
@@ -1898,6 +1919,13 @@ bool Runtime::Impl::propose_adaptive_division(std::vector<DevicePartition>& new_
                     fill_cumulative_from_shares_adaptive(adaptive_work_shares_, adaptive_kept_loads_);
                     fill_partitions_from_loads(adaptive_kept_loads_, adaptive_kept_parts_,
                                                /*allow_empty=*/pruned_any);
+                    const bool sub_halo =
+                        (max_halo_elems > 0 &&
+                         ((total_elems > 0 &&
+                           adaptive_work_shares_[idx] * static_cast<double>(total_elems) <
+                               static_cast<double>(max_halo_elems)) ||
+                          (adaptive_kept_parts_.size() == n &&
+                           adaptive_kept_parts_[idx].element_count < max_halo_elems)));
 
                     adaptive_pruned_shares_.assign(adaptive_work_shares_.begin(),
                                                    adaptive_work_shares_.end());
@@ -1907,32 +1935,51 @@ bool Runtime::Impl::propose_adaptive_division(std::vector<DevicePartition>& new_
                     if (rem_sum <= 0.0) continue;
                     for (double& s : adaptive_pruned_shares_) s /= rem_sum;
 
-                    fill_cumulative_from_shares_adaptive(adaptive_pruned_shares_, adaptive_pruned_loads_);
-                    fill_partitions_from_loads(adaptive_pruned_loads_, adaptive_pruned_parts_,
-                                               /*allow_empty=*/true);
+                    adaptive_eq_pruned_shares_.assign(adaptive_eq_shares_.begin(),
+                                                      adaptive_eq_shares_.end());
+                    adaptive_eq_pruned_shares_[idx] = 0.0;
+                    double eq_rem_sum = 0.0;
+                    for (double s : adaptive_eq_pruned_shares_) eq_rem_sum += s;
+                    if (eq_rem_sum <= 0.0 && !sub_halo) continue;
 
-                    double t_now = 0.0;
-                    double t_kept = 0.0;
-                    double t_pruned = 0.0;
-                    estimate_iteration_times(times, partitions_, adaptive_kept_parts_, record.window_iterations,
-                                             t_now, t_kept, &effective_capacities);
-                    estimate_iteration_times(times, partitions_, adaptive_pruned_parts_, record.window_iterations,
-                                             t_now, t_pruned, &effective_capacities);
-                    const double compute_gain = std::max(0.0, t_pruned - t_kept);
+                    double compute_gain = 0.0;
+                    if (eq_rem_sum > 0.0) {
+                        for (double& s : adaptive_eq_pruned_shares_) s /= eq_rem_sum;
+                        fill_cumulative_from_shares_adaptive(adaptive_eq_shares_,
+                                                             adaptive_kept_loads_);
+                        fill_partitions_from_loads(adaptive_kept_loads_, adaptive_kept_parts_,
+                                                   /*allow_empty=*/true);
+                        fill_cumulative_from_shares_adaptive(adaptive_eq_pruned_shares_,
+                                                             adaptive_pruned_loads_);
+                        fill_partitions_from_loads(adaptive_pruned_loads_, adaptive_pruned_parts_,
+                                                   /*allow_empty=*/true);
+
+                        double t_now = 0.0;
+                        double t_kept = 0.0;
+                        double t_pruned = 0.0;
+                        estimate_iteration_times(times, partitions_, adaptive_kept_parts_,
+                                                 record.window_iterations, t_now, t_kept,
+                                                 &effective_capacities);
+                        estimate_iteration_times(times, partitions_, adaptive_pruned_parts_,
+                                                 record.window_iterations, t_now, t_pruned,
+                                                 &effective_capacities);
+                        compute_gain = std::max(0.0, t_pruned - t_kept);
+                    }
 
                     double boundary_tax = kAdaptiveHaloFreeLaunchOverheadSeconds;
                     if (halo_bytes_per_boundary > 0) {
                         const int left_idx = find_left_active(idx);
                         const int right_idx = find_right_active(idx);
                         if (use_exposed_halo) {
+                            // Endpoint pruning eliminates the sole surviving neighbor's incident
+                            // boundary; interior pruning merges left <-> idx <-> right into
+                            // left <-> right, so surviving neighbor halos are NOT saved overhead.
                             double exposed_tax = 0.0;
-                            if (left_idx >= 0) {
-                                const int deg = std::max(1, active_boundary_degree(left_idx));
-                                exposed_tax += exposed_halo_per_iter(left_idx) / static_cast<double>(deg);
-                            }
-                            if (right_idx >= 0) {
-                                const int deg = std::max(1, active_boundary_degree(right_idx));
-                                exposed_tax += exposed_halo_per_iter(right_idx) / static_cast<double>(deg);
+                            if ((left_idx >= 0) != (right_idx >= 0)) {
+                                const int neighbor = (left_idx >= 0) ? left_idx : right_idx;
+                                const int deg = std::max(1, active_boundary_degree(neighbor));
+                                exposed_tax =
+                                    exposed_halo_per_iter(neighbor) / static_cast<double>(deg);
                             }
                             boundary_tax = std::max(kAdaptiveHaloFreeLaunchOverheadSeconds, exposed_tax);
                         } else {
@@ -1948,17 +1995,15 @@ bool Runtime::Impl::propose_adaptive_division(std::vector<DevicePartition>& new_
                         }
                     }
 
-                    const bool sub_halo =
-                        (max_halo_elems > 0 &&
-                         ((total_elems > 0 &&
-                           adaptive_work_shares_[idx] * static_cast<double>(total_elems) <
-                               static_cast<double>(max_halo_elems)) ||
-                          (adaptive_kept_parts_.size() == n &&
-                           adaptive_kept_parts_[idx].element_count < max_halo_elems)));
                     const bool clamped_by_elasticity =
                         (idx < adaptive_sens_clamped_.size() && adaptive_sens_clamped_[idx] != 0);
                     if (sub_halo || (!clamped_by_elasticity && boundary_tax > compute_gain)) {
                         adaptive_work_shares_.swap(adaptive_pruned_shares_);
+                        if (eq_rem_sum > 0.0) {
+                            adaptive_eq_shares_.swap(adaptive_eq_pruned_shares_);
+                        } else {
+                            adaptive_eq_shares_[idx] = 0.0;
+                        }
                         pruned_any = true;
                         --active_count;
                     }

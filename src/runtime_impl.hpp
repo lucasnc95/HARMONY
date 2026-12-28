@@ -573,6 +573,8 @@ private:
     std::vector<double> adaptive_adj_shares_;
     std::vector<double> adaptive_work_shares_;
     std::vector<double> adaptive_pruned_shares_;
+    std::vector<double> adaptive_eq_shares_;
+    std::vector<double> adaptive_eq_pruned_shares_;
     std::vector<float> adaptive_proposed_loads_;
     std::vector<float> adaptive_kept_loads_;
     std::vector<float> adaptive_pruned_loads_;

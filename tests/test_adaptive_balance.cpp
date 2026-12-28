@@ -3124,6 +3124,165 @@ void test_linear_heterogeneous_post_warmup_full_gain_and_non_sticky_freeze(int a
     }
 }
 
+void test_pruning_uses_undamped_equilibrium_shares(int argc, char** argv) {
+    // A 12%-equilibrium slow CPU temporarily held at ~14.3% by overshoot Secant Damping
+    // (modeling cardiac @50): at the damped intermediate share t_damped_kept > t_pruned,
+    // so evaluating pruning on damped shares falsely yields compute_gain = 0 and prunes
+    // the CPU. Evaluating pruning against undamped equilibrium shares (0.88, 0.12) sees
+    // compute_gain = 2.73 ms/it >> 5 us/it boundary tax, so the CPU MUST be retained.
+    constexpr std::size_t kElems = 65536;
+    constexpr std::size_t kHaloWidth = 256;
+    constexpr double kStepSec = 0.020;
+
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    rt.set_simulated_devices_count(2);
+    rt.set_partition({kElems, 1, sizeof(float), 1});
+    auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::adaptive;
+    policy.warmup = 5;
+    policy.total_iterations = 400;
+
+    auto step = rt.step("adaptive_eq_pruning_baseline")
+                    .with_balance(policy)
+                    .with_halo_sync(harmony::HaloSync::overlap)
+                    .with_halo_exchange({kHaloWidth, {field}})
+                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                    .build();
+
+    auto set_target_share = [&](int win_iters, double s1, double step_sec) {
+        const auto p = rt.partitions();
+        const double cap0 = (1.0 - s1) * static_cast<double>(kElems) / step_sec;
+        const double cap1 = s1 * static_cast<double>(kElems) / step_sec;
+        rt.set_simulated_times({
+            static_cast<double>(win_iters) * static_cast<double>(p[0].element_count) / cap0,
+            static_cast<double>(win_iters) * static_cast<double>(p[1].element_count) / cap1,
+        });
+        rt.set_simulated_halo_times({0.0, 0.0});
+    };
+
+    rt.start_timing();
+    // Check 1 (it=5, W=5): move from {0.50, 0.50} to {0.86, 0.14}.
+    set_target_share(5, 0.14, kStepSec);
+    for (int it = 1; it <= 5; ++it) rt.execute(step);
+
+    // Check 2 (it=15, W=10): steady at {0.86, 0.14} (no-op) so s_prev[1] = 0.14.
+    set_target_share(10, 0.14, kStepSec);
+    for (int it = 6; it <= 15; ++it) rt.execute(step);
+
+    // Check 3 (it=35, W=20): exogenous rise to {0.84, 0.16} (ds=0 -> full gain 1.0).
+    // Note: 0.02 * 65536 = 1311 elems >> 2 * 256 quantum, so s_prev[1]=0.14, s_cur[1]=0.16.
+    set_target_share(20, 0.16, kStepSec);
+    for (int it = 16; it <= 35; ++it) rt.execute(step);
+
+    // Check 4 (it=40, W=5): equilibrium drops back to {0.88, 0.12} at 15 ms/it
+    // (staying under the rollback limit of 20.46 ms/it so propose_adaptive_division runs).
+    // Secant Damping: ds=+0.02, dsh=-0.04 -> beta=1/3 -> damped share ~0.1467 (14.7%).
+    // At damped share: t_damped_kept = (0.1467/0.12)*0.015 = 18.33 ms > t_pruned = 17.05 ms.
+    // At equilibrium:  t_eq_kept     = 15.00 ms < t_pruned = 17.05 ms (gain 2.05 ms >> 5 us).
+    set_target_share(5, 0.12, 0.015);
+    for (int it = 36; it <= 40; ++it) rt.execute(step);
+    rt.stop_timing();
+
+    const auto report = rt.timing_report();
+    assert(report.balance.size() == 4);
+    assert(report.balance[3].applied);
+    if (report.balance[3].elements_after[1] == 0 ||
+        report.balance[3].reason.find("secant") == std::string::npos) {
+        std::cerr << "Check 4 unexpected: dev1=" << report.balance[3].elements_after[1]
+                  << " reason='" << report.balance[3].reason << "'\n";
+        for (std::size_t k = 0; k < report.balance.size(); ++k) {
+            std::cerr << "  [" << k << "] it=" << report.balance[k].iteration
+                      << " app=" << report.balance[k].applied
+                      << " dev1=" << report.balance[k].elements_after[1]
+                      << " reason='" << report.balance[k].reason << "'\n";
+        }
+    }
+    assert(report.balance[3].elements_after[1] > 0);
+    assert(report.balance[3].reason.find("pruned") == std::string::npos);
+    assert(report.balance[3].reason.find("secant") != std::string::npos);
+    assert_vector_equal_across_ranks(report.balance[3].elements_after, rt.communicator());
+
+    int rank = 0;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    if (rank == 0) {
+        std::cout << "  [eq_pruning_baseline] OK (dev1="
+                  << report.balance[3].elements_after[1]
+                  << " reason=" << report.balance[3].reason << ")\n";
+    }
+}
+
+void test_interior_partition_pruning_ignores_surviving_neighbor_halos(int argc, char** argv) {
+    // 3-partition topology (GPU0 | CPU0 | GPU1) under HaloSync::overlap.
+    // GPU0 and GPU1 carry 4.0 ms/it exposed halo each (border exchanges that survive as
+    // GPU0 <-> GPU1 even if CPU0 is pruned), while CPU0 has 0.0 exposed halo and yields
+    // 2.22 ms/it equilibrium compute gain (0.45 / 0.10 / 0.45 at 20 ms/it).
+    // Pruning CPU0 must NOT credit GPU0/GPU1's surviving border halos as saved overhead.
+    constexpr std::size_t kElems = 49152;
+    constexpr std::size_t kHaloWidth = 256;
+    constexpr double kStepSec = 0.020;
+
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    rt.set_simulated_devices_count(3);
+    rt.set_partition({kElems, 1, sizeof(float), 1});
+    auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::adaptive;
+    policy.warmup = 5;
+    policy.total_iterations = 200;
+
+    auto step = rt.step("adaptive_interior_halo_delta")
+                    .with_balance(policy)
+                    .with_halo_sync(harmony::HaloSync::overlap)
+                    .with_halo_exchange({kHaloWidth, {field}})
+                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                    .build();
+
+    const double cap0 = 0.45 * static_cast<double>(kElems) / kStepSec;
+    const double cap1 = 0.10 * static_cast<double>(kElems) / kStepSec;
+    const double cap2 = 0.45 * static_cast<double>(kElems) / kStepSec;
+    const auto p0 = rt.partitions();
+
+    rt.start_timing();
+    rt.set_simulated_times({
+        5.0 * static_cast<double>(p0[0].element_count) / cap0,
+        5.0 * static_cast<double>(p0[1].element_count) / cap1,
+        5.0 * static_cast<double>(p0[2].element_count) / cap2,
+    });
+    rt.set_simulated_halo_times({0.020, 0.0, 0.020});
+    for (int it = 1; it <= 5; ++it) rt.execute(step);
+    rt.stop_timing();
+
+    const auto report = rt.timing_report();
+    assert(report.balance.size() == 1);
+    assert(report.balance[0].applied);
+    if (report.balance[0].elements_after[1] == 0) {
+        std::cerr << "EXPECTED interior CPU0 retained, got: "
+                  << report.balance[0].reason << "\n";
+    }
+    assert(report.balance[0].elements_after[1] > 0);
+    assert(report.balance[0].reason.find("pruned") == std::string::npos);
+    assert(report.balance[0].elements_after[0] + report.balance[0].elements_after[1] +
+               report.balance[0].elements_after[2] ==
+           kElems);
+    assert_vector_equal_across_ranks(report.balance[0].elements_after, rt.communicator());
+
+    int rank = 0;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    if (rank == 0) {
+        std::cout << "  [interior_halo_delta] OK (parts: "
+                  << report.balance[0].elements_after[0] << ", "
+                  << report.balance[0].elements_after[1] << ", "
+                  << report.balance[0].elements_after[2] << ")\n";
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -3172,6 +3331,8 @@ int main(int argc, char** argv) {
     test_adaptive_collective_divergence_throws_cleanly(argc, argv);
     test_clear_runtime_state_resets_adaptive_fields(argc, argv);
     test_linear_heterogeneous_post_warmup_full_gain_and_non_sticky_freeze(argc, argv);
+    test_pruning_uses_undamped_equilibrium_shares(argc, argv);
+    test_interior_partition_pruning_ignores_surviving_neighbor_halos(argc, argv);
 
     if (rank == 0) {
         std::cout << "[PASS] test_adaptive_balance\n";
