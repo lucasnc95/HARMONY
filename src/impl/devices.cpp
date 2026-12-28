@@ -153,6 +153,7 @@ void Runtime::Impl::clear_runtime_state() {
     adaptive_last_migration_cost_ = 0.0;
     adaptive_last_gain_per_iter_ = 0.0;
     adaptive_last_needs_fast_verify_ = false;
+    adaptive_elasticity_hold_streak_ = 0;
     cooldown_neg_mask_ = 0;
     cooldown_pos_mask_ = 0;
     adaptive_boundary_cooldown_dir_fallback_.clear();

@@ -1254,22 +1254,16 @@ void fill_shares_from_partitions(const std::vector<DevicePartition>& parts,
     }
 }
 
-void fill_normalized_tau_from_times(const std::vector<double>& times,
-                                    const std::vector<DevicePartition>& parts,
-                                    std::size_t window_iterations,
-                                    std::vector<double>& tau) {
+void fill_per_iter_times_for_sensitivity(const std::vector<double>& times,
+                                         const std::vector<DevicePartition>& parts,
+                                         std::size_t window_iterations,
+                                         std::vector<double>& per_iter_times) {
     const std::size_t n = parts.size();
-    tau.assign(n, 0.0);
+    per_iter_times.assign(n, 0.0);
     const double win_n = static_cast<double>(std::max<std::size_t>(window_iterations, 1));
-    double sum_t = 0.0;
     for (std::size_t i = 0; i < n && i < times.size(); ++i) {
         if (parts[i].element_count == 0 || !std::isfinite(times[i]) || times[i] <= 0.0) continue;
-        const double t_i = times[i] / win_n;
-        tau[i] = t_i;
-        sum_t += t_i;
-    }
-    if (sum_t > 0.0) {
-        for (double& v : tau) v /= sum_t;
+        per_iter_times[i] = times[i] / win_n;
     }
 }
 
@@ -1449,30 +1443,35 @@ bool apply_boundary_cooldown(const std::vector<DevicePartition>& old_parts,
 struct ShareSensitivityResult {
     bool secant_damped{false};
     bool elasticity_clamped{false};
+    bool pinned_wavefront{false};
     std::string note{"beta=1.00"};
 };
 
 // Unified continuous share-space local sensitivity applied before partitions_from_loads():
-// - Full gain 1.0 on initial probe, exogenous drift (delta_s == 0), or linear response.
-// - 1D Secant Damping on opposing capacity bounce (delta_s * delta_s_hat < 0).
-// - Normalized Marginal Elasticity clamping on repeated shrink under capacity collapse.
+// - Full gain 1.0 on initial probe, exogenous drift (delta_s == 0 or sub-quantum), or linear response.
+// - 1D Secant Damping on genuine sign-reversing overshoot / cache-cliff bounce
+//   (delta_s * delta_s_hat < 0 && delta_s * (s_hat_now - s_cur) < 0).
+// - Reference-stiffness normalized Marginal Elasticity clamping on repeated shrink under
+//   capacity collapse (normalizing device duration against non-self per-element stiffness).
 ShareSensitivityResult apply_share_space_sensitivity(
     const std::vector<double>& s_cur,
     const std::vector<double>& s_hat_now,
-    const std::vector<double>& tau_now,
+    const std::vector<double>& t_now,
     const std::vector<double>& s_prev,
     const std::vector<double>& s_hat_prev,
-    const std::vector<double>& tau_prev,
+    const std::vector<double>& t_prev,
+    double quantum_share,
     std::vector<double>& s_adj,
     std::vector<std::uint8_t>& clamped) {
     ShareSensitivityResult result;
     const std::size_t n = s_hat_now.size();
     s_adj.assign(s_hat_now.begin(), s_hat_now.end());
-    if (n == 0 || s_cur.size() != n || tau_now.size() != n ||
-        s_prev.size() != n || s_hat_prev.size() != n || tau_prev.size() != n) {
+    if (n == 0 || s_cur.size() != n || t_now.size() != n ||
+        s_prev.size() != n || s_hat_prev.size() != n || t_prev.size() != n) {
         return result;
     }
 
+    const double min_ds = std::max(0.0, 2.0 * quantum_share);
     clamped.assign(n, 0);
     double withheld = 0.0;
     bool all_frozen = true;
@@ -1484,29 +1483,50 @@ ShareSensitivityResult apply_share_space_sensitivity(
     double min_secant_beta = 1.0;
 
     for (std::size_t i = 0; i < n; ++i) {
-        if (s_cur[i] <= 0.0 || s_prev[i] <= 0.0 || tau_prev[i] <= 0.0) continue;
+        if (s_cur[i] <= 0.0 || s_prev[i] <= 0.0 || t_prev[i] <= 0.0 || t_now[i] <= 0.0) continue;
         const double ds = s_cur[i] - s_prev[i];
-        if (!std::isfinite(ds) || ds == 0.0) continue;
+        if (!std::isfinite(ds) || std::abs(ds) <= min_ds) continue;
 
         const double dsh = s_hat_now[i] - s_hat_prev[i];
-        if (!std::isfinite(dsh)) continue;
+        const double proposed_move = s_hat_now[i] - s_cur[i];
+        if (!std::isfinite(dsh) || !std::isfinite(proposed_move)) continue;
 
-        if (ds * dsh < 0.0) {
-            // Opposing capacity bounce (e.g., cache cliff) -> 1D Secant Damping.
+        if (ds * dsh < 0.0 && ds * proposed_move < 0.0) {
+            // Genuine sign-reversing overshoot (e.g., cache cliff bounce across s_cur)
+            // -> 1D Secant Damping.
             const double abs_ds = std::abs(ds);
             const double abs_dsh = std::abs(dsh);
             const double beta_i = abs_ds / (abs_ds + abs_dsh);
-            s_adj[i] = s_cur[i] + beta_i * (s_hat_now[i] - s_cur[i]);
+            s_adj[i] = s_cur[i] + beta_i * proposed_move;
             result.secant_damped = true;
             if (first_secant_dev < 0 || beta_i < min_secant_beta) {
                 first_secant_dev = static_cast<int>(i);
                 min_secant_beta = beta_i;
             }
-        } else if (ds < 0.0 && s_hat_now[i] < s_cur[i]) {
-            // Repeated shrink under capacity collapse -> normalized Marginal Elasticity.
+        } else if (ds < 0.0 && proposed_move < 0.0) {
+            // Repeated shrink under capacity collapse -> Marginal Elasticity normalized by
+            // capacity-weighted non-self reference stiffness so linear heterogeneous GPU+CPU
+            // splits and uniform global stiffening both yield E_tilde ~= 1.0 without slow
+            // devices dominating alpha.
+            double sum_cap_prev = 0.0;
+            double sum_cap_now = 0.0;
+            for (std::size_t j = 0; j < n; ++j) {
+                if (j == i) continue;
+                if (s_cur[j] > 0.0 && s_prev[j] > 0.0 && t_now[j] > 0.0 && t_prev[j] > 0.0 &&
+                    std::isfinite(t_now[j]) && std::isfinite(t_prev[j])) {
+                    sum_cap_prev += s_prev[j] / t_prev[j];
+                    sum_cap_now += s_cur[j] / t_now[j];
+                }
+            }
+            const double alpha =
+                (sum_cap_prev > 0.0 && sum_cap_now > 0.0 &&
+                 std::isfinite(sum_cap_prev / sum_cap_now))
+                    ? (sum_cap_prev / sum_cap_now)
+                    : 1.0;
+            const double t_tilde_now = (alpha > 0.0) ? (t_now[i] / alpha) : t_now[i];
             const double rel_ds = ds / s_prev[i]; // strictly < 0
-            const double rel_dtau = (tau_now[i] - tau_prev[i]) / tau_prev[i];
-            const double e_tilde = rel_dtau / rel_ds;
+            const double rel_dt = (t_tilde_now - t_prev[i]) / t_prev[i];
+            const double e_tilde = rel_dt / rel_ds;
             if (std::isfinite(e_tilde)) {
                 const double lambda = std::clamp(e_tilde, 0.0, 1.0);
                 if (lambda < 1.0) {
@@ -1516,6 +1536,10 @@ ShareSensitivityResult apply_share_space_sensitivity(
                         withheld += (adj - s_hat_now[i]);
                         s_adj[i] = adj;
                         if (lambda > 0.0) all_frozen = false;
+                        if (lambda == 0.0 && s_cur[i] <= 0.5 * s_prev[i] &&
+                            t_tilde_now >= 0.9 * t_prev[i]) {
+                            result.pinned_wavefront = true;
+                        }
                         result.elasticity_clamped = true;
                         if (first_elast_dev < 0) {
                             first_elast_dev = static_cast<int>(i);
@@ -1686,9 +1710,9 @@ bool Runtime::Impl::propose_adaptive_division(std::vector<DevicePartition>& new_
         total_effective_cap += effective_capacities[i];
     }
 
-    // Compute unperturbed apparent capacity shares and normalized step shares identically on all ranks.
+    // Compute unperturbed apparent capacity shares and per-iteration durations identically on all ranks.
     fill_shares_from_partitions(partitions_, adaptive_s_cur_);
-    fill_normalized_tau_from_times(times, partitions_, record.window_iterations, normalized_tau);
+    fill_per_iter_times_for_sensitivity(times, partitions_, record.window_iterations, normalized_tau);
     unperturbed_s_hat.assign(n, 0.0);
     if (total_effective_cap > 0.0) {
         for (std::size_t i = 0; i < n; ++i) {
@@ -1699,13 +1723,28 @@ bool Runtime::Impl::propose_adaptive_division(std::vector<DevicePartition>& new_
         std::fill(unperturbed_s_hat.begin(), unperturbed_s_hat.end(), equal_share);
     }
 
+    const double quantum_share =
+        (partition_.has_value() && partition_->global_elements > 0 && n > 0)
+            ? (static_cast<double>(cut_unit(n)) / static_cast<double>(partition_->global_elements))
+            : 0.0;
+
     // Unified continuous share-space sensitivity (Secant Damping + normalized Marginal Elasticity)
     // applied before discretization so partitions_from_loads() owns conservation, remainder, and granularity.
     const ShareSensitivityResult sens = apply_share_space_sensitivity(
         adaptive_s_cur_, unperturbed_s_hat, normalized_tau,
         adaptive_prev_applied_shares_, adaptive_prev_capacity_shares_, adaptive_prev_tau_shares_,
-        adaptive_adj_shares_, adaptive_sens_clamped_);
-    hold_sensitivity_history = sens.elasticity_clamped;
+        quantum_share, adaptive_adj_shares_, adaptive_sens_clamped_);
+    if (sens.elasticity_clamped) {
+        if (adaptive_elasticity_hold_streak_ == 0 || sens.pinned_wavefront) {
+            hold_sensitivity_history = true;
+        } else {
+            // Release stale non-pinned freeze after one held verification window so transient
+            // noise or moderate CPU thermal drift never locks partitions permanently.
+            hold_sensitivity_history = false;
+        }
+    } else {
+        hold_sensitivity_history = false;
+    }
 
     std::size_t halo_bytes_per_boundary = 0;
     std::size_t halo_field_count = 0;
@@ -2091,6 +2130,7 @@ bool Runtime::Impl::maybe_rebalance_adaptive(const std::vector<FieldHandle>& req
             adaptive_prev_applied_shares_.clear();
             adaptive_prev_capacity_shares_.clear();
             adaptive_prev_tau_shares_.clear();
+            adaptive_elasticity_hold_streak_ = 0;
             adaptive_last_was_rollback_ = true;
             adaptive_last_gain_per_iter_ = 0.0;
             adaptive_last_needs_fast_verify_ = false;
@@ -2112,6 +2152,9 @@ bool Runtime::Impl::maybe_rebalance_adaptive(const std::vector<FieldHandle>& req
             adaptive_prev_applied_shares_.assign(adaptive_s_cur_.begin(), adaptive_s_cur_.end());
             adaptive_prev_capacity_shares_.assign(adaptive_s_hat_.begin(), adaptive_s_hat_.end());
             adaptive_prev_tau_shares_.assign(adaptive_tau_.begin(), adaptive_tau_.end());
+            adaptive_elasticity_hold_streak_ = 0;
+        } else {
+            ++adaptive_elasticity_hold_streak_;
         }
         if (!record.window_seconds.empty()) {
             const std::size_t h_eff = update_adaptive_coherence_horizon(
@@ -2202,15 +2245,49 @@ bool Runtime::Impl::maybe_rebalance_adaptive(const std::vector<FieldHandle>& req
             adaptive_prev_applied_shares_.assign(adaptive_s_cur_.begin(), adaptive_s_cur_.end());
             adaptive_prev_capacity_shares_.assign(adaptive_s_hat_.begin(), adaptive_s_hat_.end());
             adaptive_prev_tau_shares_.assign(adaptive_tau_.begin(), adaptive_tau_.end());
+            adaptive_elasticity_hold_streak_ = 0;
+        } else if (hold_sensitivity_history) {
+            ++adaptive_elasticity_hold_streak_;
         }
         reset_balance_window_events(!window_drained);
         return false;
     }
 
     prev_partitions_.assign(old_parts.begin(), old_parts.end());
-    adaptive_prev_applied_shares_.assign(adaptive_s_cur_.begin(), adaptive_s_cur_.end());
-    adaptive_prev_capacity_shares_.assign(adaptive_s_hat_.begin(), adaptive_s_hat_.end());
-    adaptive_prev_tau_shares_.assign(adaptive_tau_.begin(), adaptive_tau_.end());
+    {
+        const std::size_t n_parts = old_parts.size();
+        const double quantum_share =
+            (partition_.has_value() && partition_->global_elements > 0 && n_parts > 0)
+                ? (static_cast<double>(cut_unit(n_parts)) /
+                   static_cast<double>(partition_->global_elements))
+                : 0.0;
+        const double inv_total =
+            (partition_.has_value() && partition_->global_elements > 0)
+                ? (1.0 / static_cast<double>(partition_->global_elements))
+                : 0.0;
+        if (adaptive_prev_applied_shares_.size() != n_parts ||
+            adaptive_prev_capacity_shares_.size() != n_parts ||
+            adaptive_prev_tau_shares_.size() != n_parts) {
+            adaptive_prev_applied_shares_.assign(adaptive_s_cur_.begin(), adaptive_s_cur_.end());
+            adaptive_prev_capacity_shares_.assign(adaptive_s_hat_.begin(), adaptive_s_hat_.end());
+            adaptive_prev_tau_shares_.assign(adaptive_tau_.begin(), adaptive_tau_.end());
+        } else {
+            for (std::size_t i = 0; i < n_parts && i < new_parts.size(); ++i) {
+                const double s_new = static_cast<double>(new_parts[i].element_count) * inv_total;
+                const double step_move = s_new - adaptive_s_cur_[i];
+                const double anchored_move = s_new - adaptive_prev_applied_shares_[i];
+                // Keep the anchored baseline across 1-2 quantum same-direction polish nudges
+                // so noisy finite differences never divide by a tiny rounding step.
+                if (std::abs(step_move) > 2.0 * quantum_share ||
+                    step_move * anchored_move <= 0.0) {
+                    adaptive_prev_applied_shares_[i] = adaptive_s_cur_[i];
+                    adaptive_prev_capacity_shares_[i] = adaptive_s_hat_[i];
+                    adaptive_prev_tau_shares_[i] = adaptive_tau_[i];
+                }
+            }
+        }
+    }
+    adaptive_elasticity_hold_streak_ = 0;
     adaptive_prev_iter_times_.resize(old_parts.size());
     const double win_n = static_cast<double>(std::max<std::size_t>(record.window_iterations, 1));
     double t_max_before = 0.0;

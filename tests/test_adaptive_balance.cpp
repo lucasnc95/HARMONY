@@ -2597,8 +2597,9 @@ void test_sensitivity_secant_precedes_elasticity_and_protects_clamped_renorm(int
     int rank = 0;
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
 
-    // Part A: When ds < 0, s_hat_now < s_cur, AND ds * dsh < 0 (opposing capacity bounce
-    // while still below s_cur), ADR-0005/#65/#68 requires Secant Damping BEFORE Elasticity.
+    // Part A: Partially clamped same-direction move (s_hat_now < s_cur after shrink, even if
+    // dsh > 0 slightly) MUST NOT trigger spurious Secant Damping, whereas a genuine sign-reversing
+    // overshoot across s_cur (ds < 0, dsh > 0, s_hat_now > s_cur) MUST trigger Secant Damping.
     {
         auto rt = harmony::Runtime::create(argc, argv);
         rt.set_verbose(false);
@@ -2614,47 +2615,64 @@ void test_sensitivity_secant_precedes_elasticity_and_protects_clamped_renorm(int
         policy.warmup = 5;
         policy.total_iterations = 200;
 
-        auto step = rt.step("adaptive_secant_precedes_elasticity")
+        auto step = rt.step("adaptive_secant_overshoot_only")
                         .with_balance(policy)
                         .tag_field(field, harmony::StepFieldRole::rebalance_source)
                         .build();
 
         rt.start_timing();
         // Check 1 (it=5, W=5): s_cur={0.50,0.50} -> s_hat={0.30,0.70} -> moves to ~0.30.
+        // Baseline per-iter times: t0 = 0.140 s/it at 0.50, t1 = 0.060 s/it at 0.50 (rate1 = 0.120).
         rt.set_simulated_times({0.700, 0.300});
         for (int it = 1; it <= 5; ++it) rt.execute(step);
 
-        // Check 2 (it=15, W=10): ds < 0 and s_hat drops further to 0.20 (dsh < 0) -> Elasticity
-        // clamps dev 0 partway (~0.275), leaving s_hat_prev=0.20 < s_cur=~0.275 < s_prev=0.30.
+        // Check 2 (it=15, W=10): dev 1 keeps constant linear rate1=0.120 (alpha=1.0).
+        // Dev 0 shrank -40% (0.50 -> 0.30), but t0 only drops -20% (0.140 -> 0.112 s/it) -> E~ = 0.50!
+        // Elasticity clamps dev 0 partway between 0.30 and s_hat_0 (~0.243), leaving s_cur_0 ~= 0.272.
         const auto after_1 = rt.partitions();
-        const double w2_t0 = 10.0 * 0.01 * (static_cast<double>(after_1[0].element_count) / static_cast<double>(kElems)) / 0.20;
-        const double w2_t1 = 10.0 * 0.01 * (static_cast<double>(after_1[1].element_count) / static_cast<double>(kElems)) / 0.80;
+        const double w2_t0 = 10.0 * 0.112;
+        const double w2_t1 = 10.0 * 0.120 * (static_cast<double>(after_1[1].element_count) / static_cast<double>(kElems));
         rt.set_simulated_times({w2_t0, w2_t1});
         for (int it = 6; it <= 15; ++it) rt.execute(step);
 
-        // Check 3 (it=20, W=5): s_hat bounces up slightly from 0.20 -> 0.205 while still < s_cur (~0.275).
-        // ds < 0, dsh > 0 => ds * dsh < 0 (Secant Damping) AND s_hat_now < s_cur (Elasticity with E~<1).
+        // Check 3 (it=20, W=5): s_hat_0 nudges slightly up (0.243 -> 0.250) while STILL < s_cur_0 (~0.272),
+        // with linear response from Check 2 (t0 scales linearly with share drop -> E~ ~= 1.0).
+        // Because proposed_move (0.250 - 0.272 < 0) is SAME direction as ds (< 0), NO overshoot occurred:
+        // Secant Damping MUST NOT misfire!
         const auto after_2 = rt.partitions();
-        const double w3_t0 = 5.0 * 0.01 * (static_cast<double>(after_2[0].element_count) / static_cast<double>(kElems)) / 0.205;
-        const double w3_t1 = 5.0 * 0.01 * (static_cast<double>(after_2[1].element_count) / static_cast<double>(kElems)) / 0.795;
+        const double s2_0 = static_cast<double>(after_2[0].element_count) / static_cast<double>(kElems);
+        const double s2_1 = static_cast<double>(after_2[1].element_count) / static_cast<double>(kElems);
+        const double w3_t0 = 5.0 * (0.120 * 0.75 / 0.25) * s2_0; // exact s_hat_0 = 0.25 (< s_cur_0)
+        const double w3_t1 = 5.0 * 0.120 * s2_1;
         rt.set_simulated_times({w3_t0, w3_t1});
         for (int it = 16; it <= 20; ++it) rt.execute(step);
+
+        // Check 4: now dev 0 hits a genuine cache-cliff overshoot (s_hat_0 jumps to 0.35 > s_cur_0 = 0.25,
+        // reversing the prior shrink ds < 0) -> Secant Damping MUST fire!
+        const auto after_3 = rt.partitions();
+        const double s3_0 = static_cast<double>(after_3[0].element_count) / static_cast<double>(kElems);
+        const double s3_1 = static_cast<double>(after_3[1].element_count) / static_cast<double>(kElems);
+        std::size_t cur_it = 20;
+        while (rt.timing_report().balance.size() < 4 && cur_it < 40) {
+            rt.set_simulated_times({
+                (0.120 * 0.65 / 0.35) * s3_0,
+                0.120 * s3_1,
+            });
+            rt.execute(step);
+            ++cur_it;
+        }
         rt.stop_timing();
 
         const auto report = rt.timing_report();
-        assert(report.balance.size() == 3);
+        assert(report.balance.size() == 4);
         assert(report.balance[1].reason.find("elasticity") != std::string::npos);
-        if (report.balance[2].reason.find("secant") == std::string::npos ||
-            report.balance[2].reason.find("(dev 0)") == std::string::npos) {
-            std::cerr << "EXPECTED secant precedence on dev 0, got: " << report.balance[2].reason << "\n";
-        }
-        assert(report.balance[2].reason.find("secant") != std::string::npos);
-        assert(report.balance[2].reason.find("(dev 0)") != std::string::npos);
-        assert_vector_equal_across_ranks(report.balance[2].elements_after, rt.communicator());
+        assert(report.balance[2].reason.find("secant") == std::string::npos);
+        assert(report.balance[3].reason.find("secant") != std::string::npos);
+        assert_vector_equal_across_ranks(report.balance[3].elements_after, rt.communicator());
     }
 
     // Part B: Clamping renormalization protects clamped shares when withheld > total_grow_room
-    // (dev 0 hits Secant Damping reducing grow room while dev 1 hits Elasticity freeze).
+    // (dev 0 hits overshoot Secant Damping reducing grow room while dev 1 hits Elasticity freeze).
     {
         auto rt = harmony::Runtime::create(argc, argv);
         rt.set_verbose(false);
@@ -2675,38 +2693,51 @@ void test_sensitivity_secant_precedes_elasticity_and_protects_clamped_renorm(int
                         .tag_field(field, harmony::StepFieldRole::rebalance_source)
                         .build();
 
-        auto set_shares = [&](double win_n, std::size_t c0, std::size_t c1, std::size_t c2,
-                              double s0, double s1, double s2) {
-            rt.set_simulated_times({
-                win_n * 0.01 * (static_cast<double>(c0) / static_cast<double>(kElems)) / s0,
-                win_n * 0.01 * (static_cast<double>(c1) / static_cast<double>(kElems)) / s1,
-                win_n * 0.01 * (static_cast<double>(c2) / static_cast<double>(kElems)) / s2,
-            });
-        };
-
         rt.start_timing();
-        // Check 1 (it=5, W=5): {1/3,1/3,1/3} -> s_hat={0.50, 0.35, 0.15}.
-        const auto p0 = rt.partitions();
-        set_shares(5.0, p0[0].element_count, p0[1].element_count, p0[2].element_count, 0.50, 0.35, 0.15);
+        // Check 1 (it=5, W=5): {1/3,1/3,1/3} -> s_hat={0.50, 0.25, 0.25}.
+        // Constant reference rate on dev 2: t2 = 0.040 * (s2 / 0.25).
+        rt.set_simulated_times({5.0 * 0.0266667, 5.0 * 0.0533333, 5.0 * 0.0533333});
         for (int it = 1; it <= 5; ++it) rt.execute(step);
-
-        // Check 2 (it=15, W=10): s_hat={0.60, 0.25, 0.15}. Dev 1 shrinks with Elasticity clamp.
         const auto p1 = rt.partitions();
-        set_shares(10.0, p1[0].element_count, p1[1].element_count, p1[2].element_count, 0.60, 0.25, 0.15);
-        for (int it = 6; it <= 15; ++it) rt.execute(step);
 
-        // Check 3 (it=20, W=5): s_hat={0.55, 0.22, 0.23}. Dev 0 hits Secant (ds>0, dsh<0),
-        // dev 1 hits Elasticity (ds<0, dsh<0); clamped dev 1 MUST NOT shrink below its clamped share.
+        // Check 2 (it=15, W=10): dev 0 grows further (0.50 -> ~0.55), dev 1 shrinks with partial
+        // elasticity clamp under capacity-weighted alpha=0.8789 (t_tilde ~= 0.0489 < 0.0533,
+        // E~ ~= 0.32 -> lambda ~= 0.32), dev 2 holds constant reference rate.
+        const double s1_0 = static_cast<double>(p1[0].element_count) / static_cast<double>(kElems);
+        const double s1_2 = static_cast<double>(p1[2].element_count) / static_cast<double>(kElems);
+        rt.set_simulated_times({
+            10.0 * (0.160 / 0.60) * 0.25 * s1_0,
+            10.0 * 0.043, // partial drop under alpha=0.8789 -> partial elasticity clamp
+            10.0 * 0.160 * s1_2,
+        });
+        for (int it = 6; it <= 15; ++it) rt.execute(step);
         const auto p2 = rt.partitions();
-        set_shares(5.0, p2[0].element_count, p2[1].element_count, p2[2].element_count, 0.55, 0.22, 0.23);
+
+        // Check 3 (it=20, W=5): Check 2 applied and updated history (|step_move| > 2*quantum);
+        // dev 0 overshoots downward (ds>0, s_hat_0 < s_cur_0 -> Secant, bottleneck 0.042 <= 0.043
+        // so no rollback), dev 1 hits full Elasticity freeze (lambda=0 at p2[1], E~ ~= -8.32),
+        // dev 2 hits Secant while growing so withheld (~0.080) >> total_grow_room (~0.011).
+        // Check 3 is applied, exercising protected clamped renormalization; clamped dev 1 MUST
+        // retain at least its clamped share (within 1 cut unit = 256).
+        rt.set_simulated_times({
+            5.0 * 0.042, // slower than Check 2 -> Secant overshoot, bottleneck without rollback
+            5.0 * 0.035, // weak drop vs Check 2 under alpha~=0.59 -> lambda=0 freeze, withheld >> grow_room
+            5.0 * 0.010, // faster -> grows under Secant damping
+        });
         for (int it = 16; it <= 20; ++it) rt.execute(step);
         rt.stop_timing();
 
         const auto report = rt.timing_report();
         assert(report.balance.size() == 3);
+        assert(report.balance[1].applied);
+        assert(report.balance[1].reason.find("elasticity") != std::string::npos);
+        assert(p2[1].element_count < p1[1].element_count);
+        assert(report.balance[2].applied);
+        assert(report.balance[2].reason.find("elasticity froze dev 1") != std::string::npos);
         assert(report.balance[2].elements_after[0] + report.balance[2].elements_after[1] +
                    report.balance[2].elements_after[2] ==
                kElems);
+        assert(report.balance[2].elements_after[1] + 256 >= p2[1].element_count);
         assert_vector_equal_across_ranks(report.balance[2].elements_after, rt.communicator());
     }
 
@@ -2943,6 +2974,156 @@ void test_clear_runtime_state_resets_adaptive_fields(int argc, char** argv) {
     }
 }
 
+void test_linear_heterogeneous_post_warmup_full_gain_and_non_sticky_freeze(int argc, char** argv) {
+    int rank = 0;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+
+    // Part A: Linear 20x GPU+CPU exiting 50/50 warm-up (modeling real T4 + CPU ocean/his/lu/map).
+    // Warm-up moves CPU from 50% -> ~5%. On the follow-up window, CPU slows down 30%
+    // (1.0e6 -> 0.70e6, equilibrium ~3.55%). Under reference-stiffness Marginal Elasticity with
+    // alpha=1.0, exact analytical elasticity is ((-0.857143)/(-0.90)) = 0.9524 (NO false
+    // E~ ~= 0.43..0.53 damping from normalized tau).
+    {
+        auto rt = harmony::Runtime::create(argc, argv);
+        rt.set_verbose(false);
+        rt.set_simulated_devices_count(2);
+
+        constexpr std::size_t kElems = 131072;
+        rt.set_partition({kElems, 1, sizeof(float), 256});
+        auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                      nullptr, harmony::RedistributionDependency::proportional});
+
+        harmony::AutoBalancePolicy policy;
+        policy.mode = harmony::BalanceMode::adaptive;
+        policy.warmup = 5;
+        policy.total_iterations = 500;
+
+        auto step = rt.step("linear_hetero_no_false_damp")
+                        .with_balance(policy)
+                        .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                        .build();
+
+        const double cap_gpu = 19.0e6; // 19x CPU initially -> 95% / 5%
+        const double cap_cpu_w1 = 1.0e6;
+        const double cap_cpu_w2 = 0.70e6; // mild CPU slowdown -> ~96.45% / 3.55%
+
+        rt.start_timing();
+        // Warm-up (it=5, W=5) at 50/50 (65536 each).
+        rt.set_simulated_times({5.0 * 65536.0 / cap_gpu, 5.0 * 65536.0 / cap_cpu_w1});
+        for (int it = 1; it <= 5; ++it) rt.execute(step);
+        const auto p1 = rt.partitions();
+        assert(p1[1].element_count > 5500 && p1[1].element_count < 7500);
+
+        // Follow-up check (run until next decision): purely linear devices with mild CPU slowdown.
+        const std::size_t next_w = 10;
+        rt.set_simulated_times({
+            static_cast<double>(next_w) * static_cast<double>(p1[0].element_count) / cap_gpu,
+            static_cast<double>(next_w) * static_cast<double>(p1[1].element_count) / cap_cpu_w2,
+        });
+        for (int it = 6; it <= 25; ++it) {
+            rt.execute(step);
+            if (rt.timing_report().balance.size() >= 2) break;
+        }
+        rt.stop_timing();
+
+        const auto rep = rt.timing_report();
+        assert(rep.balance.size() == 2);
+        if (rank == 0) {
+            std::cout << "  [linear_hetero_post_warmup] reason='" << rep.balance[1].reason
+                      << "' cpu_elems=" << rep.balance[1].elements_after[1] << "\n";
+        }
+        // Must observe exact analytical elasticity (~0.9524 -> lambda >= 0.90), NOT false ~0.42 damping.
+        assert(rep.balance[1].applied);
+        double observed_lambda = 1.0;
+        const std::size_t lam_pos = rep.balance[1].reason.find("lambda=");
+        if (lam_pos != std::string::npos) {
+            observed_lambda = std::stod(rep.balance[1].reason.substr(lam_pos + 7));
+        } else {
+            assert(rep.balance[1].reason.find("elasticity") == std::string::npos);
+        }
+        assert(observed_lambda >= 0.90);
+        if (rep.balance[1].reason.find("elasticity") != std::string::npos) {
+            const std::size_t e_pos = rep.balance[1].reason.find("E~=");
+            assert(e_pos != std::string::npos);
+            const double observed_e = std::stod(rep.balance[1].reason.substr(e_pos + 3));
+            assert(observed_e >= 0.93 && observed_e <= 0.97);
+        }
+        const std::size_t expected_cpu =
+            static_cast<std::size_t>(std::llround((cap_cpu_w2 / (cap_gpu + cap_cpu_w2)) * kElems));
+        const std::size_t got_cpu = rep.balance[1].elements_after[1];
+        assert((got_cpu > expected_cpu ? got_cpu - expected_cpu : expected_cpu - got_cpu) <= 512);
+        assert_vector_equal_across_ranks(rep.balance[1].elements_after, rt.communicator());
+    }
+
+    // Part B: Transient negative-elasticity noisy window after a moderate shrink MUST NOT
+    // permanently lock the partition across subsequent Balance Window checks.
+    {
+        auto rt = harmony::Runtime::create(argc, argv);
+        rt.set_verbose(false);
+        rt.set_simulated_devices_count(2);
+
+        constexpr std::size_t kElems = 131072;
+        rt.set_partition({kElems, 1, sizeof(float), 256});
+        auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                      nullptr, harmony::RedistributionDependency::proportional});
+
+        harmony::AutoBalancePolicy policy;
+        policy.mode = harmony::BalanceMode::adaptive;
+        policy.warmup = 5;
+        policy.total_iterations = 1000;
+
+        auto step = rt.step("non_sticky_elasticity_release")
+                        .with_balance(policy)
+                        .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                        .build();
+
+        rt.start_timing();
+        // 1. Warm-up: 50/50 -> ~70/30 (moderate shrink on dev 1: 50% -> 30%).
+        rt.set_simulated_times({5.0 * 0.015, 5.0 * 0.035});
+        for (int it = 1; it <= 5; ++it) rt.execute(step);
+        const auto p1 = rt.partitions();
+
+        // 2. Next check: dev 1 experiences persistent thermal throttling (rate slows down so total
+        //    step time on dev 1 is slightly HIGHER than before despite 50% -> 30% shrink, E~ < 0).
+        //    First check after shrink freezes once to verify against wavefront cliff.
+        std::size_t cur_it = 5;
+        while (rt.timing_report().balance.size() < 2 && cur_it < 40) {
+            rt.set_simulated_times({0.015, 0.040});
+            rt.execute(step);
+            ++cur_it;
+        }
+        assert(rt.timing_report().balance.size() == 2);
+        assert(!rt.timing_report().balance[1].applied);
+
+        // 3. Subsequent checks under the new throttled CPU rate: must release stale freeze and
+        //    converge dev 1 below its frozen 30% share instead of locking for 1000 iterations!
+        std::size_t prev_decisions = 2;
+        while (cur_it < 200) {
+            const auto p_cur = rt.partitions();
+            // Linear under new throttled rate: GPU 3x faster per element than throttled CPU -> 75/25 or 80/20
+            const double t0 = 0.020 * (static_cast<double>(p_cur[0].element_count) / (0.80 * kElems));
+            const double t1 = 0.020 * (static_cast<double>(p_cur[1].element_count) / (0.20 * kElems));
+            rt.set_simulated_times({t0, t1});
+            rt.execute(step);
+            ++cur_it;
+            if (rt.timing_report().balance.size() > prev_decisions) {
+                prev_decisions = rt.timing_report().balance.size();
+                if (rt.timing_report().balance.back().applied) break;
+            }
+        }
+        rt.stop_timing();
+
+        const auto final_parts = rt.partitions();
+        if (rank == 0) {
+            std::cout << "  [non_sticky_release] frozen_dev1=" << p1[1].element_count
+                      << " final_dev1=" << final_parts[1].element_count << "\n";
+        }
+        assert(final_parts[1].element_count + 2048 < p1[1].element_count);
+        assert_vector_equal_across_ranks(
+            {final_parts[0].element_count, final_parts[1].element_count}, rt.communicator());
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2990,6 +3171,7 @@ int main(int argc, char** argv) {
     test_rollback_gamma_stiffening_and_donor_speedup_guard(argc, argv);
     test_adaptive_collective_divergence_throws_cleanly(argc, argv);
     test_clear_runtime_state_resets_adaptive_fields(argc, argv);
+    test_linear_heterogeneous_post_warmup_full_gain_and_non_sticky_freeze(argc, argv);
 
     if (rank == 0) {
         std::cout << "[PASS] test_adaptive_balance\n";

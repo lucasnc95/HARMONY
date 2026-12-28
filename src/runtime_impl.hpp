@@ -547,6 +547,7 @@ private:
     double adaptive_last_migration_cost_{0.0};
     double adaptive_last_gain_per_iter_{0.0};
     bool adaptive_last_needs_fast_verify_{false};
+    std::size_t adaptive_elasticity_hold_streak_{0};
     std::uint64_t cooldown_neg_mask_{0};
     std::uint64_t cooldown_pos_mask_{0};
     std::vector<std::int8_t> adaptive_boundary_cooldown_dir_fallback_;
