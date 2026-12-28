@@ -9,10 +9,13 @@
 
 #include <cassert>
 #include <cmath>
+#include <cstdio>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <sstream>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -3695,6 +3698,235 @@ void test_peer_speedup_does_not_freeze_linear_cpu_elasticity(int argc, char** ar
     }
 }
 
+void test_adaptive_auto_execution_report_aligns_with_decisions(int argc, char** argv) {
+    int rank = 0;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+
+    auto make_temp_path = [&](const char* tag) {
+        std::string path;
+        if (rank == 0) {
+            path = "/tmp/harmony_test_exec_report_" + std::string(tag) + "_" +
+                   std::to_string(static_cast<long>(getpid())) + ".json";
+        }
+        int len = static_cast<int>(path.size());
+        MPI_Bcast(&len, 1, MPI_INT, 0, MPI_COMM_WORLD);
+        path.resize(static_cast<std::size_t>(len));
+        if (len > 0) {
+            MPI_Bcast(path.data(), len, MPI_CHAR, 0, MPI_COMM_WORLD);
+        }
+        return path;
+    };
+
+    auto read_and_remove = [](const std::string& path) {
+        std::ifstream ifs(path);
+        assert(ifs.is_open());
+        std::ostringstream oss;
+        oss << ifs.rdbuf();
+        ifs.close();
+        std::remove(path.c_str());
+        return oss.str();
+    };
+
+    constexpr std::size_t kElems = 4096;
+
+    // Case 1: adaptive + auto report sampling (sample_iterations = 0, statistics_interval = 0)
+    // must align progress records strictly with balancing decisions (no "interval" triggers).
+    {
+        const std::string tmp_json = make_temp_path("case1");
+        auto rt = harmony::Runtime::create(argc, argv);
+        rt.set_verbose(false);
+        rt.set_statistics_interval(0);
+        rt.set_execution_report(tmp_json, 0);
+        rt.set_simulated_devices_count(2);
+        rt.set_partition({kElems, 1, sizeof(float), 1});
+        auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                      nullptr, harmony::RedistributionDependency::proportional});
+
+        harmony::AutoBalancePolicy policy;
+        policy.mode = harmony::BalanceMode::adaptive;
+        policy.warmup = 2;
+        policy.total_iterations = 40;
+
+        auto step = rt.step("adaptive_auto_report")
+                        .with_balance(policy)
+                        .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                        .build();
+
+        const std::size_t total_devs = rt.partitions().size();
+        rt.set_simulated_times(std::vector<double>(total_devs, 0.010));
+        rt.start_timing();
+        for (int it = 0; it < 40; ++it) {
+            rt.execute(step);
+        }
+        rt.stop_timing();
+
+        const auto report = rt.timing_report();
+        rt.write_execution_report(tmp_json);
+
+        assert(report.balance.size() >= 3);
+        assert(report.progress.size() == report.balance.size());
+        for (std::size_t k = 0; k < report.balance.size(); ++k) {
+            assert(report.progress[k].trigger != "interval");
+            assert(report.progress[k].trigger == "warm-up probe" ||
+                   report.progress[k].trigger == "balancing");
+            assert(report.progress[k].last_iteration == report.balance[k].iteration);
+        }
+        for (const auto& r : report.ranks) {
+            assert(std::isfinite(r.device_wait_seconds) && r.device_wait_seconds >= 0.0);
+            assert(std::isfinite(r.statistics_seconds) && r.statistics_seconds >= 0.0);
+        }
+        if (rank == 0) {
+            const std::string json = read_and_remove(tmp_json);
+            assert(json.find("\"trigger\": \"interval\"") == std::string::npos);
+            if (report.balance.back().iteration < 40) {
+                assert(json.find("\"trigger\": \"end\"") != std::string::npos);
+            }
+        }
+    }
+
+    // Case 2: adaptive + explicit sample_iterations = 5 keeps interval sampling active.
+    {
+        const std::string tmp_json = make_temp_path("case2");
+        auto rt = harmony::Runtime::create(argc, argv);
+        rt.set_verbose(false);
+        rt.set_statistics_interval(0);
+        rt.set_execution_report(tmp_json, 5);
+        rt.set_simulated_devices_count(2);
+        rt.set_partition({kElems, 1, sizeof(float), 1});
+        auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                      nullptr, harmony::RedistributionDependency::proportional});
+
+        harmony::AutoBalancePolicy policy;
+        policy.mode = harmony::BalanceMode::adaptive;
+        policy.warmup = 2;
+        policy.total_iterations = 20;
+
+        auto step = rt.step("adaptive_explicit_report")
+                        .with_balance(policy)
+                        .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                        .build();
+
+        const std::size_t total_devs = rt.partitions().size();
+        rt.set_simulated_times(std::vector<double>(total_devs, 0.010));
+        rt.start_timing();
+        for (int it = 0; it < 20; ++it) {
+            rt.execute(step);
+        }
+        rt.stop_timing();
+
+        const auto report = rt.timing_report();
+        rt.write_execution_report(tmp_json);
+
+        bool found_non_decision_interval = false;
+        for (const auto& p : report.progress) {
+            if (p.trigger == "interval" && p.last_iteration % 5 == 0) {
+                bool on_decision = false;
+                for (const auto& b : report.balance) {
+                    if (b.iteration == p.last_iteration) on_decision = true;
+                }
+                if (!on_decision) found_non_decision_interval = true;
+            }
+        }
+        assert(found_non_decision_interval);
+        if (rank == 0) {
+            std::remove(tmp_json.c_str());
+        }
+    }
+
+    // Case 3: dynamic + auto report sampling (sample_iterations = 0) retains interval triggers.
+    {
+        const std::string tmp_json = make_temp_path("case3");
+        auto rt = harmony::Runtime::create(argc, argv);
+        rt.set_verbose(false);
+        rt.set_statistics_interval(0);
+        rt.set_execution_report(tmp_json, 0);
+        rt.set_simulated_devices_count(2);
+        rt.set_partition({kElems, 1, sizeof(float), 1});
+        auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                      nullptr, harmony::RedistributionDependency::proportional});
+
+        harmony::AutoBalancePolicy policy;
+        policy.mode = harmony::BalanceMode::dynamic_threshold;
+        policy.warmup = 2;
+        policy.interval = 10;
+        policy.total_iterations = 40;
+
+        auto step = rt.step("dynamic_auto_report")
+                        .with_balance(policy)
+                        .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                        .build();
+
+        const std::size_t total_devs = rt.partitions().size();
+        rt.set_simulated_times(std::vector<double>(total_devs, 0.010));
+        rt.start_timing();
+        for (int it = 0; it < 40; ++it) {
+            rt.execute(step);
+        }
+        rt.stop_timing();
+
+        const auto report = rt.timing_report();
+        rt.write_execution_report(tmp_json);
+
+        bool found_interval = false;
+        for (const auto& p : report.progress) {
+            if (p.trigger == "interval") {
+                assert(p.last_iteration % 2 == 0);
+                found_interval = true;
+            }
+        }
+        assert(found_interval);
+        if (rank == 0) {
+            std::remove(tmp_json.c_str());
+        }
+    }
+
+    // Case 4: adaptive + auto report sampling with zero decisions before end emits only "end".
+    {
+        const std::string tmp_json = make_temp_path("case4");
+        auto rt = harmony::Runtime::create(argc, argv);
+        rt.set_verbose(false);
+        rt.set_statistics_interval(0);
+        rt.set_execution_report(tmp_json, 0);
+        rt.set_simulated_devices_count(2);
+        rt.set_partition({kElems, 1, sizeof(float), 1});
+        auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                      nullptr, harmony::RedistributionDependency::proportional});
+
+        harmony::AutoBalancePolicy policy;
+        policy.mode = harmony::BalanceMode::adaptive;
+        policy.warmup = 10;
+        policy.total_iterations = 5;
+
+        auto step = rt.step("adaptive_zero_decisions_report")
+                        .with_balance(policy)
+                        .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                        .build();
+
+        const std::size_t total_devs = rt.partitions().size();
+        rt.set_simulated_times(std::vector<double>(total_devs, 0.010));
+        rt.start_timing();
+        for (int it = 0; it < 5; ++it) {
+            rt.execute(step);
+        }
+        rt.stop_timing();
+
+        const auto report = rt.timing_report();
+        rt.write_execution_report(tmp_json);
+
+        assert(report.balance.empty());
+        assert(report.progress.empty());
+        if (rank == 0) {
+            const std::string json = read_and_remove(tmp_json);
+            assert(json.find("\"trigger\": \"end\"") != std::string::npos);
+            assert(json.find("\"last_iteration\": 5") != std::string::npos);
+        }
+    }
+
+    if (rank == 0) {
+        std::cout << "  [adaptive_auto_execution_report] OK\n";
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -3749,6 +3981,7 @@ int main(int argc, char** argv) {
     test_stationary_micro_migration_jitter_suppression(argc, argv);
     test_noise_tolerant_superlinear_rollback(argc, argv);
     test_peer_speedup_does_not_freeze_linear_cpu_elasticity(argc, argv);
+    test_adaptive_auto_execution_report_aligns_with_decisions(argc, argv);
 
     if (rank == 0) {
         std::cout << "[PASS] test_adaptive_balance\n";

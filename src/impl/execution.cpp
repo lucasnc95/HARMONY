@@ -189,11 +189,19 @@ void Runtime::Impl::execute(const ExecutionStep& step) {
     // Statistics of the interval since the previous one: every
     // statistics_interval_ iterations (or the report sample interval) and
     // after every balancing decision (the same iterations on every rank),
-    // whatever the balancing policy. Printed only when the statistics are on.
+    // whatever the balancing policy. In BalanceMode::adaptive with automatic
+    // report sampling (statistics_interval_ == 0 and execution_report_interval_ == 0),
+    // samples align strictly to lockstep balancing decisions to avoid injecting
+    // unaligned fixed-modulus pipeline drains. Printed only when the statistics are on.
     if (statistics_interval_ > 0 || !execution_report_path_.empty()) {
         const std::size_t it = iteration_counter_ - timing_start_iteration_;
         const bool decision = balance_log_.size() != decisions_before;
-        const bool scheduled = it % static_cast<std::size_t>(sample_interval(step)) == 0;
+        const bool adaptive_auto_report =
+            statistics_interval_ == 0 && execution_report_interval_ == 0 &&
+            step.balance.mode == BalanceMode::adaptive;
+        const bool scheduled =
+            !adaptive_auto_report &&
+            (it % static_cast<std::size_t>(sample_interval(step)) == 0);
         if ((scheduled || decision) && it != last_statistics_iteration_) {
             const char* trigger =
                 decision ? (balance_log_.back().warmup_probe ? "warm-up probe" : "balancing") : "interval";

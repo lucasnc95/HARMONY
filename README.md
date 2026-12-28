@@ -480,7 +480,10 @@ Device activity: `kernel_s`, `halo_s`, `migration_s`, `gather_s`,
 Intervals end every `sample_iterations` iterations and at every balancing
 decision. With `sample_iterations = 0` the statistics interval is used if set,
 otherwise 1/20 of the iterations given in the balancing policy
-(`total_iterations`), otherwise 100. Without periodic statistics, every process keeps its counters
+(`total_iterations`), otherwise 100. In `BalanceMode::adaptive` with
+`sample_iterations = 0` and periodic statistics disabled, automatic
+execution-report intervals are recorded at balancing decisions (plus the
+closing `end` interval) to avoid injecting unaligned pipeline drains. Without periodic statistics, every process keeps its counters
 at the end of each interval and the processes exchange them only when the
 report is written, so sampling does not synchronize the processes. With
 periodic statistics, every interval gathers the counters of every process

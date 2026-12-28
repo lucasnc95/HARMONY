@@ -1,7 +1,7 @@
 {
   "files": {
     "include/harmony/algorithms.hpp": "00588024090e295c947832cceb01bd48f268a9edbf1bd66266cebb5ddc4e0366",
-    "include/harmony/runtime.hpp": "0a9269037ce2a156cc26bda823af421d83f68d0b57f7588989b214e828a51b96",
+    "include/harmony/runtime.hpp": "2e460c81cc66f47014cffb63e5918f203c59d063d88c24711483720d3a6dd236",
     "include/harmony/topo_metrics_io.hpp": "f60eec7da4c54b23aaaeff4f2d47baa502132cfa736657b613dab8b8781e90fa",
     "include/harmony/types.hpp": "de8bb7fbc3bc3e2f9f23201dbe19c414d34498ca4473269334526c191e9dd833",
     "src/build.sh": "a7d5a07c528964d54c5465f78ac5e9837f169027763d34711897977419671663",
@@ -16,14 +16,14 @@
     "src/impl/communication.cpp": "dbddce188eb496666711d8d864857007e957ae1b45c9e687eb326eecc0fabd58",
     "src/impl/devices.cpp": "e3cab006356a09ccc74804b34f6266e5ec76144b62b993e6afa01b5f15d54f1e",
     "src/impl/events.cpp": "32b2f2ded70ead6e028e57b51a591e7ef128fe3be2cedfd3073646ef0f0699c1",
-    "src/impl/execution.cpp": "a17f8b039b92a619ec3bdc9a6af381c0938da3ea47340b4a3ffc09f65ce29c9e",
+    "src/impl/execution.cpp": "b2456cfc21d82254d1919e5f407573806d1965b3118ad8faddaa50b14d924575",
     "src/impl/execution_report.cpp": "ee56b7f48f4645b07236087abedec7aaea53527a8c91a4f5a46668bce2676cf9",
     "src/impl/halo.cpp": "06e0e2e13b17d53edadae26108c721092f4665d321d8f788ec1ff84c2af46b31",
     "src/impl/logging.cpp": "1825942b40da2db7ff1978a5916c5017cd68801112e8b3305ce1056748c60be0",
     "src/impl/partitioning.cpp": "e5db8d813de60eb2720991b64f1a71a263a558f28caf2d76ed70a802152f9f9a",
     "src/impl/redistribution.cpp": "bce55463d7a5709942eefa158c0c80d22e05fd934ffed7f12a05feec69bab8c3",
     "src/impl/resources.cpp": "3ba5a4c673109a1615a8f80311b84338fa13d74af33c7ea3a61a44de578af809",
-    "src/impl/timing.cpp": "93fb2ccfe8ce6dc98743ff76e096aa7e1f95d0b969233b35e687f9f23d60bdbc",
+    "src/impl/timing.cpp": "cc768dc249696b27623cb4ee2e0c3d5389995a9af2375a6076b185e107bf8063",
     "src/runtime.cpp": "e42a239082fa9b6e53441e11d3e37519ca008c2e0037b5cdc8f13a7e603c5a26",
     "src/runtime_impl.hpp": "3972c91c9d0d2f54bf56b0406cd317799b518e4163efb8aa893507bf2972a6a1"
   },

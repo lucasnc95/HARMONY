@@ -242,7 +242,12 @@ int values_per_device(int kernel_count) { return 1 + kUnions + 3 + 3 * kCopies +
 } // namespace
 
 std::vector<double> Runtime::Impl::pack_counters(bool interval_queue_max, int kernel_count) {
-    update_balance_window_events(true);
+    if (!timing_snapshot_) {
+        PhaseTimer wait_timer(*this, Phase::device_wait);
+        update_balance_window_events(true);
+    } else {
+        update_balance_window_events(true);
+    }
 
     // After stop_timing() the frozen counters are reported.
     const auto& seconds = timing_snapshot_ ? timing_snapshot_->phase_seconds : phase_seconds_;
