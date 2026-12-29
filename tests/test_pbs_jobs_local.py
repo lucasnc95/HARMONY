@@ -2,6 +2,7 @@
 """Offline local-runner tests for relocated PBS scripts and unified adaptive paper dispatch."""
 
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -486,7 +487,268 @@ exit 0
             check=False,
         )
         self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("3+3+2", proc.stderr)
+        self.assertIn("at least 2 distinct hosts", proc.stderr)
+
+    def test_dynamic_arbitrary_nodes_and_overrides_in_run_benchmark_job(self):
+        nodefile = os.path.join(self.work_dir, "arbitrary_nodefile")
+        with open(nodefile, "w", encoding="utf-8") as fh:
+            fh.write("node-a\n" * 3 + "node-b\n" * 3 + "node-c[0]\n" * 2)
+
+        def run_with_env(out_name, extra_env):
+            if os.path.exists(self.call_log):
+                os.remove(self.call_log)
+            out_dir = os.path.join(self.work_dir, out_name)
+            env = os.environ.copy()
+            env["PATH"] = self.mock_bin_dir + os.pathsep + env.get("PATH", "")
+            env["PBS_O_WORKDIR"] = self.work_dir
+            env["PBS_NODEFILE"] = nodefile
+            env["PBS_JOBID"] = "dyn.1"
+            env["HARMONY_ROOT"] = self.work_dir
+            env["MODULES"] = ""
+            env["LAUNCHER"] = "mpirun -np 8"
+            env["OUT_DIR"] = out_dir
+            env["BENCH_BENCHMARKS"] = "his"
+            env["BENCH_POLICIES"] = "adaptive"
+            env["BENCH_SCALES"] = "small"
+            env["BENCH_REPETITIONS"] = "1"
+            env["BENCH_ITERATIONS"] = "5"
+            env["BENCH_SEEDS"] = "42"
+            env["BENCH_NPS"] = "2 4 8"
+            env.update(extra_env)
+            proc = subprocess.run(
+                ["bash", os.path.join(self.scripts_pbs_dir, "run_benchmark_job.sh"), "balance_modes"],
+                cwd=self.work_dir,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            return proc, out_dir
+
+        # 1. Arbitrary hosts derived automatically (no EXPECTED_HOSTS / PRIMARY_HOST / PREFLIGHT_PAIRS).
+        proc, out_dir = run_with_env("out_arb_auto", {})
+        self.assertEqual(proc.returncode, 0, proc.stdout + "\n" + proc.stderr)
+        self.assertIn("Preflight on -np 2 (node-a,node-b", proc.stdout)
+        self.assertIn("Preflight on -np 2 (node-a,node-c", proc.stdout)
+        self.assertTrue(os.path.isfile(os.path.join(out_dir, "topo_metrics_cluster.json")))
+        self.assertTrue(os.path.isfile(os.path.join(out_dir, "topo_metrics_cluster_node-c.json")))
+        self.assertTrue(os.path.isfile(os.path.join(out_dir, "np-8", "small", "run_manifest.json")))
+
+        # 2. Matching EXPECTED_HOSTS with exact :COUNT and PRIMARY_HOST override.
+        proc, out_dir = run_with_env(
+            "out_arb_expected",
+            {
+                "EXPECTED_HOSTS": "node-a:3,node-b:3,node-c:2",
+                "PRIMARY_HOST": "node-b",
+            },
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + "\n" + proc.stderr)
+        self.assertIn("Preflight on -np 2 (node-b,node-a", proc.stdout)
+        self.assertIn("Preflight on -np 2 (node-b,node-c", proc.stdout)
+
+        # 3. Explicit PREFLIGHT_PAIRS runs only the requested pair(s).
+        proc, out_dir = run_with_env(
+            "out_arb_pairs",
+            {"PREFLIGHT_PAIRS": "node-b:node-c"},
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + "\n" + proc.stderr)
+        self.assertIn("Preflight on -np 2 (node-b,node-c", proc.stdout)
+        self.assertNotIn("Preflight on -np 2 (node-a,node-b", proc.stdout)
+
+        # 4. Mismatched EXPECTED_HOSTS fails clearly.
+        proc, _ = run_with_env(
+            "out_arb_mismatch",
+            {"EXPECTED_HOSTS": "node-a:3,node-b:3,node-missing:2"},
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("hosts mismatch", proc.stderr)
+
+        # 5. Mismatched EXPECTED_HOSTS slot count fails clearly.
+        proc, _ = run_with_env(
+            "out_arb_count_mismatch",
+            {"EXPECTED_HOSTS": "node-a:4,node-b:2,node-c:2"},
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("slot count mismatch", proc.stderr)
+
+        # 6. Missing PRIMARY_HOST fails clearly.
+        proc, _ = run_with_env(
+            "out_arb_bad_primary",
+            {"PRIMARY_HOST": "node-missing"},
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("PRIMARY_HOST", proc.stderr)
+
+        # 7. Missing host in PREFLIGHT_PAIRS fails clearly.
+        proc, _ = run_with_env(
+            "out_arb_bad_pair",
+            {"PREFLIGHT_PAIRS": "node-a:node-missing"},
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("not found in PBS allocation", proc.stderr)
+
+        # 8. Single non-local host allowed when explicitly declared in EXPECTED_HOSTS.
+        solo_nodefile = os.path.join(self.work_dir, "solo_nodefile")
+        with open(solo_nodefile, "w", encoding="utf-8") as fh:
+            fh.write("node-solo\n" * 8)
+        env = os.environ.copy()
+        env["PATH"] = self.mock_bin_dir + os.pathsep + env.get("PATH", "")
+        env["PBS_O_WORKDIR"] = self.work_dir
+        env["PBS_NODEFILE"] = solo_nodefile
+        env["PBS_JOBID"] = "solo.1"
+        env["HARMONY_ROOT"] = self.work_dir
+        env["MODULES"] = ""
+        env["LAUNCHER"] = "mpirun -np 8"
+        env["OUT_DIR"] = os.path.join(self.work_dir, "out_solo_ok")
+        env["EXPECTED_HOSTS"] = "node-solo:8"
+        env["BENCH_BENCHMARKS"] = "his"
+        env["BENCH_POLICIES"] = "adaptive"
+        env["BENCH_SCALES"] = "small"
+        env["BENCH_REPETITIONS"] = "1"
+        env["BENCH_ITERATIONS"] = "5"
+        env["BENCH_SEEDS"] = "42"
+        env["BENCH_NPS"] = "2"
+        proc = subprocess.run(
+            ["bash", os.path.join(self.scripts_pbs_dir, "run_benchmark_job.sh"), "balance_modes"],
+            cwd=self.work_dir,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + "\n" + proc.stderr)
+        self.assertIn("Preflight on -np 2 (node-solo,node-solo", proc.stdout)
+
+    def test_rank_wrapper_mig_message_is_generic(self):
+        with open(os.path.join(SCRIPTS_PBS_DIR, "rank_wrapper.sh"), encoding="utf-8") as fh:
+            content = fh.read()
+        self.assertNotIn("compute-1-0", content)
+        self.assertIn("vnode=<host>[0]", content)
+
+
+class TestSubmitPbsHelper(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory(prefix="test_submit_pbs_")
+        self.work_dir = self.tmpdir.name
+        self.submit_pbs = os.path.join(SCRIPTS_PBS_DIR, "submit_pbs.sh")
+        self.fake_script = os.path.join(self.work_dir, "dummy.pbs")
+        with open(self.fake_script, "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/bash\nexit 0\n")
+        self.qsub_log = os.path.join(self.work_dir, "qsub.log")
+        self.fake_qsub = os.path.join(self.work_dir, "fake_qsub")
+        with open(self.fake_qsub, "w", encoding="utf-8") as fh:
+            fh.write(f'#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "{self.qsub_log}"\n')
+        os.chmod(self.fake_qsub, 0o755)
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def test_dry_run_hosts_and_overrides_without_submitting(self):
+        env = os.environ.copy()
+        env.update(
+            {
+                "HOSTS": "node-alpha:mpiprocs=3:mem=28gb,node-beta:mpiprocs=3:mem=6gb,node-gamma[0]:mpiprocs=2:mem=32gb",
+                "NCPUS": "16",
+                "NGPUS": "1",
+                "PLACE": "scatter",
+                "WALLTIME": "01:00:00",
+                "JOB_NAME": "dyn_test",
+                "QSUB_BIN": self.fake_qsub,
+                "DRY_RUN": "1",
+            }
+        )
+        proc = subprocess.run(
+            ["bash", self.submit_pbs, "--var", "BENCH_NPS=2 4 8", self.fake_script],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + "\n" + proc.stderr)
+        self.assertFalse(os.path.exists(self.qsub_log), "--dry-run must not invoke qsub")
+        expected_select = (
+            "select=1:host=node-alpha:ncpus=16:ngpus=1:mem=28gb:mpiprocs=3"
+            "+1:host=node-beta:ncpus=16:ngpus=1:mem=6gb:mpiprocs=3"
+            "+1:vnode=node-gamma[0]:ncpus=16:ngpus=1:mem=32gb:mpiprocs=2"
+        )
+        parsed_cmd = shlex.split(proc.stdout.strip())
+        self.assertEqual(parsed_cmd[0], self.fake_qsub)
+        self.assertIn(expected_select, parsed_cmd)
+        self.assertIn("place=scatter", parsed_cmd)
+        self.assertIn("walltime=01:00:00", parsed_cmd)
+        self.assertIn("BENCH_NPS=2 4 8", parsed_cmd)
+        self.assertNotIn("compute-1-0", proc.stdout)
+        self.assertNotIn("compute-1-1", proc.stdout)
+
+    def test_verbatim_select_executes_qsub(self):
+        select = "1:host=node-x:ncpus=8:ngpus=1:mpiprocs=1+1:host=node-y:ncpus=8:ngpus=1:mpiprocs=1"
+        proc = subprocess.run(
+            [
+                "bash",
+                self.submit_pbs,
+                "--qsub",
+                self.fake_qsub,
+                "--select",
+                select,
+                "--place",
+                "free",
+                "-v",
+                "BENCHES=his",
+                self.fake_script,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + "\n" + proc.stderr)
+        self.assertTrue(os.path.isfile(self.qsub_log))
+        with open(self.qsub_log, encoding="utf-8") as fh:
+            argv = fh.read().splitlines()
+        self.assertEqual(
+            argv,
+            ["-l", f"select={select}", "-l", "place=free", "-v", "BENCHES=his", self.fake_script],
+        )
+
+    def test_anonymous_chunks_and_conflict_rejection(self):
+        proc = subprocess.run(
+            [
+                "bash",
+                self.submit_pbs,
+                "--dry-run",
+                "--chunks",
+                "2",
+                "--ncpus",
+                "8",
+                "--ngpus",
+                "1",
+                "--mpiprocs",
+                "1",
+                self.fake_script,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + "\n" + proc.stderr)
+        self.assertIn("select=2:ncpus=8:ngpus=1:mpiprocs=1", proc.stdout)
+
+        bad = subprocess.run(
+            [
+                "bash",
+                self.submit_pbs,
+                "--dry-run",
+                "--hosts",
+                "node-a,node-b",
+                "--select",
+                "2:ncpus=4",
+                self.fake_script,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("at most one of", bad.stderr)
 
 
 if __name__ == "__main__":

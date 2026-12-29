@@ -8,6 +8,10 @@
 #
 #   qsub -l select=2:ncpus=16:mpiprocs=1 ...                    any 2 nodes
 #   qsub -l select=1:host=compute-3-3:ncpus=16:mpiprocs=1+1:host=compute-3-4:ncpus=16:mpiprocs=1 ...
+#   scripts/pbs/submit_pbs.sh --hosts node-a,node-b --ncpus 16 --ngpus 1 --mpiprocs 1 --place scatter <job.pbs>
+#
+# Note: `#PBS -l select=...` directives do NOT expand `qsub -v` variables; use
+# `qsub -l select=...` directly or `scripts/pbs/submit_pbs.sh` (`--dry-run` supported).
 #
 # (With Torque-style "-l nodes=N:ppn=16" the node file has 16 lines per node,
 # so prun would start 16 ranks per node.)

@@ -47,7 +47,7 @@ if [ "$check" = "1" ] && command -v nvidia-smi > /dev/null 2>&1; then
     while IFS= read -r line; do echo "[rank_wrapper] $host: $line" >&2; done <<< "$gpus"
     if grep -q 'MIG' <<< "$gpus"; then
         echo "[rank_wrapper] $host: ERROR: a MIG instance is visible; OpenCL cannot use it." >&2
-        echo "[rank_wrapper] $host: ask PBS for the GPU of vnode 0 (vnode=compute-1-0[0])." >&2
+        echo "[rank_wrapper] $host: ask PBS for a non-MIG GPU vnode (e.g., vnode=<host>[0]) or override with qsub -l select=... / scripts/pbs/submit_pbs.sh." >&2
         exit 3
     fi
 fi

@@ -8,7 +8,11 @@
 # Note: allocation shares 1 GPU per node across multiple ranks on -np 4 and -np 8
 #       (compute-3-6 requests mem=6gb for 3 ranks at -np 8).
 # Submit from the HARMONY directory: qsub scripts/pbs/job_harmony_balance_modes.pbs
+# Override machines dynamically (`#PBS -l select=` ignores `qsub -v`):
+#   qsub -l select=... -l place=... scripts/pbs/job_harmony_balance_modes.pbs
+#   scripts/pbs/submit_pbs.sh --hosts "node-a:mpiprocs=3,node-b:mpiprocs=3,node-c[0]:mpiprocs=2" --ncpus 16 --ngpus 1 --place scatter scripts/pbs/job_harmony_balance_modes.pbs
 # Override scales, repetitions, or process counts with BENCH_SCALES / BENCH_REPETITIONS / BENCH_NPS.
+# Optional host checks in run_benchmark_job.sh: EXPECTED_HOSTS, PRIMARY_HOST, PREFLIGHT_PAIRS.
 #PBS -N harmony_balance_modes
 #PBS -j oe
 #PBS -o harmony_balance_modes.out
