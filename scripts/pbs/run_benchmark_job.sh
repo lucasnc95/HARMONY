@@ -199,92 +199,244 @@ nodefile_dir="$(mktemp -d "${TMPDIR:-/tmp}/harmony_${profile}.XXXXXX")"
 trap 'rm -rf -- "$nodefile_dir"' EXIT
 allocation_nodefile="$PBS_NODEFILE"
 
-# Expected PBS slot distribution: 3+3+2 across the three permitted nodes,
-# or 8 slots on a single local host (localhost, 127.0.0.1, or $(hostname -s)).
-make_nodefile() {
-    local mode="$1"
-    local target="$2"
-    local local_host=""
-    local_host="$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo localhost)"
-    awk -v mode="$mode" -v local_host="$local_host" '
-        {
-            raw = $0
-            sub(/\[.*/, "", raw)
-            host = raw
-            if (raw != "127.0.0.1") {
-                sub(/\..*/, "", host)
-            }
-            if (NR == 1) {
-                first_host = host
-                is_local_uniform = (host == "localhost" || raw == "127.0.0.1" || host == local_host)
-            } else if (host != first_host) {
-                is_local_uniform = 0
-            }
-            if (host != "compute-0-2" && host != "compute-3-6" && host != "compute-1-0") {
-                invalid = 1
-            }
-            counts[host]++
-            lines[host, counts[host]] = $0
-            all[NR] = $0
-        }
-        END {
-            if (is_local_uniform && NR == 8) {
-                if (mode == "2" || mode == "2-alt") {
-                    print all[1]
-                    print all[2]
-                } else if (mode == "4") {
-                    for (i = 1; i <= 4; i++) print all[i]
-                } else if (mode == "8") {
-                    for (i = 1; i <= 8; i++) print all[i]
-                } else {
-                    print "Error: unsupported nodefile mode: " mode > "/dev/stderr"
-                    exit 1
-                }
-                exit 0
-            }
-            if (invalid || counts["compute-0-2"] != 3 ||
-                counts["compute-3-6"] != 3 || counts["compute-1-0"] != 2) {
-                print "Error: expected PBS slots 3+3+2 on compute-0-2, compute-3-6, compute-1-0" > "/dev/stderr"
-                exit 1
-            }
-            if (mode == "2") {
-                print lines["compute-0-2", 1]
-                print lines["compute-3-6", 1]
-            } else if (mode == "2-alt") {
-                print lines["compute-0-2", 1]
-                print lines["compute-1-0", 1]
-            } else if (mode == "4") {
-                print lines["compute-0-2", 1]
-                print lines["compute-0-2", 2]
-                print lines["compute-3-6", 1]
-                print lines["compute-1-0", 1]
-            } else if (mode == "8") {
-                for (i = 1; i <= NR; i++) print all[i]
-            } else {
-                print "Error: unsupported nodefile mode: " mode > "/dev/stderr"
-                exit 1
-            }
-        }
-    ' "$allocation_nodefile" > "$target"
-}
-
+# Dynamic PBS slot validation and subset derivation from $PBS_NODEFILE.
+# Optional environment overrides (via `qsub -v` or caller env):
+#   EXPECTED_HOSTS   Comma/space-separated hosts expected in $PBS_NODEFILE
+#                    (optional `:COUNT` suffix checks exact slot count per host).
+#   PRIMARY_HOST     Host placed first for subset ordering and default pairs
+#                    (default: first host appearing in $PBS_NODEFILE).
+#   PREFLIGHT_PAIRS  Semicolon/space-separated host pairs (`hostA:hostB` or
+#                    `hostA,hostB`; use `:` inside `qsub -v`) for preflight.
+#                    Default: `(primary, second)` and, when -np 4 or 8 is
+#                    requested on 3+ hosts, `(primary, host_k)` for each k>=3.
+full_nodefile="$nodefile_dir/nodefile.full"
 np2_nodefile="$nodefile_dir/nodefile.2"
-np2_alt_nodefile="$nodefile_dir/nodefile.2-alt"
 np4_nodefile="$nodefile_dir/nodefile.4"
 np8_nodefile="$nodefile_dir/nodefile.8"
-make_nodefile "2" "$np2_nodefile"
-make_nodefile "8" "$np8_nodefile"
+preflight_manifest="$nodefile_dir/preflight_manifest.tsv"
+local_host_name="$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo localhost)"
 
-needs_compute_1_0=0
-for np in "${validated_nps[@]}"; do
-    case "$np" in
-        4) make_nodefile "4" "$np4_nodefile"; needs_compute_1_0=1 ;;
-        8) needs_compute_1_0=1 ;;
-    esac
-done
-if [[ "$needs_compute_1_0" -eq 1 ]]; then
-    make_nodefile "2-alt" "$np2_alt_nodefile"
-fi
+python3 - "$allocation_nodefile" "$nodefile_dir" "$local_host_name" \
+    "${validated_nps[*]}" "${EXPECTED_HOSTS:-}" "${PRIMARY_HOST:-}" "${PREFLIGHT_PAIRS:-}" <<'PY'
+import os
+import re
+import sys
+from collections import OrderedDict
+
+alloc_path, out_dir, local_host_raw, nps_raw, expected_raw, primary_raw, pairs_raw = sys.argv[1:8]
+
+
+def norm_host(value: str) -> str:
+    raw = value.strip()
+    raw = re.sub(r"\[.*$", "", raw)
+    if raw != "127.0.0.1":
+        raw = raw.split(".", 1)[0]
+    return raw
+
+
+def safe_name(value: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]", "_", value)
+
+
+def fail(msg: str) -> None:
+    sys.stderr.write(f"Error: {msg}\n")
+    sys.exit(1)
+
+
+with open(alloc_path, encoding="utf-8") as fh:
+    all_lines = [line.strip() for line in fh if line.strip()]
+
+if not all_lines:
+    fail(f"PBS_NODEFILE is empty: {alloc_path}")
+
+slots_by_host: "OrderedDict[str, list[str]]" = OrderedDict()
+for line in all_lines:
+    h = norm_host(line)
+    slots_by_host.setdefault(h, []).append(line)
+
+local_host = norm_host(local_host_raw)
+host_list = list(slots_by_host.keys())
+is_local_uniform = len(host_list) == 1 and host_list[0] in ("localhost", "127.0.0.1", local_host)
+
+requested_nps = [int(tok) for tok in nps_raw.split() if tok]
+max_np = max(requested_nps) if requested_nps else 2
+if len(all_lines) < max_np:
+    fail(
+        f"expected at least {max_np} PBS slots for BENCH_NPS='{nps_raw}', "
+        f"got {len(all_lines)} across hosts {host_list}"
+    )
+
+# Optional EXPECTED_HOSTS validation (set equality + optional :COUNT per host).
+expected_hosts: "OrderedDict[str, int | None]" = OrderedDict()
+if expected_raw.strip():
+    for tok in re.split(r"[\s,]+", expected_raw.strip()):
+        if not tok:
+            continue
+        if ":" in tok:
+            h_part, c_part = tok.split(":", 1)
+            h_norm = norm_host(h_part)
+            if not h_norm or not re.fullmatch(r"[1-9][0-9]*", c_part):
+                fail(f"invalid EXPECTED_HOSTS entry '{tok}' (expected host or host:count)")
+            expected_count = int(c_part)
+        else:
+            h_norm = norm_host(tok)
+            if not h_norm:
+                fail(f"invalid EXPECTED_HOSTS entry '{tok}'")
+            expected_count = None
+        if h_norm in expected_hosts:
+            fail(f"duplicate host '{h_norm}' in EXPECTED_HOSTS")
+        expected_hosts[h_norm] = expected_count
+
+    expected_set = set(expected_hosts.keys())
+    observed_set = set(host_list)
+    if expected_set != observed_set:
+        observed_summary = ", ".join(f"{h}:{len(slots_by_host[h])}" for h in host_list)
+        expected_summary = ", ".join(
+            f"{h}:{c}" if c is not None else h for h, c in expected_hosts.items()
+        )
+        fail(
+            f"PBS allocation hosts mismatch (expected [{expected_summary}], "
+            f"got [{observed_summary}])"
+        )
+    for h, c in expected_hosts.items():
+        if c is not None and len(slots_by_host[h]) != c:
+            fail(
+                f"PBS slot count mismatch for host '{h}' "
+                f"(expected {c}, got {len(slots_by_host[h])})"
+            )
+elif not is_local_uniform and len(host_list) < 2:
+    observed_summary = ", ".join(f"{h}:{len(slots_by_host[h])}" for h in host_list)
+    fail(
+        f"expected at least 2 distinct hosts in non-local PBS allocation (got [{observed_summary}]); "
+        "pass EXPECTED_HOSTS=<host> to allow a single non-local host"
+    )
+
+# Optional PRIMARY_HOST ordering.
+if primary_raw.strip():
+    primary_host = norm_host(primary_raw)
+    if primary_host not in slots_by_host:
+        fail(f"PRIMARY_HOST '{primary_host}' not found in PBS allocation hosts {host_list}")
+    ordered_hosts = [primary_host] + [h for h in host_list if h != primary_host]
+else:
+    ordered_hosts = list(host_list)
+
+
+def write_lines(path: str, lines: list[str]) -> None:
+    with open(path, "w", encoding="utf-8") as out:
+        for line in lines:
+            out.write(line + "\n")
+
+
+def select_round_robin(count: int) -> list[str]:
+    picked: list[str] = []
+    round_idx = 0
+    while len(picked) < count:
+        added = False
+        for h in ordered_hosts:
+            host_slots = slots_by_host[h]
+            if round_idx < len(host_slots):
+                picked.append(host_slots[round_idx])
+                added = True
+                if len(picked) == count:
+                    break
+        if not added:
+            break
+        round_idx += 1
+    if len(picked) < count:
+        fail(f"could not select {count} slots from PBS allocation (only {len(picked)} available)")
+    return picked
+
+
+def select_pair(h1: str, h2: str) -> list[str]:
+    if h1 not in slots_by_host:
+        fail(f"preflight host '{h1}' not found in PBS allocation hosts {host_list}")
+    if h2 not in slots_by_host:
+        fail(f"preflight host '{h2}' not found in PBS allocation hosts {host_list}")
+    if h1 == h2:
+        if len(slots_by_host[h1]) < 2:
+            fail(f"preflight pair '{h1},{h2}' requires at least 2 slots on '{h1}'")
+        return [slots_by_host[h1][0], slots_by_host[h1][1]]
+    return [slots_by_host[h1][0], slots_by_host[h2][0]]
+
+
+# Full allocation for --check-gpus across every allocated slot.
+write_lines(os.path.join(out_dir, "nodefile.full"), all_lines)
+
+# Always prepare nodefile.2 for subset/prun probing when >= 2 slots exist.
+if len(all_lines) >= 2:
+    write_lines(os.path.join(out_dir, "nodefile.2"), select_round_robin(2))
+for np in requested_nps:
+    if np == 2:
+        continue
+    if np == len(all_lines):
+        write_lines(os.path.join(out_dir, f"nodefile.{np}"), all_lines)
+    else:
+        write_lines(os.path.join(out_dir, f"nodefile.{np}"), select_round_robin(np))
+
+# Build preflight pair manifest.
+preflight_entries: list[tuple[str, str, str, str]] = []
+if pairs_raw.strip():
+    raw_pairs = [p.strip() for p in re.split(r"[\s;]+", pairs_raw.strip()) if p.strip()]
+    for idx, pair_tok in enumerate(raw_pairs):
+        sep = ":" if ":" in pair_tok else ","
+        parts = [p.strip() for p in pair_tok.split(sep)]
+        if len(parts) != 2 or not parts[0] or not parts[1]:
+            fail(f"invalid PREFLIGHT_PAIRS entry '{pair_tok}' (expected hostA:hostB or hostA,hostB)")
+        ha, hb = norm_host(parts[0]), norm_host(parts[1])
+        pair_lines = select_pair(ha, hb)
+        pair_path = os.path.join(out_dir, f"nodefile.preflight.{idx}")
+        write_lines(pair_path, pair_lines)
+        if idx == 0:
+            json_name = "topo_metrics_cluster.json"
+            stdout_name = "topo_probe.stdout"
+        else:
+            tag = f"{safe_name(ha)}_{safe_name(hb)}"
+            json_name = f"topo_metrics_cluster_{tag}.json"
+            stdout_name = f"topo_probe_{tag}.stdout"
+        preflight_entries.append((f"{ha},{hb}", pair_path, json_name, stdout_name))
+else:
+    if is_local_uniform:
+        pair_lines = select_pair(ordered_hosts[0], ordered_hosts[0])
+        pair_path = os.path.join(out_dir, "nodefile.preflight.0")
+        write_lines(pair_path, pair_lines)
+        preflight_entries.append(
+            (f"{ordered_hosts[0]},{ordered_hosts[0]}", pair_path, "topo_metrics_cluster.json", "topo_probe.stdout")
+        )
+    elif len(ordered_hosts) == 1:
+        # Single non-local host explicitly allowed via EXPECTED_HOSTS.
+        pair_lines = select_pair(ordered_hosts[0], ordered_hosts[0])
+        pair_path = os.path.join(out_dir, "nodefile.preflight.0")
+        write_lines(pair_path, pair_lines)
+        preflight_entries.append(
+            (f"{ordered_hosts[0]},{ordered_hosts[0]}", pair_path, "topo_metrics_cluster.json", "topo_probe.stdout")
+        )
+    else:
+        primary, secondary = ordered_hosts[0], ordered_hosts[1]
+        pair_path = os.path.join(out_dir, "nodefile.preflight.0")
+        write_lines(pair_path, select_pair(primary, secondary))
+        preflight_entries.append(
+            (f"{primary},{secondary}", pair_path, "topo_metrics_cluster.json", "topo_probe.stdout")
+        )
+        if any(np in (4, 8) for np in requested_nps):
+            for idx, extra_host in enumerate(ordered_hosts[2:], start=1):
+                epath = os.path.join(out_dir, f"nodefile.preflight.{idx}")
+                write_lines(epath, select_pair(primary, extra_host))
+                tag = safe_name(extra_host)
+                preflight_entries.append(
+                    (
+                        f"{primary},{extra_host}",
+                        epath,
+                        f"topo_metrics_cluster_{tag}.json",
+                        f"topo_probe_{tag}.stdout",
+                    )
+                )
+
+with open(os.path.join(out_dir, "preflight_manifest.tsv"), "w", encoding="utf-8") as mf:
+    for label, ppath, jname, sname in preflight_entries:
+        mf.write(f"{label}\t{ppath}\t{jname}\t{sname}\n")
+PY
+
+allocation_slots="$(wc -l < "$full_nodefile")"
 
 nodefile_for_np() {
     case "$1" in
@@ -329,7 +481,7 @@ fi
 launcher_for_subset() {
     local np="$1"
     local nodefile="$2"
-    if [[ "$use_mpiexec_hostfile" -eq 1 && "$np" -ne 8 ]]; then
+    if [[ "$use_mpiexec_hostfile" -eq 1 && "$np" -ne "$allocation_slots" ]]; then
         printf '%s' "${mpiexec_prefix_cmd[*]} --hostfile $nodefile -np $np"
     elif [[ "$use_mpiexec_hostfile" -eq 0 ]]; then
         local -a tokens=()
@@ -358,7 +510,7 @@ launcher_for_subset() {
 }
 
 echo "=== Checking GPU/MIG visibility on the full allocation ==="
-export PBS_NODEFILE="$np8_nodefile"
+export PBS_NODEFILE="$full_nodefile"
 if ! run_mpi bash "$HARMONY_ROOT/scripts/pbs/rank_wrapper.sh" --check-gpus -- true < /dev/null; then
     echo "Error: GPU/MIG verification failed" >&2
     exit 1
@@ -430,12 +582,11 @@ PY
         "$halo_bin" --require-gpu --timeout-seconds "$remaining"
 }
 
-run_preflight_pair "compute-0-2,compute-3-6" "$np2_nodefile" \
-    "$output_root/topo_metrics_cluster.json" "$output_root/topo_probe.stdout"
-if [[ "$needs_compute_1_0" -eq 1 ]]; then
-    run_preflight_pair "compute-0-2,compute-1-0" "$np2_alt_nodefile" \
-        "$output_root/topo_metrics_cluster_compute-1-0.json" "$output_root/topo_probe_compute-1-0.stdout"
-fi
+while IFS=$'\t' read -r pair_label pair_nodefile pair_json pair_stdout; do
+    [[ -n "$pair_label" ]] || continue
+    run_preflight_pair "$pair_label" "$pair_nodefile" \
+        "$output_root/$pair_json" "$output_root/$pair_stdout"
+done < "$preflight_manifest"
 
 runner_args=(
     --bin-dir "$bin_dir"

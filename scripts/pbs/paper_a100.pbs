@@ -11,6 +11,7 @@
 # Submit from the HARMONY directory:
 #   qsub scripts/pbs/paper_a100.pbs                      # every benchmark, 10 runs each
 #   qsub -v BENCHES=map scripts/pbs/paper_a100.pbs       # one benchmark per job
+#   Override node dynamically via `qsub -l select=...` or `scripts/pbs/submit_pbs.sh --hosts ...`.
 #
 # Results: results/paper/<bench>/double/a100/gpu/
 # Variables: see scripts/pbs/paper_run.sh. Statistics: scripts/pbs/paper_stats.sh

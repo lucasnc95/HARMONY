@@ -18,6 +18,8 @@
 #include "detail/load_math.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <sstream>
 
 namespace harmony {
@@ -59,6 +61,10 @@ void append_unique(std::vector<cl_event>& out, const std::vector<cl_event>& even
 
 void Runtime::Impl::prune_micro_partitions_for_halos(std::size_t max_halo_width) {
     if (max_halo_width == 0 || partitions_.size() < 2 || !partition_.has_value()) return;
+    if (partition_generation_ == verified_halo_generation_ &&
+        max_halo_width <= verified_safe_halo_width_) {
+        return;
+    }
 
     auto has_unsafe_micro = [&](const std::vector<DevicePartition>& parts) {
         std::size_t active = 0;
@@ -137,6 +143,8 @@ void Runtime::Impl::prune_micro_partitions_for_halos(std::size_t max_halo_width)
     if (local_rebalance != 0) {
         rebalance_to(new_cum);
     }
+    verified_halo_generation_ = partition_generation_;
+    verified_safe_halo_width_ = max_halo_width;
 }
 
 void Runtime::Impl::execute(const ExecutionStep& step) {
@@ -181,11 +189,19 @@ void Runtime::Impl::execute(const ExecutionStep& step) {
     // Statistics of the interval since the previous one: every
     // statistics_interval_ iterations (or the report sample interval) and
     // after every balancing decision (the same iterations on every rank),
-    // whatever the balancing policy. Printed only when the statistics are on.
+    // whatever the balancing policy. In BalanceMode::adaptive with automatic
+    // report sampling (statistics_interval_ == 0 and execution_report_interval_ == 0),
+    // samples align strictly to lockstep balancing decisions to avoid injecting
+    // unaligned fixed-modulus pipeline drains. Printed only when the statistics are on.
     if (statistics_interval_ > 0 || !execution_report_path_.empty()) {
         const std::size_t it = iteration_counter_ - timing_start_iteration_;
         const bool decision = balance_log_.size() != decisions_before;
-        const bool scheduled = it % static_cast<std::size_t>(sample_interval(step)) == 0;
+        const bool adaptive_auto_report =
+            statistics_interval_ == 0 && execution_report_interval_ == 0 &&
+            step.balance.mode == BalanceMode::adaptive;
+        const bool scheduled =
+            !adaptive_auto_report &&
+            (it % static_cast<std::size_t>(sample_interval(step)) == 0);
         if ((scheduled || decision) && it != last_statistics_iteration_) {
             const char* trigger =
                 decision ? (balance_log_.back().warmup_probe ? "warm-up probe" : "balancing") : "interval";
@@ -525,11 +541,20 @@ std::vector<FieldHandle> Runtime::Impl::fields_used_by(const ExecutionStep& step
 
 namespace {
 
-constexpr std::size_t kAdaptiveDefaultWarmup = 10;
-constexpr std::size_t kAdaptiveVerifyWindow = 8;
-constexpr std::size_t kAdaptiveMaxWindow = 1024;
-constexpr std::size_t kAdaptiveSkewMinWindow = 64;
-constexpr std::size_t kAdaptiveSkewCheckMask = 15u;
+constexpr std::size_t kAdaptiveAutoWarmupSteps = 2; // one double-buffer structural cycle after discarding step 1
+constexpr double kAdaptivePaybackEps = 1.0e-12;
+
+std::size_t double_adaptive_window(std::size_t current,
+                                   bool unbounded_total,
+                                   std::size_t remaining_iterations) {
+    constexpr std::size_t kHalfMax = std::numeric_limits<std::size_t>::max() / 2;
+    const std::size_t base = std::max<std::size_t>(1, current);
+    std::size_t next = (base <= kHalfMax) ? (base << 1) : std::numeric_limits<std::size_t>::max();
+    if (!unbounded_total && remaining_iterations > 0) {
+        next = std::min(next, remaining_iterations);
+    }
+    return std::max<std::size_t>(1, next);
+}
 
 } // namespace
 
@@ -563,34 +588,43 @@ void Runtime::Impl::maybe_balance_after_step(const ExecutionStep& step) {
 
     bool scheduled = false;
     bool probe = false;
-    bool early_skew_wakeup = false;
     std::size_t adaptive_elapsed_window = 0;
 
     if (is_adaptive) {
-        if (!adaptive_schedule_initialized_) {
-            const std::size_t initial_warmup = (warmup > 0) ? warmup : kAdaptiveDefaultWarmup;
-            adaptive_warmup_steps_ = initial_warmup;
-            adaptive_window_ = initial_warmup;
-            adaptive_last_check_iteration_ = 0;
-            adaptive_next_check_iteration_ = initial_warmup;
-            adaptive_polish_pending_ = true;
-            adaptive_coherence_horizon_ = 2 * initial_warmup;
-            adaptive_skew_bits_ = 0;
-            adaptive_last_skew_window_.clear();
-            adaptive_schedule_initialized_ = true;
+        if (!adaptive_.schedule_initialized) {
+            if (warmup > 0) {
+                adaptive_.warmup_steps = warmup;
+                adaptive_.window = warmup;
+                adaptive_.last_check_iteration = 0;
+                adaptive_.next_check_iteration = warmup;
+                adaptive_.discard_cold_start_pending = false;
+            } else {
+                // Structural auto-warmup: discard cold-start iteration 1 timing overhead
+                // without migrating, then probe after one full two-step double-buffer cycle.
+                adaptive_.warmup_steps = kAdaptiveAutoWarmupSteps;
+                adaptive_.window = kAdaptiveAutoWarmupSteps;
+                adaptive_.last_check_iteration = 1;
+                adaptive_.next_check_iteration = 1 + kAdaptiveAutoWarmupSteps;
+                adaptive_.discard_cold_start_pending = true;
+            }
+            adaptive_.first_probe_done = false;
+            adaptive_.coherence_horizon = 0;
+            adaptive_.horizon_polish_skip = false;
+            adaptive_.prev_shares.clear();
+            adaptive_.schedule_initialized = true;
         }
-        adaptive_elapsed_window = it - adaptive_last_check_iteration_;
-        scheduled = (it >= adaptive_next_check_iteration_);
-        if (!scheduled && policy.enable_skew_watchdog &&
-            adaptive_window_ >= kAdaptiveSkewMinWindow &&
-            adaptive_elapsed_window > 0 &&
-            (adaptive_elapsed_window & kAdaptiveSkewCheckMask) == 0 &&
-            it < adaptive_next_check_iteration_) {
-            scheduled = evaluate_adaptive_skew_watchdog();
-            early_skew_wakeup = scheduled;
+        if (adaptive_.discard_cold_start_pending) {
+            reset_balance_window_events();
+            adaptive_.discard_cold_start_pending = false;
+            adaptive_.last_check_iteration = it;
+            adaptive_.next_check_iteration = it + adaptive_.warmup_steps;
+            return;
         }
-        probe = scheduled && (adaptive_last_check_iteration_ == 0);
+        adaptive_elapsed_window = it - adaptive_.last_check_iteration;
+        scheduled = (it >= adaptive_.next_check_iteration);
+        probe = scheduled && !adaptive_.first_probe_done;
         if (!scheduled) return;
+        adaptive_.first_probe_done = true;
     } else {
         scheduled = (it % interval == 0) && (is_dynamic || !static_balance_attempted_);
         probe = !scheduled && warmup > 0 && it == warmup;
@@ -620,36 +654,80 @@ void Runtime::Impl::maybe_balance_after_step(const ExecutionStep& step) {
     record.power_budget_watts = policy.use_power_cap ? policy.power_budget_watts : 0.0;
     for (const DevicePartition& p : partitions_) record.elements_before.push_back(p.element_count);
 
-    validate_collective_balance_inputs(fields, "maybe_balance_after_step()");
+    if (!is_adaptive) {
+        validate_collective_balance_inputs(fields, "maybe_balance_after_step()");
+    }
     if (is_hierarchical) {
         record.applied = maybe_rebalance_hierarchical(fields, policy, record);
     } else if (fields.empty()) {
-        reset_balance_window_events();
+        if (is_adaptive) {
+            bool window_drained = false;
+            collect_adaptive_times_and_validate(fields, "maybe_balance_after_step()", window_drained,
+                                                /*collect_times=*/false);
+            reset_balance_window_events(!window_drained);
+        } else {
+            reset_balance_window_events();
+        }
         record.reason = "no proportional field to move";
     } else if (is_adaptive) {
-        record.applied = maybe_rebalance_adaptive(fields, policy, record, adaptive_elapsed_window, step.halos);
+        record.applied = maybe_rebalance_adaptive(fields, policy, record, adaptive_elapsed_window,
+                                                  step.halos, step.halo_sync);
     } else {
         record.applied = is_threshold ? maybe_rebalance_from_timings(fields, policy, record)
                                       : maybe_rebalance_profiled(fields, policy, record);
     }
 
     if (is_adaptive) {
-        adaptive_last_check_iteration_ = it;
-        adaptive_skew_bits_ = 0;
-        adaptive_last_skew_window_.clear();
-        if (adaptive_polish_pending_) {
-            adaptive_polish_pending_ = false;
-            adaptive_window_ =
-                std::min(std::max<std::size_t>(1, 2 * adaptive_warmup_steps_), kAdaptiveMaxWindow);
-        } else if (record.applied && !adaptive_last_was_rollback_) {
-            adaptive_window_ = kAdaptiveVerifyWindow;
-        } else if (early_skew_wakeup && !record.applied) {
-            // Keep adaptive_window_ unchanged on an early skew-watchdog no-op wakeup.
+        adaptive_.last_check_iteration = it;
+        const bool unbounded_total = (policy.total_iterations <= 0);
+        const std::size_t remaining_iterations = unbounded_total
+            ? std::numeric_limits<std::size_t>::max()
+            : ((it < static_cast<std::size_t>(policy.total_iterations))
+                   ? (static_cast<std::size_t>(policy.total_iterations) - it)
+                   : 0);
+        const std::size_t resume_window = std::max(adaptive_.window, adaptive_.pre_verify_window);
+        if (record.applied && !adaptive_.last_was_rollback) {
+            const double denom = std::max(kAdaptivePaybackEps, adaptive_.last_gain_per_iter);
+            const double raw_payback = std::ceil(adaptive_.last_migration_cost / denom);
+            if (adaptive_.last_was_hold_release) {
+                const std::size_t upper =
+                    std::max(adaptive_.warmup_steps, kAdaptiveAutoWarmupSteps);
+                const std::size_t lower = std::min(kAdaptiveAutoWarmupSteps, upper);
+                std::size_t payback_steps = upper;
+                if (std::isfinite(raw_payback) && raw_payback < static_cast<double>(upper)) {
+                    payback_steps =
+                        std::max<std::size_t>(1, static_cast<std::size_t>(raw_payback));
+                }
+                const std::size_t verify_window = std::clamp(payback_steps, lower, upper);
+                adaptive_.pre_verify_window =
+                    (verify_window < resume_window) ? resume_window : 0;
+                adaptive_.window = verify_window;
+            } else if (adaptive_.last_needs_fast_verify) {
+                adaptive_.pre_verify_window = 0;
+                adaptive_.window = adaptive_.warmup_steps;
+            } else {
+                adaptive_.pre_verify_window = 0;
+                const std::size_t upper = std::max(adaptive_.warmup_steps, resume_window);
+                std::size_t payback_steps = upper;
+                if (std::isfinite(raw_payback) && raw_payback < static_cast<double>(upper)) {
+                    payback_steps =
+                        std::max<std::size_t>(1, static_cast<std::size_t>(raw_payback));
+                }
+                adaptive_.window = std::clamp(payback_steps, adaptive_.warmup_steps, upper);
+            }
         } else {
-            adaptive_window_ = std::min(adaptive_window_ << 1, kAdaptiveMaxWindow);
+            adaptive_.window =
+                double_adaptive_window(resume_window, unbounded_total, remaining_iterations);
+            adaptive_.pre_verify_window = 0;
         }
-        adaptive_last_was_rollback_ = false;
-        adaptive_next_check_iteration_ = it + adaptive_window_;
+        if (!unbounded_total && remaining_iterations > 0) {
+            adaptive_.window = std::min(adaptive_.window, remaining_iterations);
+        }
+        adaptive_.window = std::max<std::size_t>(1, adaptive_.window);
+        adaptive_.last_was_rollback = false;
+        adaptive_.last_needs_fast_verify = false;
+        adaptive_.last_was_hold_release = false;
+        adaptive_.next_check_iteration = it + adaptive_.window;
     }
 
     for (const DevicePartition& p : partitions_) record.elements_after.push_back(p.element_count);

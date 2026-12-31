@@ -191,7 +191,11 @@ public:
     // intervals that cover the whole run. The intervals end every
     // `sample_iterations` iterations (0 = the statistics interval if set,
     // otherwise 1/20 of the iterations known from the balancing policy,
-    // otherwise 100) and at every balancing decision. The format is described
+    // otherwise 100) and at every balancing decision. In BalanceMode::adaptive
+    // with `sample_iterations = 0` and periodic statistics disabled, automatic
+    // execution-report intervals are recorded at balancing decisions (plus the
+    // closing "end" interval) to avoid injecting unaligned pipeline drains. The
+    // format is described
     // in README.md ("Execution report"); tools/harmony_plot.py draws it.
     void set_execution_report(const std::string& path, int sample_iterations = 0);
     // Collective. Rank 0 writes the execution report to `path` now.
@@ -208,6 +212,8 @@ public:
     void set_simulated_ranks_for_testing(int ranks) noexcept;
     void set_simulated_times(const std::vector<double>& times) noexcept;
     void clear_simulated_times() noexcept;
+    void set_simulated_halo_times(const std::vector<double>& times) noexcept;
+    void clear_simulated_halo_times() noexcept;
     void set_simulated_migration_seconds(double seconds) noexcept;
     void clear_simulated_migration_seconds() noexcept;
 

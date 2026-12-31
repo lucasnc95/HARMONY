@@ -273,6 +273,54 @@ void test_hwtopolb_runtime_mpi_bcast_seed_sync(int argc, char** argv) {
     assert(erad_p0 == hw0_p0);
 }
 
+void test_hwtopolb_legacy_attempt_seed_increments(int argc, char** argv) {
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    rt.set_simulated_devices_count(2);
+    rt.set_partition({1000000, 1, sizeof(float), 1});
+    auto f = rt.create_field({"u", 1000000, 1, sizeof(float), harmony::BufferUsage::read_write, nullptr,
+                              harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::dynamic_threshold;
+    policy.interval = 1;
+    policy.threshold = 0.01f;
+    policy.algorithm = harmony::BalanceAlgorithm::hwtopolb;
+    policy.perturbation_factor = 0.2f;
+    policy.seed = 42u;
+
+    auto step = rt.step("legacy_seed_seq")
+        .with_balance(policy)
+        .tag_field(f, harmony::StepFieldRole::rebalance_source)
+        .build();
+    rt.start_timing();
+    rt.set_simulated_times({0.005, 0.010});
+    rt.execute(step);
+    rt.set_simulated_times({0.010, 0.005});
+    rt.execute(step);
+    rt.stop_timing();
+
+    const auto rep = rt.timing_report();
+    assert(rep.balance.size() == 2);
+    assert(rep.balance[0].seed == 42u);
+    if (rep.balance[1].seed != 43u) {
+        std::cerr << "RED[6A]: legacy attempt 1 seed=" << rep.balance[1].seed << " (expected 43)\n";
+    }
+    // Legacy modes retain pre-PR #71 sequential seed (policy_seed + balance_attempts_).
+    assert(rep.balance[1].seed == 43u);
+    const auto parts = rt.partitions();
+    std::vector<unsigned long long> counts;
+    for (const auto& p : parts) counts.push_back(static_cast<unsigned long long>(p.element_count));
+    std::vector<unsigned long long> rank0_counts = counts;
+    int comm_size = 1;
+    MPI_Comm_size(MPI_COMM_WORLD, &comm_size);
+    if (comm_size > 1) {
+        MPI_Bcast(rank0_counts.data(), static_cast<int>(rank0_counts.size()),
+                  MPI_UNSIGNED_LONG_LONG, 0, MPI_COMM_WORLD);
+        assert(counts == rank0_counts);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -284,6 +332,7 @@ int main(int argc, char** argv) {
     test_hwtopolb_zero_perturbation_matches_erad_bit_for_bit();
     test_hwtopolb_stochastic_perturbation_and_seed_determinism();
     test_hwtopolb_runtime_mpi_bcast_seed_sync(argc, argv);
+    test_hwtopolb_legacy_attempt_seed_increments(argc, argv);
 
     if (rank == 0) {
         std::cout << "[PASS] test_algorithms\n";

@@ -89,6 +89,7 @@ void Runtime::Impl::apply_partitions(const std::vector<FieldHandle>& fields,
     sync_devices_or_ranks();
     redistribute_selected_registered_fields(fields, old_parts, new_parts, synchronize_ranks);
     partitions_ = new_parts;
+    bump_partition_generation();
     current_loads_ = loads_from_partitions(partitions_);
     sync_devices_or_ranks();
     reset_balance_window_events();
@@ -103,8 +104,8 @@ void Runtime::Impl::apply_partitions(const std::vector<FieldHandle>& fields,
 
     if (synchronize_ranks) {
         const std::vector<FieldHandle> prop_fields = unique_existing_proportional_fields(fields);
-        const std::size_t critical_bytes = max_bytes_received_by_a_rank(prop_fields, old_parts, new_parts);
-        if (critical_bytes > 0) {
+        const MigrationVolume critical_volume = critical_migration_volume(prop_fields, old_parts, new_parts);
+        if (!critical_volume.empty()) {
             double global_migration_seconds = record.migration_seconds;
             if (mpi_size_ > 1) {
                 PhaseTimer mpi_timer(*this, Phase::mpi_balance);
@@ -113,7 +114,7 @@ void Runtime::Impl::apply_partitions(const std::vector<FieldHandle>& fields,
                                   MPI_DOUBLE, MPI_MAX, comm_),
                     "MPI_Allreduce(migration calibration seconds)");
             }
-            update_migration_cost_model(critical_bytes, prop_fields.size(), global_migration_seconds);
+            update_migration_cost_model(critical_volume, prop_fields.size(), global_migration_seconds);
         }
     }
 }

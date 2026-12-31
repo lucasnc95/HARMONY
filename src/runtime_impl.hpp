@@ -182,6 +182,8 @@ public:
     void set_simulated_ranks_for_testing(int ranks) noexcept;
     void set_simulated_times(const std::vector<double>& times) noexcept;
     void clear_simulated_times() noexcept;
+    void set_simulated_halo_times(const std::vector<double>& times) noexcept;
+    void clear_simulated_halo_times() noexcept;
     void set_simulated_migration_seconds(double seconds) noexcept;
     void clear_simulated_migration_seconds() noexcept;
     void set_topo_metrics(const TopoMetrics& metrics);
@@ -290,8 +292,13 @@ private:
     int local_index_of_global_device(int g) const;
     void rebuild_partitions_equal_like_wrapper();
     std::size_t cut_unit(std::size_t parts) const;
+    void fill_partitions_from_loads(const std::vector<float>& loads,
+                                    std::vector<DevicePartition>& out,
+                                    bool allow_empty = false) const;
     std::vector<DevicePartition> partitions_from_loads(const std::vector<float>& loads,
                                                        bool allow_empty = false) const;
+    void fill_loads_from_partitions(const std::vector<DevicePartition>& parts,
+                                    std::vector<float>& out) const;
     std::vector<float> loads_from_partitions(const std::vector<DevicePartition>& parts) const;
 
     // --- execution.cpp ------------------------------------------------------
@@ -303,6 +310,10 @@ private:
     std::vector<ResolvedFieldArg> resolve_field_args(const KernelInvocation& ki, const ExecutionStep& step) const;
     void validate_invocation(const KernelInvocation& ki, const std::vector<ResolvedFieldArg>& fields) const;
     void prune_micro_partitions_for_halos(std::size_t max_halo_width);
+    void bump_partition_generation() noexcept {
+        ++partition_generation_;
+        verified_safe_halo_width_ = 0;
+    }
     std::vector<std::size_t> assign_queues(const std::vector<std::vector<ResolvedFieldArg>>& fields) const;
     void run_invocation(const KernelInvocation& ki, const std::vector<ResolvedFieldArg>& fields,
                         std::size_t queue_slot, HaloSync sync);
@@ -337,7 +348,9 @@ private:
     void append_balance_window_kernel_events(std::size_t local_device, cl_event ev, int kernel);
     void track_transfer_event(std::size_t local_device, cl_event ev, CopyKind kind, std::size_t bytes);
     void update_balance_window_events(bool wait);
-    void reset_balance_window_events();
+    void reset_balance_window_events(bool wait_for_events = true);
+    void fill_balance_window_elapsed_local(std::vector<double>& elapsed,
+                                           std::vector<double>* elapsed_with_halo = nullptr);
     std::vector<double> compute_balance_window_elapsed_local();
     void update_device_timings(const std::vector<double>& elapsed_local);
 
@@ -390,35 +403,73 @@ private:
     bool maybe_rebalance_adaptive(const std::vector<FieldHandle>& requested_fields,
                                   const AutoBalancePolicy& policy, BalanceRecord& record,
                                   std::size_t current_window,
-                                  const std::vector<HaloSpec>& halos = {});
+                                  const std::vector<HaloSpec>& halos = {},
+                                  HaloSync halo_sync = HaloSync::overlap);
     bool propose_adaptive_division(std::vector<DevicePartition>& new_parts,
                                    const AutoBalancePolicy& policy, BalanceRecord& record,
                                    const std::vector<double>& times,
                                    const std::vector<HaloSpec>& halos,
+                                   HaloSync halo_sync,
+                                   double current_jitter,
                                    std::vector<double>& effective_capacities,
+                                   std::vector<double>& unperturbed_s_hat,
+                                   std::vector<double>& per_iter_times,
+                                   bool& hold_sensitivity_history,
                                    std::string& proposal_note);
-    std::size_t update_adaptive_coherence_horizon(const std::vector<double>& times,
-                                                  const std::vector<DevicePartition>& parts,
+    bool evaluate_adaptive_pruning(std::size_t n,
+                                   const std::vector<double>& times,
+                                   std::size_t window_iterations,
+                                   const std::vector<double>& effective_capacities,
+                                   const std::vector<double>& unperturbed_s_hat,
+                                   const std::vector<HaloSpec>& halos,
+                                   HaloSync halo_sync,
+                                   std::size_t halo_bytes_per_boundary,
+                                   std::size_t halo_field_count,
+                                   std::vector<float>& proposed);
+    bool evaluate_adaptive_rollback(const std::vector<FieldHandle>& fields,
+                                    const std::vector<double>& times,
+                                    std::size_t window_iterations,
+                                    std::size_t current_window,
+                                    double current_jitter,
+                                    std::size_t remaining_iterations,
+                                    bool unbounded_total,
+                                    BalanceRecord& record);
+    std::size_t update_adaptive_coherence_horizon(const std::vector<double>& unperturbed_s_hat,
                                                   std::size_t current_window,
                                                   std::size_t remaining_iterations,
                                                   bool unbounded_total);
-    bool evaluate_adaptive_skew_watchdog();
     bool maybe_rebalance_hierarchical(const std::vector<FieldHandle>& requested_fields,
                                       const AutoBalancePolicy& policy, BalanceRecord& record);
     std::vector<double> collect_global_balance_times_from_window(const char* context);
+    void collect_adaptive_times_and_validate(const std::vector<FieldHandle>& fields,
+                                             const char* context,
+                                             bool& window_drained,
+                                             bool collect_times = true);
     unsigned int synchronize_hwtopolb_seed(unsigned int policy_seed);
+    unsigned int adaptive_hwtopolb_seed(unsigned int policy_seed) const;
     void apply_collective_power_cap(std::vector<float>& proposed, const AutoBalancePolicy& policy,
                                     BalanceRecord& record);
     bool propose_division(std::vector<DevicePartition>& new_parts, const AutoBalancePolicy& policy,
                           BalanceRecord& record, const char* context,
                           const std::vector<double>* precollected_times = nullptr);
-    std::size_t max_bytes_received_by_a_rank(const std::vector<FieldHandle>& fields,
-                                             const std::vector<DevicePartition>& old_parts,
-                                             const std::vector<DevicePartition>& new_parts) const;
+    struct MigrationVolume {
+        std::size_t intra_bytes{0};
+        std::size_t inter_bytes{0};
+        bool empty() const noexcept { return intra_bytes == 0 && inter_bytes == 0; }
+    };
+    MigrationVolume critical_migration_volume(const std::vector<FieldHandle>& fields,
+                                                const std::vector<DevicePartition>& old_parts,
+                                                const std::vector<DevicePartition>& new_parts) const;
     void load_profiling_data(const std::string& profiling_file);
-    void update_migration_cost_model(std::size_t critical_bytes,
+    void seed_migration_priors_from_topo(const TopoMetrics& metrics);
+    const detail::ProfileSegment* lookup_profile_segment(std::size_t total_bytes) const;
+    double profile_segment_slope(std::size_t total_bytes) const;
+    double effective_intra_slope(std::size_t total_bytes) const;
+    double effective_inter_slope(std::size_t total_bytes) const;
+    void update_migration_cost_model(const MigrationVolume& volume,
                                      std::size_t field_count,
                                      double migration_seconds);
+    double get_migration_overhead(const MigrationVolume& volume, std::size_t field_count = 1) const;
     double get_migration_overhead(std::size_t volume, std::size_t field_count = 1) const;
 
     // --- logging.cpp --------------------------------------------------------
@@ -449,6 +500,9 @@ private:
     std::vector<int> all_device_counts_;  // devices per rank
     std::vector<DevicePartition> partitions_;
     std::optional<PartitionSpec> partition_;
+    std::uint64_t partition_generation_{0};
+    std::uint64_t verified_halo_generation_{0};
+    std::size_t verified_safe_halo_width_{0};
 
     std::unordered_map<int, detail::RegisteredField> fields_;
     std::unordered_map<int, detail::RegisteredKernel> kernels_;
@@ -480,33 +534,168 @@ private:
     bool profiling_data_has_file_{false};
     std::string profiling_file_loaded_;
     bool migration_cost_calibrated_{false};
-    double migration_slope_{0.0};
+    bool migration_intra_calibrated_{false};
+    bool migration_inter_calibrated_{false};
+    double migration_slope_intra_{0.0};
+    double migration_slope_inter_{0.0};
+    double migration_topo_intra_prior_{0.0};
+    double migration_topo_inter_prior_{0.0};
     double migration_sync_latency_{0.0};
     std::size_t migration_calibration_samples_{0};
+    std::size_t migration_intra_samples_{0};
+    std::size_t migration_inter_samples_{0};
 
-    // Adaptive load-balancing state (replicated deterministically across ranks).
-    bool adaptive_schedule_initialized_{false};
-    bool adaptive_polish_pending_{false};
-    std::size_t adaptive_warmup_steps_{0};
-    std::size_t adaptive_window_{0};
-    std::size_t adaptive_last_check_iteration_{0};
-    std::size_t adaptive_next_check_iteration_{0};
-    std::size_t adaptive_coherence_horizon_{0};
-    std::vector<double> adaptive_prev_shares_;
-    std::uint32_t adaptive_skew_bits_{0};
-    std::vector<double> adaptive_last_skew_window_;
-    // S1: marginal elasticity guard & post-migration circuit-breaker rollback state.
-    bool adaptive_verify_pending_{false};
-    bool adaptive_last_was_rollback_{false};
-    std::vector<DevicePartition> prev_partitions_;
-    std::vector<std::size_t> adaptive_prev_elements_;
-    std::vector<double> adaptive_prev_iter_times_;
-    double adaptive_t_max_before_{0.0};
-    std::vector<int> adaptive_boundary_cooldown_dir_;
-    std::vector<std::size_t> adaptive_boundary_cooldown_until_;
-    // S9/S10: post-warmup under-relaxation damping & reversible device pruning state.
-    bool adaptive_damping_active_{false};
-    std::vector<double> adaptive_cached_capacities_;
+    // Consolidated adaptive load-balancing state (replicated deterministically across ranks).
+    struct AdaptiveCooldownState {
+        std::uint64_t neg_mask{0};
+        std::uint64_t pos_mask{0};
+        std::vector<std::int8_t> dir_fallback;
+        std::vector<std::size_t> until;
+
+        void reset() {
+            neg_mask = 0;
+            pos_mask = 0;
+            dir_fallback.clear();
+            until.clear();
+        }
+    };
+
+    struct AdaptiveSensitivityHistory {
+        std::vector<double> prev_applied_shares;
+        std::vector<double> prev_capacity_shares;
+        std::vector<double> prev_per_iter_times;
+        std::size_t hold_streak{0};
+
+        void reset() {
+            prev_applied_shares.clear();
+            prev_capacity_shares.clear();
+            prev_per_iter_times.clear();
+            hold_streak = 0;
+        }
+    };
+
+    struct AdaptiveScratchBuffers {
+        std::vector<double> local_elapsed;
+        std::vector<double> local_elapsed_with_halo;
+        std::vector<double> allreduce_send;
+        std::vector<double> allreduce_recv;
+        std::vector<double> global_times;
+        std::vector<double> global_kernel_times;
+        std::vector<double> global_exposed_halo;
+        std::vector<double> measured_cap;
+        std::vector<double> eff_cap;
+        std::vector<double> s_cur;
+        std::vector<double> s_hat;
+        std::vector<double> per_iter_times;
+        std::vector<double> adj_shares;
+        std::vector<double> work_shares;
+        std::vector<double> pruned_shares;
+        std::vector<double> eq_shares;
+        std::vector<double> eq_pruned_shares;
+        std::vector<double> jitter_residuals;
+        std::vector<double> proposed_pruned_halo;
+        std::vector<float> proposed_loads;
+        std::vector<float> kept_loads;
+        std::vector<float> pruned_loads;
+        std::vector<float> ind_loads;
+        std::vector<std::uint8_t> sens_clamped;
+        std::vector<std::uint8_t> prune_blocked;
+        std::vector<std::size_t> prune_candidates;
+        std::vector<std::size_t> old_cuts;
+        std::vector<std::size_t> cuts;
+        std::vector<DevicePartition> old_parts;
+        std::vector<DevicePartition> new_parts;
+        std::vector<DevicePartition> kept_parts;
+        std::vector<DevicePartition> pruned_parts;
+        mutable std::vector<float> cum_loads;
+        mutable std::vector<std::size_t> part_cuts;
+        mutable std::vector<std::size_t> rank_intra_bytes;
+        mutable std::vector<std::size_t> rank_inter_bytes;
+    };
+
+    struct AdaptiveState {
+        // Schedule and Coherence Horizon tracking.
+        bool schedule_initialized{false};
+        bool discard_cold_start_pending{false};
+        bool first_probe_done{false};
+        std::size_t warmup_steps{0};
+        std::size_t window{0};
+        std::size_t last_check_iteration{0};
+        std::size_t next_check_iteration{0};
+        std::size_t coherence_horizon{0};
+        bool horizon_polish_skip{false};
+        std::vector<double> prev_shares;
+
+        // Share-space sensitivity and reference-normalized circuit-breaker rollback.
+        bool verify_pending{false};
+        bool last_was_rollback{false};
+        std::vector<DevicePartition> prev_partitions;
+        AdaptiveSensitivityHistory sensitivity;
+        std::vector<double> prev_iter_times;
+        double t_max_before{0.0};
+        double last_migration_cost{0.0};
+        double last_gain_per_iter{0.0};
+        bool last_needs_fast_verify{false};
+        bool last_was_hold_release{false};
+        std::size_t pre_verify_window{0};
+
+        // Online per-iteration timing jitter (sigma_T) and prior checked baseline.
+        double step_jitter{0.0};
+        std::vector<double> prev_checked_iter_times;
+        std::vector<std::size_t> prev_checked_elements;
+
+        // Compact directional cooldown and reversible pruning state.
+        AdaptiveCooldownState cooldown;
+        std::uint64_t pruned_mask{0};
+        std::vector<std::uint8_t> pruned_fallback;
+        std::vector<double> cached_capacities;
+        std::vector<double> cached_exposed_halo;
+        bool has_halo_telemetry{false};
+
+        // Preallocated scratch buffers to avoid steady-state heap churn in adaptive checks.
+        AdaptiveScratchBuffers scratch;
+
+        void reset() {
+            schedule_initialized = false;
+            discard_cold_start_pending = false;
+            first_probe_done = false;
+            warmup_steps = 0;
+            window = 0;
+            last_check_iteration = 0;
+            next_check_iteration = 0;
+            coherence_horizon = 0;
+            horizon_polish_skip = false;
+            prev_shares.clear();
+            verify_pending = false;
+            last_was_rollback = false;
+            prev_partitions.clear();
+            sensitivity.reset();
+            prev_iter_times.clear();
+            t_max_before = 0.0;
+            last_migration_cost = 0.0;
+            last_gain_per_iter = 0.0;
+            last_needs_fast_verify = false;
+            last_was_hold_release = false;
+            pre_verify_window = 0;
+            step_jitter = 0.0;
+            prev_checked_iter_times.clear();
+            prev_checked_elements.clear();
+            cooldown.reset();
+            pruned_mask = 0;
+            pruned_fallback.clear();
+            cached_capacities.clear();
+            cached_exposed_halo.clear();
+            scratch.jitter_residuals.clear();
+            scratch.proposed_pruned_halo.clear();
+            scratch.prune_blocked.clear();
+            scratch.local_elapsed_with_halo.clear();
+            scratch.global_kernel_times.clear();
+            scratch.global_exposed_halo.clear();
+            has_halo_telemetry = false;
+        }
+    };
+
+    AdaptiveState adaptive_;
 
     // Timing.
     std::array<double, static_cast<int>(Phase::count)> phase_seconds_{};
@@ -569,6 +758,7 @@ private:
     bool devices_discovered_{false};
     bool simulated_devices_{false};
     std::vector<double> simulated_times_;
+    std::vector<double> simulated_halo_times_;
     std::optional<double> simulated_migration_seconds_;
     std::optional<TopoMetrics> topo_metrics_{};
     double numa_cost_gain_ratio_threshold_{0.50};

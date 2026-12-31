@@ -3,6 +3,9 @@
 #PBS -j oe
 #PBS -o harmony_super.out
 #PBS -l walltime=02:00:00
+# Default cluster allocation; override dynamically at submission time (since
+# `#PBS -l select=` does not expand `qsub -v`) with `qsub -l select=...` or
+# `scripts/pbs/submit_pbs.sh --hosts <nodeA[0],nodeB[0]> --ncpus 4 --mpiprocs 1 --mem 8gb --ngpus 1 --place free scripts/pbs/job_harmony_super.pbs`.
 #PBS -l select=1:ncpus=4:mpiprocs=1:mem=8gb:ngpus=1:vnode=compute-1-0[0]+1:ncpus=4:mpiprocs=1:mem=8gb:ngpus=1:vnode=compute-1-1[0]
 #PBS -l place=free
 

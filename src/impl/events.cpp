@@ -188,23 +188,40 @@ void Runtime::Impl::update_balance_window_events(bool wait) {
     }
 }
 
-void Runtime::Impl::reset_balance_window_events() {
-    PhaseTimer timer(*this, Phase::device_wait);
-    update_balance_window_events(true);
+void Runtime::Impl::reset_balance_window_events(bool wait_for_events) {
+    if (wait_for_events) {
+        PhaseTimer timer(*this, Phase::device_wait);
+        update_balance_window_events(true);
+    }
     for (detail::DeviceActivity& act : activity_) act.window.fill(0.0);
     balance_window_start_iteration_ = iteration_counter_;
     balance_window_start_time_ = MPI_Wtime();
 }
 
-// Busy seconds per local device since the window started.
-std::vector<double> Runtime::Impl::compute_balance_window_elapsed_local() {
+// Busy seconds per local device since the window started (writes into reusable buffer).
+// When elapsed_with_halo is non-null, also records window[1] (kernel + halo union).
+void Runtime::Impl::fill_balance_window_elapsed_local(std::vector<double>& elapsed,
+                                                      std::vector<double>* elapsed_with_halo) {
     {
         PhaseTimer timer(*this, Phase::device_wait);
         update_balance_window_events(true);
     }
-    std::vector<double> elapsed(activity_.size());
-    for (std::size_t d = 0; d < activity_.size(); ++d) elapsed[d] = activity_[d].window[0];
+    elapsed.resize(activity_.size());
+    if (elapsed_with_halo != nullptr) {
+        elapsed_with_halo->resize(activity_.size());
+    }
+    for (std::size_t d = 0; d < activity_.size(); ++d) {
+        elapsed[d] = activity_[d].window[0];
+        if (elapsed_with_halo != nullptr) {
+            (*elapsed_with_halo)[d] = std::max(activity_[d].window[0], activity_[d].window[1]);
+        }
+    }
     update_device_timings(elapsed);
+}
+
+std::vector<double> Runtime::Impl::compute_balance_window_elapsed_local() {
+    std::vector<double> elapsed;
+    fill_balance_window_elapsed_local(elapsed);
     return elapsed;
 }
 

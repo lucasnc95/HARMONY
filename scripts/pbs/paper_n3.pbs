@@ -16,6 +16,7 @@
 #   qsub scripts/pbs/paper_n3.pbs
 #   qsub -v BENCHES=map scripts/pbs/paper_n3.pbs
 #   qsub -v BENCHES=lu,RUNS=1,OUT_DIR=results/pilot scripts/pbs/paper_n3.pbs
+#   Override nodes dynamically via `qsub -l select=...` or `scripts/pbs/submit_pbs.sh --hosts ...`.
 #
 # Variables: see scripts/pbs/paper_run.sh. Statistics: scripts/pbs/paper_stats.sh
 #----------------------------------------------------------------------------

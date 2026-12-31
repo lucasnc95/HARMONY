@@ -2,7 +2,7 @@
 
 Domain model and ubiquitous language for HARMONY's dynamic load balancing, OpenCL GPU execution, and HPC PBS cluster evaluation.
 
-## Language
+## Cluster Evaluation and Validation
 
 **Super Job**:
 A single-allocation PBS batch script that executes the complete variance evaluation matrix, hardware telemetry, and post-processing without modifying core C++ source files.
@@ -35,3 +35,33 @@ _Avoid_: Cloud cluster, Colab benchmark, production run
 **Local PBS Runner**:
 A lightweight local execution layer that interprets PBS directives and sets up a synthetic single-host PBS environment so cluster `.pbs` jobs run unmodified without a PBS batch scheduler daemon.
 _Avoid_: Colab runner, fake PBS, cluster emulator
+
+## Adaptive Load Balancing
+
+**Balance Window**:
+A contiguous span of simulation steps over which per-device execution and halo activity are accumulated to inform a repartitioning decision.
+_Avoid_: Polling slice, measurement epoch
+
+**Coherence Horizon**:
+The expected future span of steps over which the currently observed workload regime persists, bounding how far per-step balancing savings can be amortized.
+_Avoid_: Payback horizon, infinite horizon
+
+**Marginal Elasticity**:
+The local sensitivity of a partition's normalized step cost to a change in its assigned domain slice, separating concentrated boundary work from average partition throughput.
+_Avoid_: Boundary stiffness, local throughput slope
+
+**Device Pruning**:
+The reversible assignment of zero domain elements to a device whose boundary communication and synchronization tax exceeds its offloaded compute contribution.
+_Avoid_: Device eviction, permanent drop
+
+**Critical Migration Path**:
+The bottleneck data-transfer volume across a domain repartition, accounting for both inter-rank network traffic and intra-node device-to-device copies on the most heavily loaded rank.
+_Avoid_: Bottleneck byte sum, network-only cost
+
+**Secant Damping**:
+A parameter-free fixed-point relaxation rule that scales a device's partition adjustment inversely to an opposing jump in apparent device capacity caused by cache or memory-hierarchy cliffs.
+_Avoid_: Fixed beta factor, arbitrary under-relaxation
+
+**Exposed Halo Overhead**:
+The portion of boundary halo transfer and synchronization time that is not hidden behind overlapped interior partition computation and directly extends step duration.
+_Avoid_: Raw halo volume, unmasked halo latency

@@ -98,6 +98,9 @@ void Runtime::Impl::clear_runtime_state() {
 
     devices_.clear();
     partitions_.clear();
+    partition_generation_ = 0;
+    verified_halo_generation_ = 0;
+    verified_safe_halo_width_ = 0;
     all_device_counts_.clear();
     current_loads_.clear();
     device_timings_.clear();
@@ -118,29 +121,17 @@ void Runtime::Impl::clear_runtime_state() {
     profiling_data_has_file_ = false;
     profiling_file_loaded_.clear();
     migration_cost_calibrated_ = false;
-    migration_slope_ = 0.0;
+    migration_intra_calibrated_ = false;
+    migration_inter_calibrated_ = false;
+    migration_slope_intra_ = 0.0;
+    migration_slope_inter_ = 0.0;
+    migration_topo_intra_prior_ = 0.0;
+    migration_topo_inter_prior_ = 0.0;
     migration_sync_latency_ = 0.0;
     migration_calibration_samples_ = 0;
-    adaptive_schedule_initialized_ = false;
-    adaptive_polish_pending_ = false;
-    adaptive_warmup_steps_ = 0;
-    adaptive_window_ = 0;
-    adaptive_last_check_iteration_ = 0;
-    adaptive_next_check_iteration_ = 0;
-    adaptive_coherence_horizon_ = 0;
-    adaptive_prev_shares_.clear();
-    adaptive_skew_bits_ = 0;
-    adaptive_last_skew_window_.clear();
-    adaptive_verify_pending_ = false;
-    adaptive_last_was_rollback_ = false;
-    prev_partitions_.clear();
-    adaptive_prev_elements_.clear();
-    adaptive_prev_iter_times_.clear();
-    adaptive_t_max_before_ = 0.0;
-    adaptive_boundary_cooldown_dir_.clear();
-    adaptive_boundary_cooldown_until_.clear();
-    adaptive_damping_active_ = false;
-    adaptive_cached_capacities_.clear();
+    migration_intra_samples_ = 0;
+    migration_inter_samples_ = 0;
+    adaptive_.reset();
     run_header_printed_ = false;
     balance_policy_.reset();
     topo_metrics_.reset();
@@ -213,6 +204,7 @@ void Runtime::Impl::discover_devices(const DeviceSelection& selection) {
     simulated_ranks_ = 0;
     simulated_devices_ = false;
     simulated_times_.clear();
+    simulated_halo_times_.clear();
     simulated_migration_seconds_.reset();
     clear_runtime_state();
     devices_discovered_ = false;
@@ -402,6 +394,8 @@ void Runtime::Impl::set_simulated_ranks_for_testing(int ranks) noexcept {
     simulated_ranks_ = (ranks > 0) ? ranks : 0;
     all_device_counts_.clear();
     topo_metrics_.reset();
+    migration_topo_intra_prior_ = 0.0;
+    migration_topo_inter_prior_ = 0.0;
 }
 
 void Runtime::Impl::set_topo_metrics(const TopoMetrics& metrics) {
@@ -416,6 +410,7 @@ void Runtime::Impl::set_topo_metrics(const TopoMetrics& metrics) {
 
     validate_topo_metrics(metrics, global_devices_.size(), static_cast<std::size_t>(rank_count));
     topo_metrics_ = metrics;
+    seed_migration_priors_from_topo(metrics);
 }
 
 void Runtime::Impl::set_simulated_times(const std::vector<double>& times) noexcept {
@@ -424,6 +419,14 @@ void Runtime::Impl::set_simulated_times(const std::vector<double>& times) noexce
 
 void Runtime::Impl::clear_simulated_times() noexcept {
     simulated_times_.clear();
+}
+
+void Runtime::Impl::set_simulated_halo_times(const std::vector<double>& times) noexcept {
+    simulated_halo_times_ = times;
+}
+
+void Runtime::Impl::clear_simulated_halo_times() noexcept {
+    simulated_halo_times_.clear();
 }
 
 void Runtime::Impl::set_simulated_migration_seconds(double seconds) noexcept {
