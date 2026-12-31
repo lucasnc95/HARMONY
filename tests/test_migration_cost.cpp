@@ -880,19 +880,24 @@ int main(int argc, char** argv) {
     MPI_Init(&argc, &argv);
 
     int rank = 0;
+    int comm_size = 1;
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    MPI_Comm_size(MPI_COMM_WORLD, &comm_size);
 
     test_single_rank_pcie_cost_rejects_spurious_migration(argc, argv);
     test_simulated_migration_seconds_and_online_ewma_calibration(argc, argv);
     test_ewma_intercept_recovers_upward_after_fast_sample(argc, argv);
     test_multirank_hybrid_bottleneck_and_field_sync_latency(argc, argv);
     test_profiling_file_fallback_before_first_transfer(argc, argv);
-    test_intra_rank_calibration_does_not_underprice_inter_rank(argc, argv);
-    test_inter_rank_and_mixed_calibration_preserve_intra_slope(argc, argv);
-    test_topo_metrics_seeds_two_tier_priors_and_preserves_contention(argc, argv);
-    test_adaptive_mode_two_tier_and_default_ordering(argc, argv);
-    test_mixed_ewma_negative_residual_preserves_inter_slope(argc, argv);
-    test_multirank_profiling_file_preserves_fast_intra_and_calibrates_mixed(argc, argv);
+    // These fixtures encode four simulated devices as two ranks with two devices each.
+    if (comm_size <= 2) {
+        test_intra_rank_calibration_does_not_underprice_inter_rank(argc, argv);
+        test_inter_rank_and_mixed_calibration_preserve_intra_slope(argc, argv);
+        test_topo_metrics_seeds_two_tier_priors_and_preserves_contention(argc, argv);
+        test_adaptive_mode_two_tier_and_default_ordering(argc, argv);
+        test_mixed_ewma_negative_residual_preserves_inter_slope(argc, argv);
+        test_multirank_profiling_file_preserves_fast_intra_and_calibrates_mixed(argc, argv);
+    }
 
     if (rank == 0) {
         std::cout << "[PASS] test_migration_cost\n";
