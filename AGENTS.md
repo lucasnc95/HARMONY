@@ -60,10 +60,11 @@ Run `bash tests/check_invariants.sh` to verify frozen runtime core invariants, C
 - `tests/core_freeze_manifest.json` (26 files) is re-sealed for these authorized Layer 1 updates.
 - Colab T4 v2 re-validation and physical multi-node cluster PBS **Unprofiled Repetition** runs remain pending until executed.
 
-## Amendment (2026-12-31 / Issue #77 Post-n3 Cluster Calibration Fixes #78–#80)
+## Amendment (2026-12-31 / Issue #77 Post-n3 Cluster Calibration Fixes #78–#81)
 
-- Following authorized Layer 1 fixes (`#78`, `#79`, `#80`) anchored in 300-run `n3` cluster evidence on branch `feat/adaptive-parameter-free-spec`:
+- Following authorized Layer 1 fixes (`#78`, `#79`, `#80`, `#81`) anchored in `n3` cluster evidence on branch `feat/adaptive-parameter-free-spec`:
   - `#79`: active-device lower-median residual (`(count - 1) / 2`) for online timing-jitter estimation (`scratch.jitter_residuals`).
   - `#78`: symmetric per-device `cached_exposed_halo` for **Device Pruning** re-admission stability under `HaloSync::overlap`.
-  - `#80`: online-jitter `pinned_wavefront` invariance (retiring `64 * eps`), frozen-only (`lambda == 0`) **Marginal Elasticity** hold release, and `scratch.prune_blocked` **Device Pruning** guard on released holds.
-- `tests/core_freeze_manifest.json` (26 files) is re-sealed for these authorized Layer 1 updates; post-fix physical `n3` cluster **Unprofiled Repetition** runs remain pending until executed.
+  - `#80`: online-jitter `pinned_wavefront` invariance (retiring `64 * eps`) and `scratch.prune_blocked` **Device Pruning** guard on released holds.
+  - `#81`: reverted `!elasticity_froze` partial-elasticity hold retention and added payback-scaled hold-release verification (`clamp(ceil(cost / gain), kAdaptiveAutoWarmupSteps, warmup_steps)`) preserving `pre_verify_window` for rollback cooldown and AIMD backoff.
+- `tests/core_freeze_manifest.json` (26 files) is re-sealed for these authorized Layer 1 updates; post-`#81` physical `n3` cluster **Unprofiled Repetition** runs remain pending until executed.

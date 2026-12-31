@@ -636,6 +636,8 @@ private:
         double last_migration_cost{0.0};
         double last_gain_per_iter{0.0};
         bool last_needs_fast_verify{false};
+        bool last_was_hold_release{false};
+        std::size_t pre_verify_window{0};
 
         // Online per-iteration timing jitter (sigma_T) and prior checked baseline.
         double step_jitter{0.0};
@@ -673,6 +675,8 @@ private:
             last_migration_cost = 0.0;
             last_gain_per_iter = 0.0;
             last_needs_fast_verify = false;
+            last_was_hold_release = false;
+            pre_verify_window = 0;
             step_jitter = 0.0;
             prev_checked_iter_times.clear();
             prev_checked_elements.clear();

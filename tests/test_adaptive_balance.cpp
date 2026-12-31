@@ -4603,15 +4603,18 @@ void test_interior_pruned_device_stays_pruned_via_cached_exposed_halo_and_readmi
     }
 }
 
-void test_cardiac_partial_elasticity_after_hold_preserves_clamp_and_blocks_pruning(
+void test_cardiac_hold_release_payback_verify_and_pre_verify_cooldown(
     int argc, char** argv) {
-    // Reproduces the exact 10/10 n3 cardiac adaptive regression (#80):
-    //   it=10: dev 0 shrinks from 64 -> ~15 planes (3.9% share).
-    //   it=20: dev 0 slows slightly (2.12 -> 2.38 s/it, E~=-0.16, lambda=0.00) -> held (hold_streak=1).
-    //   it=40: dev 0 drops to 1.48 s/it (E~=+0.39, lambda=0.39 > 0) while neighbor dev 1 carries
-    //          exposed halo overhead > dev 0's apparent compute gain.
-    // Because dev 0 is NOT frozen (0 < lambda < 1), partial Marginal Elasticity MUST stay active
-    // and protect dev 0 from being pruned to 0 elements.
+    // Reproduces the exact n3 cardiac adaptive trajectory (#81):
+    //   it=10 (warmup=10): dev 0 shrinks from 64 -> ~15 planes.
+    //   it=20: dev 0 slows (2.12 -> 2.38 s/it, E~=-0.16) -> held (W doubles 10 -> 20).
+    //   it=40: hold releases cleanly (without pruning dev 0 to 0 via prune_blocked),
+    //          and because payback = ceil(cost / gain) <= 2, verification runs in 2 steps (it=42)
+    //          with pre_verify_window = 20 preserved.
+    //   it=42: dev 1 spills over (5.58 s/it) -> rollback immediately restores the 15-plane layout,
+    //          sets cooldown for 2 * pre_verify_window = 40 steps (until it 82), and resumes
+    //          AIMD backoff from pre_verify_window (next check at it=82).
+    //   it=82: inclusive directional cooldown blocks cut 0, preserving the 15-plane layout.
     constexpr std::size_t kPlanes = 384;
     constexpr std::size_t kPlaneElems = 256;
     constexpr std::size_t kElems = kPlanes * kPlaneElems;
@@ -4628,7 +4631,7 @@ void test_cardiac_partial_elasticity_after_hold_preserves_clamp_and_blocks_pruni
     policy.warmup = 10;
     policy.total_iterations = 100;
 
-    auto step = rt.step("adaptive_cardiac_partial_elast")
+    auto step = rt.step("adaptive_cardiac_payback_verify")
                     .with_balance(policy)
                     .with_halo_sync(harmony::HaloSync::overlap)
                     .with_halo_exchange({kPlaneElems, {field}})
@@ -4658,14 +4661,14 @@ void test_cardiac_partial_elasticity_after_hold_preserves_clamp_and_blocks_pruni
         ++cur_it;
     }
     assert(rt.timing_report().balance.size() == 2);
+    assert(cur_it == 20);
     assert(!rt.timing_report().balance[1].applied);
     assert(rt.timing_report().balance[1].reason.find("elasticity") != std::string::npos);
 
-    // Check 3 (it=40): dev 0 drops to 1.4823 s/it (partial elasticity E~ ~ +0.39) with
-    // dev 1 exposed halo 25 ms/it (> dev 0's ~5 ms/it apparent compute gain).
-    // MUST preserve partial elasticity clamp and MUST NOT prune dev 0!
+    // Check 3 (it=40): hold releases without pruning dev 0 to 0; payback <= 2 schedules
+    // verification at it=42 (2 steps) rather than waiting 10 steps (it=50).
     win_start = cur_it;
-    while (rt.timing_report().balance.size() < 3 && cur_it < 80) {
+    while (rt.timing_report().balance.size() < 3 && cur_it < 60) {
         const double w = static_cast<double>(cur_it + 1 - win_start);
         rt.set_simulated_times({w * 1.4823, w * 0.5002, w * 0.4128,
                                 w * 0.4960, w * 0.4688, w * 0.5109});
@@ -4673,21 +4676,214 @@ void test_cardiac_partial_elasticity_after_hold_preserves_clamp_and_blocks_pruni
         rt.execute(step);
         ++cur_it;
     }
+    assert(rt.timing_report().balance.size() == 3);
+    assert(cur_it == 40);
+    assert(rt.timing_report().balance[2].applied);
+    assert(rt.timing_report().balance[2].elements_after[0] > 0);
+    assert(rt.timing_report().balance[2].reason.find("pruned dev 0") == std::string::npos);
+
+    // Check 4 (it=42, W=2): dev 1 spikes to 5.579 s/it -> immediate rollback restores dev0_after_10,
+    // with cooldown spanning 2 * pre_verify_window = 40 steps (until it 82).
+    win_start = cur_it;
+    while (rt.timing_report().balance.size() < 4 && cur_it < 60) {
+        const double w = static_cast<double>(cur_it + 1 - win_start);
+        rt.set_simulated_times({w * 0.1500, w * 5.5790, w * 0.5500,
+                                w * 0.4800, w * 0.4900, w * 0.4840});
+        rt.set_simulated_halo_times({0.0, w * 0.025, 0.0, 0.0, 0.0, 0.0});
+        rt.execute(step);
+        ++cur_it;
+    }
+    assert(rt.timing_report().balance.size() == 4);
+    assert(cur_it == 42);
+    assert(rt.timing_report().balance[3].applied);
+    assert(rt.timing_report().balance[3].elements_after[0] == dev0_after_10);
+    assert(rt.timing_report().balance[3].reason.find("rollback") != std::string::npos);
+    assert(rt.timing_report().balance[3].reason.find("until it 82") != std::string::npos);
+
+    // Check 5 (it=82, W=40 resumed from pre_verify_window=20): cooldown blocks cut 0!
+    win_start = cur_it;
+    while (rt.timing_report().balance.size() < 5 && cur_it < 95) {
+        const double w = static_cast<double>(cur_it + 1 - win_start);
+        rt.set_simulated_times({w * 1.7580, w * 0.5010, w * 0.4130,
+                                w * 0.5030, w * 0.4680, w * 0.5120});
+        rt.set_simulated_halo_times({0.0, w * 0.025, 0.0, 0.0, 0.0, 0.0});
+        rt.execute(step);
+        ++cur_it;
+    }
     rt.stop_timing();
 
     const auto rep = rt.timing_report();
-    assert(rep.balance.size() == 3);
-    assert(rep.balance[2].elements_after[0] > 0);
-    assert(rep.balance[2].reason.find("pruned dev 0") == std::string::npos);
-    assert(rep.balance[2].reason.find("elasticity damped dev 0") != std::string::npos);
-    assert_vector_equal_across_ranks(rep.balance[2].elements_after, rt.communicator());
+    assert(rep.balance.size() == 5);
+    assert(cur_it == 82);
+    assert(!rep.balance[4].applied);
+    assert(rep.balance[4].elements_after[0] == dev0_after_10);
+    assert(rep.balance[4].reason.find("boundary cooldown active on cut 0") != std::string::npos);
+    assert_vector_equal_across_ranks(rep.balance[4].elements_after, rt.communicator());
 
     int rank = 0;
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
     if (rank == 0) {
-        std::cout << "  [cardiac_partial_elast_no_prune] OK (dev0_planes="
-                  << (rep.balance[2].elements_after[0] / kPlaneElems)
-                  << " reason=" << rep.balance[2].reason << ")\n";
+        std::cout << "  [cardiac_payback_verify_and_cooldown] OK (it40->it42->it82 dev0_planes="
+                  << (dev0_after_10 / kPlaneElems) << ")\n";
+    }
+}
+
+void test_hold_release_payback_keeps_warmup_on_high_payback_and_resumes_backoff(
+    int argc, char** argv) {
+    // Part A: High-payback hold release (cheap ocean-like steps where ceil(cost / gain) > warmup)
+    //   MUST keep W = warmup_steps (10), never shrinking verification to 2 noisy steps.
+    // Part B: Low-payback hold release (expensive steps where payback == 2) that verifies CLEANLY
+    //   (no rollback, e.g., real thermal throttling) MUST resume AIMD backoff from
+    //   pre_verify_window (20 -> 40, next check at it=82 rather than it=46).
+    int rank = 0;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+
+    // --- Part A: High-payback hold release keeps warmup_steps = 10 ---
+    {
+        constexpr std::size_t kElems = 262144;
+        auto rt = harmony::Runtime::create(argc, argv);
+        rt.set_verbose(false);
+        rt.set_simulated_devices_count(2);
+        rt.set_partition({kElems, 1, sizeof(double), 256});
+        auto field = rt.create_field({"u", kElems, 1, sizeof(double), harmony::BufferUsage::read_write,
+                                      nullptr, harmony::RedistributionDependency::proportional});
+
+        harmony::AutoBalancePolicy policy;
+        policy.mode = harmony::BalanceMode::adaptive;
+        policy.warmup = 10;
+        policy.total_iterations = 10000;
+
+        auto step = rt.step("adaptive_high_payback_hold_rel")
+                        .with_balance(policy)
+                        .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                        .build();
+
+        rt.set_simulated_migration_seconds(0.100);
+        rt.start_timing();
+        // Check 1 (it=10): initial split (50/50 -> 40/60) with ocean-like ~5 ms/it steps and
+        // deterministic 100 ms migration duration so payback >> warmup_steps (10).
+        rt.set_simulated_times({10.0 * 0.0060, 10.0 * 0.0040});
+        for (int it = 1; it <= 10; ++it) rt.execute(step);
+        assert(rt.timing_report().balance.size() == 1);
+        assert(rt.timing_report().balance[0].applied);
+
+        // Check 2 (it=20): dev 0 slows slightly -> E~ < 0, held (W doubles 10 -> 20).
+        std::size_t cur_it = 10;
+        std::size_t win_start = 10;
+        while (rt.timing_report().balance.size() < 2 && cur_it < 40) {
+            const double w = static_cast<double>(cur_it + 1 - win_start);
+            rt.set_simulated_times({w * 0.0065, w * 0.0048});
+            rt.execute(step);
+            ++cur_it;
+        }
+        assert(rt.timing_report().balance.size() == 2);
+        assert(!rt.timing_report().balance[1].applied);
+
+        // Check 3 (it=40): hold releases on a modest gain (~0.57 ms/it) with calibrated cost
+        // ~35 ms -> payback_steps = ceil(cost / gain) ~ 62 > 10 -> clamped to W = 10!
+        win_start = cur_it;
+        while (rt.timing_report().balance.size() < 3 && cur_it < 60) {
+            const double w = static_cast<double>(cur_it + 1 - win_start);
+            rt.set_simulated_times({w * 0.0065, w * 0.0056});
+            rt.execute(step);
+            ++cur_it;
+        }
+        assert(rt.timing_report().balance.size() == 3);
+        assert(rt.timing_report().balance[2].applied);
+        const std::size_t it_release = cur_it;
+
+        // Wait for Check 4 (verification window): MUST be == warmup_steps (10), NOT 2!
+        win_start = cur_it;
+        while (rt.timing_report().balance.size() < 4 && cur_it < it_release + 30) {
+            const double w = static_cast<double>(cur_it + 1 - win_start);
+            rt.set_simulated_times({w * 0.0059, w * 0.0059});
+            rt.execute(step);
+            ++cur_it;
+        }
+        rt.stop_timing();
+        assert(rt.timing_report().balance.size() == 4);
+        assert(cur_it - it_release == 10);
+    }
+
+    // --- Part B: Low-payback hold release (W=2) that verifies cleanly resumes from pre_verify_window ---
+    {
+        constexpr std::size_t kElems = 65536;
+        auto rt = harmony::Runtime::create(argc, argv);
+        rt.set_verbose(false);
+        rt.set_simulated_devices_count(2);
+        rt.set_partition({kElems, 1, sizeof(double), 256});
+        auto field = rt.create_field({"u", kElems, 1, sizeof(double), harmony::BufferUsage::read_write,
+                                      nullptr, harmony::RedistributionDependency::proportional});
+
+        harmony::AutoBalancePolicy policy;
+        policy.mode = harmony::BalanceMode::adaptive;
+        policy.warmup = 10;
+        policy.total_iterations = 500;
+
+        auto step = rt.step("adaptive_low_payback_clean_resume")
+                        .with_balance(policy)
+                        .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                        .build();
+
+        rt.start_timing();
+        // Check 1 (it=10): 50/50 -> 30/70 (expensive ~1.5 s/it steps).
+        rt.set_simulated_times({10.0 * 1.400, 10.0 * 0.600});
+        for (int it = 1; it <= 10; ++it) rt.execute(step);
+        assert(rt.timing_report().balance.size() == 1);
+        assert(rt.timing_report().balance[0].applied);
+
+        // Check 2 (it=20): dev 0 throttles -> 1.600 s/it despite shrink (E~ < 0 -> held, W=20).
+        std::size_t cur_it = 10;
+        std::size_t win_start = 10;
+        while (rt.timing_report().balance.size() < 2 && cur_it < 40) {
+            const double w = static_cast<double>(cur_it + 1 - win_start);
+            rt.set_simulated_times({w * 1.600, w * 0.840});
+            rt.execute(step);
+            ++cur_it;
+        }
+        assert(rt.timing_report().balance.size() == 2);
+        assert(cur_it == 20);
+        assert(!rt.timing_report().balance[1].applied);
+
+        // Check 3 (it=40): hold releases on expensive throttled device -> payback <= 2 -> W=2 (it=42).
+        win_start = cur_it;
+        while (rt.timing_report().balance.size() < 3 && cur_it < 60) {
+            const double w = static_cast<double>(cur_it + 1 - win_start);
+            rt.set_simulated_times({w * 1.600, w * 0.840});
+            rt.execute(step);
+            ++cur_it;
+        }
+        assert(rt.timing_report().balance.size() == 3);
+        assert(cur_it == 40);
+        assert(rt.timing_report().balance[2].applied);
+
+        // Check 4 (it=42, W=2): throttled device scales linearly (balanced at 1.000 s/it, NO rollback!).
+        win_start = cur_it;
+        while (rt.timing_report().balance.size() < 4 && cur_it < 60) {
+            const double w = static_cast<double>(cur_it + 1 - win_start);
+            rt.set_simulated_times({w * 1.000, w * 1.000});
+            rt.execute(step);
+            ++cur_it;
+        }
+        assert(rt.timing_report().balance.size() == 4);
+        assert(cur_it == 42);
+        assert(!rt.timing_report().balance[3].applied);
+
+        // Check 5: AIMD backoff MUST resume from pre_verify_window=20 -> W=40 (it=82), NOT W=4 (it=46)!
+        win_start = cur_it;
+        while (rt.timing_report().balance.size() < 5 && cur_it < 100) {
+            const double w = static_cast<double>(cur_it + 1 - win_start);
+            rt.set_simulated_times({w * 1.000, w * 1.000});
+            rt.execute(step);
+            ++cur_it;
+        }
+        rt.stop_timing();
+        assert(rt.timing_report().balance.size() == 5);
+        assert(cur_it == 82);
+    }
+
+    if (rank == 0) {
+        std::cout << "  [hold_release_payback_window_and_resume] OK (high_pb->W=10, low_pb->W=2->W=40)\n";
     }
 }
 
@@ -4932,7 +5128,8 @@ int main(int argc, char** argv) {
     test_six_device_lower_median_jitter_blocks_micro_migration_churn(argc, argv);
     test_six_device_lower_median_jitter_resists_outlier_and_allows_drift(argc, argv);
     test_interior_pruned_device_stays_pruned_via_cached_exposed_halo_and_readmits(argc, argv);
-    test_cardiac_partial_elasticity_after_hold_preserves_clamp_and_blocks_pruning(argc, argv);
+    test_cardiac_hold_release_payback_verify_and_pre_verify_cooldown(argc, argv);
+    test_hold_release_payback_keeps_warmup_on_high_payback_and_resumes_backoff(argc, argv);
     test_frozen_hold_release_throttled_device_shrinks_without_immediate_pruning(argc, argv);
     test_pinned_wavefront_stays_frozen_within_online_timing_jitter(argc, argv);
 

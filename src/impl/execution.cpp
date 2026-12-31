@@ -685,21 +685,40 @@ void Runtime::Impl::maybe_balance_after_step(const ExecutionStep& step) {
             : ((it < static_cast<std::size_t>(policy.total_iterations))
                    ? (static_cast<std::size_t>(policy.total_iterations) - it)
                    : 0);
+        const std::size_t resume_window = std::max(adaptive_.window, adaptive_.pre_verify_window);
         if (record.applied && !adaptive_.last_was_rollback) {
-            if (adaptive_.last_needs_fast_verify) {
-                adaptive_.window = adaptive_.warmup_steps;
-            } else {
-                const double denom = std::max(kAdaptivePaybackEps, adaptive_.last_gain_per_iter);
-                const double raw_payback = std::ceil(adaptive_.last_migration_cost / denom);
-                const std::size_t upper = std::max(adaptive_.warmup_steps, adaptive_.window);
+            const double denom = std::max(kAdaptivePaybackEps, adaptive_.last_gain_per_iter);
+            const double raw_payback = std::ceil(adaptive_.last_migration_cost / denom);
+            if (adaptive_.last_was_hold_release) {
+                const std::size_t upper =
+                    std::max(adaptive_.warmup_steps, kAdaptiveAutoWarmupSteps);
+                const std::size_t lower = std::min(kAdaptiveAutoWarmupSteps, upper);
                 std::size_t payback_steps = upper;
                 if (std::isfinite(raw_payback) && raw_payback < static_cast<double>(upper)) {
-                    payback_steps = std::max<std::size_t>(1, static_cast<std::size_t>(raw_payback));
+                    payback_steps =
+                        std::max<std::size_t>(1, static_cast<std::size_t>(raw_payback));
+                }
+                const std::size_t verify_window = std::clamp(payback_steps, lower, upper);
+                adaptive_.pre_verify_window =
+                    (verify_window < resume_window) ? resume_window : 0;
+                adaptive_.window = verify_window;
+            } else if (adaptive_.last_needs_fast_verify) {
+                adaptive_.pre_verify_window = 0;
+                adaptive_.window = adaptive_.warmup_steps;
+            } else {
+                adaptive_.pre_verify_window = 0;
+                const std::size_t upper = std::max(adaptive_.warmup_steps, resume_window);
+                std::size_t payback_steps = upper;
+                if (std::isfinite(raw_payback) && raw_payback < static_cast<double>(upper)) {
+                    payback_steps =
+                        std::max<std::size_t>(1, static_cast<std::size_t>(raw_payback));
                 }
                 adaptive_.window = std::clamp(payback_steps, adaptive_.warmup_steps, upper);
             }
         } else {
-            adaptive_.window = double_adaptive_window(adaptive_.window, unbounded_total, remaining_iterations);
+            adaptive_.window =
+                double_adaptive_window(resume_window, unbounded_total, remaining_iterations);
+            adaptive_.pre_verify_window = 0;
         }
         if (!unbounded_total && remaining_iterations > 0) {
             adaptive_.window = std::min(adaptive_.window, remaining_iterations);
@@ -707,6 +726,7 @@ void Runtime::Impl::maybe_balance_after_step(const ExecutionStep& step) {
         adaptive_.window = std::max<std::size_t>(1, adaptive_.window);
         adaptive_.last_was_rollback = false;
         adaptive_.last_needs_fast_verify = false;
+        adaptive_.last_was_hold_release = false;
         adaptive_.next_check_iteration = it + adaptive_.window;
     }
 

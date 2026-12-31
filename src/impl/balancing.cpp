@@ -1466,7 +1466,6 @@ bool apply_boundary_cooldown(const std::vector<DevicePartition>& old_parts,
 struct ShareSensitivityResult {
     bool secant_damped{false};
     bool elasticity_clamped{false};
-    bool elasticity_froze{false};
     bool pinned_wavefront{false};
     std::string note{"beta=1.00"};
 };
@@ -1565,11 +1564,7 @@ ShareSensitivityResult apply_share_space_sensitivity(
                         clamped[i] = 1;
                         withheld += (adj - s_hat_now[i]);
                         s_adj[i] = adj;
-                        if (lambda > 0.0) {
-                            all_frozen = false;
-                        } else {
-                            result.elasticity_froze = true;
-                        }
+                        if (lambda > 0.0) all_frozen = false;
                         // Parameter-free pinned-wavefront criterion: duration is invariant
                         // to share shrinkage within self-measured online timing jitter,
                         // distinguishing a pinned constant-time wavefront from a device that
@@ -2096,7 +2091,9 @@ bool Runtime::Impl::evaluate_adaptive_rollback(const std::vector<FieldHandle>& f
     adaptive_.prev_partitions.clear();
     bad_parts.assign(partitions_.begin(), partitions_.end());
 
-    const std::size_t cooldown_steps = 2 * std::max<std::size_t>(1, current_window);
+    const std::size_t cooldown_base =
+        std::max<std::size_t>(1, std::max(current_window, adaptive_.pre_verify_window));
+    const std::size_t cooldown_steps = 2 * cooldown_base;
     const std::size_t cooldown_until = iteration_counter_ + cooldown_steps;
     record_boundary_cooldown(restore_parts, bad_parts, cooldown_until,
                              adaptive_.cooldown.neg_mask, adaptive_.cooldown.pos_mask,
@@ -2133,6 +2130,7 @@ bool Runtime::Impl::evaluate_adaptive_rollback(const std::vector<FieldHandle>& f
     adaptive_.last_was_rollback = true;
     adaptive_.last_gain_per_iter = 0.0;
     adaptive_.last_needs_fast_verify = false;
+    adaptive_.last_was_hold_release = false;
 
     apply_partitions(fields, bad_parts, restore_parts, record);
     sync_pruned_mask(partitions_, adaptive_.pruned_mask, adaptive_.pruned_fallback);
@@ -2231,13 +2229,13 @@ bool Runtime::Impl::propose_adaptive_division(std::vector<DevicePartition>& new_
         /*allow_elasticity_clamp=*/true,
         scratch.adj_shares, scratch.sens_clamped);
     if (sens.elasticity_clamped) {
-        if (sens_state.hold_streak == 0 || sens.pinned_wavefront || !sens.elasticity_froze) {
-            hold_sensitivity_history = sens.elasticity_froze;
+        if (sens_state.hold_streak == 0 || sens.pinned_wavefront) {
+            hold_sensitivity_history = true;
         } else {
-            // Release a stale non-pinned frozen (lambda == 0) elasticity hold after one held
-            // verification window while re-evaluating Secant Damping on sibling partitions and
-            // blocking immediate Device Pruning on the released device until it proves elastic
-            // scaling on a non-zero partition.
+            // Release a stale non-pinned elasticity hold after one held verification window
+            // while re-evaluating Secant Damping on sibling partitions and blocking immediate
+            // Device Pruning on the released device until it proves elastic scaling on a
+            // non-zero partition.
             scratch.prune_blocked.assign(scratch.sens_clamped.begin(), scratch.sens_clamped.end());
             sens = apply_share_space_sensitivity(
                 scratch.s_cur, unperturbed_s_hat, per_iter_times,
@@ -2365,6 +2363,7 @@ bool Runtime::Impl::maybe_rebalance_adaptive(const std::vector<FieldHandle>& req
     auto& scratch = adaptive_.scratch;
     auto& sens_state = adaptive_.sensitivity;
     adaptive_.last_was_rollback = false;
+    adaptive_.last_was_hold_release = false;
     const std::size_t window_iterations = iteration_counter_ - balance_window_start_iteration_;
     record.window_iterations = window_iterations;
     bool window_drained = false;
@@ -2617,6 +2616,9 @@ bool Runtime::Impl::maybe_rebalance_adaptive(const std::vector<FieldHandle>& req
     adaptive_.last_migration_cost = migration_cost;
     adaptive_.last_gain_per_iter = gain_per_iteration;
     adaptive_.last_needs_fast_verify = hold_sensitivity_history || readmitted_any;
+    adaptive_.last_was_hold_release =
+        std::any_of(scratch.prune_blocked.begin(), scratch.prune_blocked.end(),
+                    [](std::uint8_t v) { return v != 0; });
     adaptive_.verify_pending = true;
     if (adaptive_.cached_exposed_halo.size() == new_parts.size()) {
         for (std::size_t i = 0; i < new_parts.size() && i < scratch.proposed_pruned_halo.size();
