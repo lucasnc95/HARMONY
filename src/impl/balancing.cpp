@@ -1466,6 +1466,7 @@ bool apply_boundary_cooldown(const std::vector<DevicePartition>& old_parts,
 struct ShareSensitivityResult {
     bool secant_damped{false};
     bool elasticity_clamped{false};
+    bool elasticity_froze{false};
     bool pinned_wavefront{false};
     std::string note{"beta=1.00"};
 };
@@ -1484,6 +1485,7 @@ ShareSensitivityResult apply_share_space_sensitivity(
     const std::vector<double>& s_hat_prev,
     const std::vector<double>& t_prev,
     double quantum_share,
+    double jitter_tol,
     bool allow_elasticity_clamp,
     std::vector<double>& s_adj,
     std::vector<std::uint8_t>& clamped) {
@@ -1563,14 +1565,18 @@ ShareSensitivityResult apply_share_space_sensitivity(
                         clamped[i] = 1;
                         withheld += (adj - s_hat_now[i]);
                         s_adj[i] = adj;
-                        if (lambda > 0.0) all_frozen = false;
+                        if (lambda > 0.0) {
+                            all_frozen = false;
+                        } else {
+                            result.elasticity_froze = true;
+                        }
                         // Parameter-free pinned-wavefront criterion: duration is invariant
-                        // to share shrinkage (E_tilde == 0 within floating-point precision),
+                        // to share shrinkage within self-measured online timing jitter,
                         // distinguishing a pinned constant-time wavefront from a device that
-                        // slowed down (E_tilde < 0, t_tilde_now > t_prev).
-                        const double fp_tol =
-                            64.0 * std::numeric_limits<double>::epsilon() * t_prev[i];
-                        if (lambda == 0.0 && t_tilde_now <= t_prev[i] + fp_tol) {
+                        // genuinely slowed down (E_tilde < 0 beyond online timing jitter).
+                        const double inv_tol =
+                            (std::isfinite(jitter_tol) && jitter_tol > 0.0) ? jitter_tol : 0.0;
+                        if (lambda == 0.0 && t_tilde_now <= t_prev[i] + inv_tol) {
                             result.pinned_wavefront = true;
                         }
                         result.elasticity_clamped = true;
@@ -1752,6 +1758,7 @@ bool Runtime::Impl::evaluate_adaptive_pruning(std::size_t n,
     auto& pruned_parts = scratch.pruned_parts;
 
     work_shares.assign(n, 0.0);
+    scratch.proposed_pruned_halo.assign(n, 0.0);
     ind_loads.assign(n, 0.0f);
     float prev_cum = 0.0f;
     for (std::size_t i = 0; i < n; ++i) {
@@ -1785,7 +1792,8 @@ bool Runtime::Impl::evaluate_adaptive_pruning(std::size_t n,
         prune_candidates.clear();
         for (std::size_t i = 0; i < n; ++i) {
             const bool clamped_by_elasticity =
-                (i < scratch.sens_clamped.size() && scratch.sens_clamped[i] != 0);
+                (i < scratch.sens_clamped.size() && scratch.sens_clamped[i] != 0) ||
+                (i < scratch.prune_blocked.size() && scratch.prune_blocked[i] != 0);
             const bool below_halo =
                 (max_halo_elems > 0 && total_elems > 0 &&
                  work_shares[i] * static_cast<double>(total_elems) <
@@ -1848,6 +1856,16 @@ bool Runtime::Impl::evaluate_adaptive_pruning(std::size_t n,
             auto exposed_halo_per_iter = [&](int pos) -> double {
                 if (pos < 0) return 0.0;
                 const std::size_t u = static_cast<std::size_t>(pos);
+                const bool pruned_now =
+                    (u < partitions_.size() && partitions_[u].element_count == 0) ||
+                    is_pruned_in_mask(u, n, adaptive_.pruned_mask, adaptive_.pruned_fallback);
+                if (pruned_now) {
+                    if (u < adaptive_.cached_exposed_halo.size()) {
+                        const double h_cached = adaptive_.cached_exposed_halo[u];
+                        if (std::isfinite(h_cached) && h_cached > 0.0) return h_cached;
+                    }
+                    return 0.0;
+                }
                 if (u >= scratch.global_exposed_halo.size()) return 0.0;
                 const double h = scratch.global_exposed_halo[u];
                 return (std::isfinite(h) && h > 0.0) ? (h * inv_win_n) : 0.0;
@@ -1908,6 +1926,7 @@ bool Runtime::Impl::evaluate_adaptive_pruning(std::size_t n,
                 }
 
                 double boundary_tax = kAdaptiveHaloFreeLaunchOverheadSeconds;
+                double recorded_exposed_tax = 0.0;
                 if (halo_bytes_per_boundary > 0) {
                     const int left_idx = find_left_active(idx);
                     const int right_idx = find_right_active(idx);
@@ -1916,15 +1935,28 @@ bool Runtime::Impl::evaluate_adaptive_pruning(std::size_t n,
                         // boundary; interior pruning merges left <-> idx <-> right into
                         // left <-> right, so credit only the eliminated interior partition's
                         // own exposed halo (never surviving neighbor border halos).
+                        // For already-pruned devices, fall back to cached Exposed Halo Overhead
+                        // so re-admission cannot flip-flop against a zero live measurement.
                         double exposed_tax = 0.0;
                         if ((left_idx >= 0) != (right_idx >= 0)) {
                             const int neighbor = (left_idx >= 0) ? left_idx : right_idx;
                             const int deg = std::max(1, active_boundary_degree(neighbor));
                             exposed_tax =
                                 exposed_halo_per_iter(neighbor) / static_cast<double>(deg);
+                            const bool pruned_now =
+                                (idx < partitions_.size() && partitions_[idx].element_count == 0) ||
+                                is_pruned_in_mask(idx, n, adaptive_.pruned_mask,
+                                                  adaptive_.pruned_fallback);
+                            if (pruned_now && idx < adaptive_.cached_exposed_halo.size()) {
+                                const double h_cached = adaptive_.cached_exposed_halo[idx];
+                                if (std::isfinite(h_cached) && h_cached > exposed_tax) {
+                                    exposed_tax = h_cached;
+                                }
+                            }
                         } else if (left_idx >= 0 && right_idx >= 0) {
                             exposed_tax = exposed_halo_per_iter(static_cast<int>(idx));
                         }
+                        recorded_exposed_tax = exposed_tax;
                         boundary_tax = std::max(kAdaptiveHaloFreeLaunchOverheadSeconds, exposed_tax);
                     } else {
                         const double cost_before =
@@ -1940,8 +1972,13 @@ bool Runtime::Impl::evaluate_adaptive_pruning(std::size_t n,
                 }
 
                 const bool clamped_by_elasticity =
-                    (idx < scratch.sens_clamped.size() && scratch.sens_clamped[idx] != 0);
+                    (idx < scratch.sens_clamped.size() && scratch.sens_clamped[idx] != 0) ||
+                    (idx < scratch.prune_blocked.size() && scratch.prune_blocked[idx] != 0);
                 if (sub_halo || (!clamped_by_elasticity && boundary_tax > compute_gain)) {
+                    if (use_exposed_halo && recorded_exposed_tax > 0.0 &&
+                        idx < scratch.proposed_pruned_halo.size()) {
+                        scratch.proposed_pruned_halo[idx] = recorded_exposed_tax;
+                    }
                     work_shares.swap(pruned_shares);
                     if (eq_rem_sum > 0.0) {
                         eq_shares.swap(eq_pruned_shares);
@@ -2108,6 +2145,7 @@ bool Runtime::Impl::propose_adaptive_division(std::vector<DevicePartition>& new_
                                               const std::vector<double>& times,
                                               const std::vector<HaloSpec>& halos,
                                               HaloSync halo_sync,
+                                              double current_jitter,
                                               std::vector<double>& effective_capacities,
                                               std::vector<double>& unperturbed_s_hat,
                                               std::vector<double>& per_iter_times,
@@ -2140,6 +2178,9 @@ bool Runtime::Impl::propose_adaptive_division(std::vector<DevicePartition>& new_
     if (adaptive_.cached_capacities.size() != n) {
         adaptive_.cached_capacities.assign(n, 0.0);
     }
+    if (adaptive_.cached_exposed_halo.size() != n) {
+        adaptive_.cached_exposed_halo.assign(n, 0.0);
+    }
     effective_capacities.assign(n, 0.0);
     double total_effective_cap = 0.0;
     for (std::size_t i = 0; i < n; ++i) {
@@ -2152,6 +2193,12 @@ bool Runtime::Impl::propose_adaptive_division(std::vector<DevicePartition>& new_
                    std::isfinite(adaptive_.cached_capacities[i]) &&
                    adaptive_.cached_capacities[i] > 0.0) {
             effective_capacities[i] = adaptive_.cached_capacities[i] / win_n;
+        }
+        if (partitions_[i].element_count > 0 && adaptive_.has_halo_telemetry &&
+            i < scratch.global_exposed_halo.size()) {
+            const double h = scratch.global_exposed_halo[i];
+            adaptive_.cached_exposed_halo[i] =
+                (std::isfinite(h) && h > 0.0) ? (h / win_n) : 0.0;
         }
         total_effective_cap += effective_capacities[i];
     }
@@ -2176,21 +2223,27 @@ bool Runtime::Impl::propose_adaptive_division(std::vector<DevicePartition>& new_
 
     // Unified continuous share-space sensitivity (Secant Damping + normalized Marginal Elasticity)
     // applied before discretization so fill_partitions_from_loads() owns conservation and alignment.
+    scratch.prune_blocked.assign(n, 0);
     ShareSensitivityResult sens = apply_share_space_sensitivity(
         scratch.s_cur, unperturbed_s_hat, per_iter_times,
         sens_state.prev_applied_shares, sens_state.prev_capacity_shares,
-        sens_state.prev_per_iter_times, quantum_share, /*allow_elasticity_clamp=*/true,
+        sens_state.prev_per_iter_times, quantum_share, current_jitter,
+        /*allow_elasticity_clamp=*/true,
         scratch.adj_shares, scratch.sens_clamped);
     if (sens.elasticity_clamped) {
-        if (sens_state.hold_streak == 0 || sens.pinned_wavefront) {
-            hold_sensitivity_history = true;
+        if (sens_state.hold_streak == 0 || sens.pinned_wavefront || !sens.elasticity_froze) {
+            hold_sensitivity_history = sens.elasticity_froze;
         } else {
-            // Release stale non-pinned elasticity hold on the very next check after one held
-            // verification window, while re-evaluating Secant Damping on sibling partitions.
+            // Release a stale non-pinned frozen (lambda == 0) elasticity hold after one held
+            // verification window while re-evaluating Secant Damping on sibling partitions and
+            // blocking immediate Device Pruning on the released device until it proves elastic
+            // scaling on a non-zero partition.
+            scratch.prune_blocked.assign(scratch.sens_clamped.begin(), scratch.sens_clamped.end());
             sens = apply_share_space_sensitivity(
                 scratch.s_cur, unperturbed_s_hat, per_iter_times,
                 sens_state.prev_applied_shares, sens_state.prev_capacity_shares,
-                sens_state.prev_per_iter_times, quantum_share, /*allow_elasticity_clamp=*/false,
+                sens_state.prev_per_iter_times, quantum_share, current_jitter,
+                /*allow_elasticity_clamp=*/false,
                 scratch.adj_shares, scratch.sens_clamped);
             hold_sensitivity_history = false;
         }
@@ -2338,13 +2391,16 @@ bool Runtime::Impl::maybe_rebalance_adaptive(const std::vector<FieldHandle>& req
         return true;
     }
 
-    // Update online per-iteration timing jitter (sigma_T) from the active-device minimum
+    // Update online per-iteration timing jitter (sigma_T) from the active-device lower-median
     // absolute residual against prior linear capacity predictions (zero extra collectives).
+    // For <= 2 active devices, index (count - 1) / 2 == 0 reduces identically to the minimum;
+    // for >= 3 devices (e.g., 6-device n3), the lower median eliminates multi-device minimum
+    // downward bias while remaining immune to single-device drift or wavefront outliers.
     if (!skip_jitter_update &&
         adaptive_.prev_checked_iter_times.size() == partitions_.size() &&
         adaptive_.prev_checked_elements.size() == partitions_.size()) {
-        double min_res = std::numeric_limits<double>::infinity();
-        bool have_res = false;
+        auto& residuals = adaptive_.scratch.jitter_residuals;
+        residuals.clear();
         for (std::size_t i = 0; i < partitions_.size() && i < times.size(); ++i) {
             const std::size_t cur_n = partitions_[i].element_count;
             const std::size_t prev_n = adaptive_.prev_checked_elements[i];
@@ -2356,17 +2412,21 @@ bool Runtime::Impl::maybe_rebalance_adaptive(const std::vector<FieldHandle>& req
             }
             const double t_pred = t_prev * (static_cast<double>(cur_n) / static_cast<double>(prev_n));
             const double res = std::abs(t_now - t_pred);
-            if (std::isfinite(res) && res < min_res) {
-                min_res = res;
-                have_res = true;
+            if (std::isfinite(res)) {
+                residuals.push_back(res);
             }
         }
-        if (have_res) {
+        if (!residuals.empty()) {
+            const std::size_t mid = (residuals.size() - 1) / 2;
+            std::nth_element(residuals.begin(),
+                             residuals.begin() + static_cast<std::ptrdiff_t>(mid),
+                             residuals.end());
+            const double sample_res = residuals[mid];
             if (adaptive_.step_jitter <= 0.0) {
-                adaptive_.step_jitter = min_res;
+                adaptive_.step_jitter = sample_res;
             } else {
                 adaptive_.step_jitter = (1.0 - kMigrationEwmaAlpha) * adaptive_.step_jitter +
-                                        kMigrationEwmaAlpha * min_res;
+                                        kMigrationEwmaAlpha * sample_res;
             }
         }
     }
@@ -2376,8 +2436,9 @@ bool Runtime::Impl::maybe_rebalance_adaptive(const std::vector<FieldHandle>& req
     std::string proposal_note;
     const bool was_initial_horizon_sample = adaptive_.prev_shares.empty();
     if (!propose_adaptive_division(scratch.new_parts, policy, record, times, halos, halo_sync,
-                                   scratch.eff_cap, scratch.s_hat, scratch.per_iter_times,
-                                   hold_sensitivity_history, proposal_note)) {
+                                   current_jitter, scratch.eff_cap, scratch.s_hat,
+                                   scratch.per_iter_times, hold_sensitivity_history,
+                                   proposal_note)) {
         commit_sensitivity_history(hold_sensitivity_history, /*allow_update=*/true,
                                    scratch.s_cur, scratch.s_hat, scratch.per_iter_times,
                                    sens_state.prev_applied_shares, sens_state.prev_capacity_shares,
@@ -2557,6 +2618,14 @@ bool Runtime::Impl::maybe_rebalance_adaptive(const std::vector<FieldHandle>& req
     adaptive_.last_gain_per_iter = gain_per_iteration;
     adaptive_.last_needs_fast_verify = hold_sensitivity_history || readmitted_any;
     adaptive_.verify_pending = true;
+    if (adaptive_.cached_exposed_halo.size() == new_parts.size()) {
+        for (std::size_t i = 0; i < new_parts.size() && i < scratch.proposed_pruned_halo.size();
+             ++i) {
+            if (new_parts[i].element_count == 0 && scratch.proposed_pruned_halo[i] > 0.0) {
+                adaptive_.cached_exposed_halo[i] = scratch.proposed_pruned_halo[i];
+            }
+        }
+    }
 
     update_checked_timing_baseline();
     apply_partitions(fields, old_parts, new_parts, record);

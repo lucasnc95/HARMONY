@@ -4310,6 +4310,565 @@ void test_pinned_wavefront_under_50pct_shrink_stays_frozen(int argc, char** argv
     }
 }
 
+void test_six_device_lower_median_jitter_blocks_micro_migration_churn(int argc, char** argv) {
+    // Reproduces the 6-device n3 cluster pathology where one device happens to have a
+    // near-zero linear residual (~1 us/it) while peers exhibit realistic 45-180 us/it noise.
+    // The lower-median estimator (index (6-1)/2 = 2 -> 60 us/it) must gate out a 25 us/it
+    // sub-noise fluctuation instead of collapsing to the 1 us/it minimum and churning.
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    rt.set_simulated_devices_count(6); // 6 total devices across 2 ranks (n3 parity)
+
+    constexpr std::size_t kElems = 196608;
+    rt.set_partition({kElems, 1, sizeof(double), 256});
+    auto field = rt.create_field({"u", kElems, 1, sizeof(double), harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::adaptive;
+    policy.warmup = 10;
+    policy.total_iterations = 10000;
+
+    auto step = rt.step("adaptive_6dev_median_jitter")
+                    .with_balance(policy)
+                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                    .build();
+
+    rt.start_timing();
+    // Check 1 (it=10): initial heterogeneous split (3 fast GPUs, 3 slow CPUs -> applied).
+    rt.set_simulated_times({10.0 * 0.005, 10.0 * 0.060, 10.0 * 0.005,
+                            10.0 * 0.060, 10.0 * 0.005, 10.0 * 0.060});
+    for (int it = 1; it <= 10; ++it) rt.execute(step);
+    assert(rt.timing_report().balance.size() == 1);
+    assert(rt.timing_report().balance[0].applied);
+
+    // Check 2 (post-warmup polish): uniform 4.600 ms/it establishes the prior checked baseline
+    // (skip_jitter_update is true on the polish check, so step_jitter is still 0).
+    std::size_t cur_it = 10;
+    std::size_t win_start = 10;
+    while (rt.timing_report().balance.size() < 2 && cur_it < 100) {
+        const double w = static_cast<double>(cur_it + 1 - win_start);
+        rt.set_simulated_times({w * 0.004600, w * 0.004600, w * 0.004600,
+                                w * 0.004600, w * 0.004600, w * 0.004600});
+        rt.execute(step);
+        ++cur_it;
+    }
+    assert(rt.timing_report().balance.size() == 2);
+    assert(!rt.timing_report().balance[1].applied);
+    const std::size_t w_after_check2 = cur_it - win_start;
+
+    // Check 3: stationary noise across 6 devices where dev 0 has a 1 us/it residual while
+    // peers vary symmetrically by 45..180 us/it around 4.600 ms/it.
+    // Sorted residuals: [1, 45, 60, 95, 130, 180] us/it -> min = 1 us, lower median = 60 us.
+    // Keep dev times close enough that Check 3 itself does not apply (all <= 4.600 ms/it
+    // except tiny shifts, or symmetric negative shifts so max time is 4.601 ms/it).
+    win_start = cur_it;
+    while (rt.timing_report().balance.size() < 3 && cur_it < 200) {
+        const double w = static_cast<double>(cur_it + 1 - win_start);
+        rt.set_simulated_times({w * 0.004601, w * 0.004555, w * 0.004540,
+                                w * 0.004505, w * 0.004470, w * 0.004420});
+        rt.execute(step);
+        ++cur_it;
+    }
+    assert(rt.timing_report().balance.size() == 3);
+    const std::size_t it_check3 = cur_it;
+
+    // Check 4: small 30 us/it perturbation on dev 0 (~25 us/it estimated gain).
+    // With H_eff ~ 9,900, gain ~ 250 ms easily exceeds migration cost for a tiny shift,
+    // and 25 us/it > 1 us/it (old min_res) would falsely apply. Under lower-median jitter
+    // (~60 us/it), this micro-migration MUST be suppressed and the window must back off.
+    win_start = cur_it;
+    while (rt.timing_report().balance.size() < 4 && cur_it < 500) {
+        const double w = static_cast<double>(cur_it + 1 - win_start);
+        rt.set_simulated_times({w * 0.004631, w * 0.004600, w * 0.004600,
+                                w * 0.004600, w * 0.004600, w * 0.004600});
+        rt.execute(step);
+        ++cur_it;
+    }
+    const std::size_t it_check4 = cur_it;
+
+    // Run until Check 5 to confirm geometric backoff after the gated no-op at Check 4.
+    win_start = cur_it;
+    while (rt.timing_report().balance.size() < 5 && cur_it < 1000) {
+        const double w = static_cast<double>(cur_it + 1 - win_start);
+        rt.set_simulated_times({w * 0.004600, w * 0.004600, w * 0.004600,
+                                w * 0.004600, w * 0.004600, w * 0.004600});
+        rt.execute(step);
+        ++cur_it;
+    }
+    rt.stop_timing();
+
+    const auto rep = rt.timing_report();
+    assert(rep.balance.size() == 5);
+    assert(!rep.balance[3].applied);
+    assert(rep.balance[3].reason.find("<= jitter") != std::string::npos);
+    assert(cur_it - it_check4 > it_check4 - it_check3);
+    assert(it_check4 - it_check3 >= w_after_check2);
+    assert_vector_equal_across_ranks(rep.balance[3].elements_after, rt.communicator());
+
+    int rank = 0;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    if (rank == 0) {
+        std::cout << "  [6dev_lower_median_jitter_blocks_churn] OK (reason="
+                  << rep.balance[3].reason << ")\n";
+    }
+}
+
+void test_six_device_lower_median_jitter_resists_outlier_and_allows_drift(int argc, char** argv) {
+    // One extreme outlier device (+20 ms/it spike) among 6 devices must NOT corrupt the
+    // lower-median jitter estimate into blocking a genuine 1.5 ms/it multi-device drift.
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    rt.set_simulated_devices_count(6); // 6 total devices
+
+    constexpr std::size_t kElems = 196608;
+    rt.set_partition({kElems, 1, sizeof(double), 256});
+    auto field = rt.create_field({"u", kElems, 1, sizeof(double), harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::adaptive;
+    policy.warmup = 10;
+    policy.total_iterations = 10000;
+
+    auto step = rt.step("adaptive_6dev_median_outlier")
+                    .with_balance(policy)
+                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                    .build();
+
+    rt.start_timing();
+    // Check 1 (it=10): initial split.
+    rt.set_simulated_times({10.0 * 0.005, 10.0 * 0.050, 10.0 * 0.005,
+                            10.0 * 0.050, 10.0 * 0.005, 10.0 * 0.050});
+    for (int it = 1; it <= 10; ++it) rt.execute(step);
+    assert(rt.timing_report().balance.size() == 1);
+    assert(rt.timing_report().balance[0].applied);
+
+    // Check 2 (polish): balanced at 5.000 ms/it.
+    std::size_t cur_it = 10;
+    std::size_t win_start = 10;
+    while (rt.timing_report().balance.size() < 2 && cur_it < 100) {
+        const double w = static_cast<double>(cur_it + 1 - win_start);
+        rt.set_simulated_times({w * 0.005000, w * 0.005000, w * 0.005000,
+                                w * 0.005000, w * 0.005000, w * 0.005000});
+        rt.execute(step);
+        ++cur_it;
+    }
+    assert(rt.timing_report().balance.size() == 2);
+
+    // Check 3: dev 5 spikes by +20 ms/it (single outlier), while the other 5 devices stay
+    // within 10 us/it of 5.000 ms/it -> lower median residual is ~10 us/it, NOT 20 ms/it.
+    win_start = cur_it;
+    while (rt.timing_report().balance.size() < 3 && cur_it < 200) {
+        const double w = static_cast<double>(cur_it + 1 - win_start);
+        rt.set_simulated_times({w * 0.005005, w * 0.005008, w * 0.005010,
+                                w * 0.005012, w * 0.005015, w * 0.025000});
+        rt.execute(step);
+        ++cur_it;
+    }
+    assert(rt.timing_report().balance.size() == 3);
+
+    // Check 4: genuine 1.5 ms/it imbalance across devices (6.5 ms vs 5.0 ms) must apply!
+    win_start = cur_it;
+    while (rt.timing_report().balance.size() < 4 && cur_it < 500) {
+        const double w = static_cast<double>(cur_it + 1 - win_start);
+        rt.set_simulated_times({w * 0.006500, w * 0.005000, w * 0.006500,
+                                w * 0.005000, w * 0.005000, w * 0.005000});
+        rt.execute(step);
+        ++cur_it;
+    }
+    rt.stop_timing();
+
+    const auto rep = rt.timing_report();
+    assert(rep.balance.size() == 4);
+    assert(rep.balance[3].applied);
+    assert_vector_equal_across_ranks(rep.balance[3].elements_after, rt.communicator());
+
+    int rank = 0;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    if (rank == 0) {
+        std::cout << "  [6dev_lower_median_jitter_outlier] OK (reason="
+                  << rep.balance[3].reason << ")\n";
+    }
+}
+
+void test_interior_pruned_device_stays_pruned_via_cached_exposed_halo_and_readmits(
+    int argc, char** argv) {
+    // Reproduces the ocean/n3 prune/re-admit flip-flop defect (#78):
+    // 3-device topology (GPU0 | CPU0 | GPU1) under HaloSync::overlap.
+    // Check 1: CPU0 has 4.0 ms/it Exposed Halo Overhead > 2.22 ms/it compute gain -> pruned.
+    // Check 2 & 3: CPU0 is now pruned (live exposed halo = 0.0) while GPU0/GPU1 stay steady.
+    //   With cached Exposed Halo Overhead, CPU0 MUST stay stably pruned (zero flip-flop).
+    // Check 4: GPU0 and GPU1 slow down 4x so CPU0's cached compute gain (~10+ ms/it) genuinely
+    //   outweighs its cached 4.0 ms/it Exposed Halo Overhead -> CPU0 is reversibly re-admitted.
+    constexpr std::size_t kElems = 49152;
+    constexpr std::size_t kHaloWidth = 256;
+    constexpr double kStepSec = 0.020;
+
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    rt.set_simulated_devices_count(6); // 6 total devices (n3 topology)
+    rt.set_partition({kElems, 1, sizeof(float), 1});
+    auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::adaptive;
+    policy.warmup = 5;
+    policy.total_iterations = 400;
+
+    auto step = rt.step("adaptive_cached_exposed_halo_stability")
+                    .with_balance(policy)
+                    .with_halo_sync(harmony::HaloSync::overlap)
+                    .with_halo_exchange({kHaloWidth, {field}})
+                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                    .build();
+
+    const std::size_t n = rt.partitions().size();
+    assert(n == 6);
+    // Topology across 6 devices: GPU0 (0), CPU0 (1), GPU1 (2), CPU1 (3), GPU2 (4), CPU2 (5).
+    // Give CPU0 (dev 1) 5% equilibrium share (~1.05 ms/it compute gain at 20 ms/it) and
+    // 4.0 ms/it own Exposed Halo Overhead -> pruned at Check 1.
+    const std::vector<double> shares = {0.30, 0.05, 0.30, 0.05, 0.25, 0.05};
+    std::vector<double> caps(n, 0.0);
+    for (std::size_t i = 0; i < n; ++i) {
+        caps[i] = shares[i] * static_cast<double>(kElems) / kStepSec;
+    }
+
+    auto set_steady = [&](double w, double gpu_slowdown, double cpu0_halo_per_iter) {
+        const auto p = rt.partitions();
+        std::vector<double> t(n, 0.0);
+        std::vector<double> h(n, 0.0);
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        for (std::size_t i = 0; i < n; ++i) {
+            if (p[i].element_count == 0) {
+                t[i] = nan;
+                h[i] = 0.0;
+            } else {
+                const bool is_gpu = (i == 0 || i == 2 || i == 4);
+                const double eff_cap = is_gpu ? (caps[i] / gpu_slowdown) : caps[i];
+                t[i] = w * static_cast<double>(p[i].element_count) / eff_cap;
+                h[i] = (i == 1) ? (w * cpu0_halo_per_iter) : 0.0;
+            }
+        }
+        rt.set_simulated_times(t);
+        rt.set_simulated_halo_times(h);
+    };
+
+    rt.start_timing();
+    // Check 1 (it=5): CPU0 (dev 1) has 4.0 ms/it exposed halo > ~1.05 ms/it compute gain -> pruned.
+    set_steady(5.0, 1.0, 0.004);
+    for (int it = 1; it <= 5; ++it) rt.execute(step);
+    assert(rt.timing_report().balance.size() == 1);
+    assert(rt.timing_report().balance[0].applied);
+    assert(rt.timing_report().balance[0].elements_after[1] == 0);
+    assert(rt.timing_report().balance[0].reason.find("pruned dev 1") != std::string::npos);
+
+    // Check 2 & Check 3: peers remain steady; CPU0 is pruned so its live halo is 0.0.
+    // CPU0 MUST remain stably pruned (no flip-flop re-admission).
+    std::size_t cur_it = 5;
+    for (std::size_t target = 2; target <= 3; ++target) {
+        const std::size_t win_start = cur_it;
+        while (rt.timing_report().balance.size() < target && cur_it < 120) {
+            set_steady(static_cast<double>(cur_it + 1 - win_start), 1.0, 0.0);
+            rt.execute(step);
+            ++cur_it;
+        }
+        assert(rt.timing_report().balance.size() == target);
+        assert(rt.timing_report().balance[target - 1].elements_after[1] == 0);
+    }
+
+    // Check 4: active GPUs slow down 8x (compute gain of cached CPU0 jumps >> 4.0 ms/it).
+    // CPU0 MUST be reversibly re-admitted!
+    const std::size_t win_start4 = cur_it;
+    while (rt.timing_report().balance.size() < 4 && cur_it < 250) {
+        set_steady(static_cast<double>(cur_it + 1 - win_start4), 8.0, 0.0);
+        rt.execute(step);
+        ++cur_it;
+    }
+    rt.stop_timing();
+
+    const auto rep = rt.timing_report();
+    assert(rep.balance.size() == 4);
+    assert(rep.balance[3].applied);
+    assert(rep.balance[3].elements_after[1] >= kHaloWidth);
+    assert(rep.balance[3].reason.find("re-admitted dev 1") != std::string::npos);
+    assert_vector_equal_across_ranks(rep.balance[3].elements_after, rt.communicator());
+
+    int rank = 0;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    if (rank == 0) {
+        std::cout << "  [cached_exposed_halo_stability] OK (dev1: 0 -> 0 -> 0 -> "
+                  << rep.balance[3].elements_after[1] << ")\n";
+    }
+}
+
+void test_cardiac_partial_elasticity_after_hold_preserves_clamp_and_blocks_pruning(
+    int argc, char** argv) {
+    // Reproduces the exact 10/10 n3 cardiac adaptive regression (#80):
+    //   it=10: dev 0 shrinks from 64 -> ~15 planes (3.9% share).
+    //   it=20: dev 0 slows slightly (2.12 -> 2.38 s/it, E~=-0.16, lambda=0.00) -> held (hold_streak=1).
+    //   it=40: dev 0 drops to 1.48 s/it (E~=+0.39, lambda=0.39 > 0) while neighbor dev 1 carries
+    //          exposed halo overhead > dev 0's apparent compute gain.
+    // Because dev 0 is NOT frozen (0 < lambda < 1), partial Marginal Elasticity MUST stay active
+    // and protect dev 0 from being pruned to 0 elements.
+    constexpr std::size_t kPlanes = 384;
+    constexpr std::size_t kPlaneElems = 256;
+    constexpr std::size_t kElems = kPlanes * kPlaneElems;
+
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    rt.set_simulated_devices_count(6);
+    rt.set_partition({kElems, 1, sizeof(double), kPlaneElems});
+    auto field = rt.create_field({"u", kElems, 1, sizeof(double), harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::adaptive;
+    policy.warmup = 10;
+    policy.total_iterations = 100;
+
+    auto step = rt.step("adaptive_cardiac_partial_elast")
+                    .with_balance(policy)
+                    .with_halo_sync(harmony::HaloSync::overlap)
+                    .with_halo_exchange({kPlaneElems, {field}})
+                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                    .build();
+
+    rt.start_timing();
+    // Check 1 (it=10): matches observed n3 cardiac/adaptive/run1 window kernel times.
+    rt.set_simulated_times({10.0 * 2.1218, 10.0 * 0.5700, 10.0 * 0.2978,
+                            10.0 * 0.5650, 10.0 * 0.2444, 10.0 * 1.6014});
+    rt.set_simulated_halo_times({0.0, 10.0 * 0.025, 0.0, 0.0, 0.0, 0.0});
+    for (int it = 1; it <= 10; ++it) rt.execute(step);
+    assert(rt.timing_report().balance.size() == 1);
+    assert(rt.timing_report().balance[0].applied);
+    const std::size_t dev0_after_10 = rt.partitions()[0].element_count;
+    assert(dev0_after_10 >= 10 * kPlaneElems && dev0_after_10 <= 20 * kPlaneElems);
+
+    // Check 2 (it=20): dev 0 intensifies to 2.3756 s/it -> E~ < 0, elasticity holds dev 0.
+    std::size_t cur_it = 10;
+    std::size_t win_start = 10;
+    while (rt.timing_report().balance.size() < 2 && cur_it < 40) {
+        const double w = static_cast<double>(cur_it + 1 - win_start);
+        rt.set_simulated_times({w * 2.3756, w * 0.5010, w * 0.4658,
+                                w * 0.4969, w * 0.4862, w * 0.5114});
+        rt.set_simulated_halo_times({0.0, w * 0.025, 0.0, 0.0, 0.0, 0.0});
+        rt.execute(step);
+        ++cur_it;
+    }
+    assert(rt.timing_report().balance.size() == 2);
+    assert(!rt.timing_report().balance[1].applied);
+    assert(rt.timing_report().balance[1].reason.find("elasticity") != std::string::npos);
+
+    // Check 3 (it=40): dev 0 drops to 1.4823 s/it (partial elasticity E~ ~ +0.39) with
+    // dev 1 exposed halo 25 ms/it (> dev 0's ~5 ms/it apparent compute gain).
+    // MUST preserve partial elasticity clamp and MUST NOT prune dev 0!
+    win_start = cur_it;
+    while (rt.timing_report().balance.size() < 3 && cur_it < 80) {
+        const double w = static_cast<double>(cur_it + 1 - win_start);
+        rt.set_simulated_times({w * 1.4823, w * 0.5002, w * 0.4128,
+                                w * 0.4960, w * 0.4688, w * 0.5109});
+        rt.set_simulated_halo_times({0.0, w * 0.025, 0.0, 0.0, 0.0, 0.0});
+        rt.execute(step);
+        ++cur_it;
+    }
+    rt.stop_timing();
+
+    const auto rep = rt.timing_report();
+    assert(rep.balance.size() == 3);
+    assert(rep.balance[2].elements_after[0] > 0);
+    assert(rep.balance[2].reason.find("pruned dev 0") == std::string::npos);
+    assert(rep.balance[2].reason.find("elasticity damped dev 0") != std::string::npos);
+    assert_vector_equal_across_ranks(rep.balance[2].elements_after, rt.communicator());
+
+    int rank = 0;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    if (rank == 0) {
+        std::cout << "  [cardiac_partial_elast_no_prune] OK (dev0_planes="
+                  << (rep.balance[2].elements_after[0] / kPlaneElems)
+                  << " reason=" << rep.balance[2].reason << ")\n";
+    }
+}
+
+void test_frozen_hold_release_throttled_device_shrinks_without_immediate_pruning(
+    int argc, char** argv) {
+    // A genuinely throttled device (E~ < 0, lambda == 0 on consecutive checks) with high
+    // neighbor Exposed Halo Overhead MUST still release its frozen hold after one held window
+    // to shed load via a non-zero shrink, yet MUST NOT be pruned to 0 elements on the release check.
+    constexpr std::size_t kElems = 65536;
+    constexpr std::size_t kHaloWidth = 256;
+
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    rt.set_simulated_devices_count(3);
+    rt.set_partition({kElems, 1, sizeof(float), kHaloWidth});
+    auto field = rt.create_field({"u", kElems, 1, sizeof(float), harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::adaptive;
+    policy.warmup = 5;
+    policy.total_iterations = 400;
+
+    auto step = rt.step("adaptive_throttled_release_no_prune")
+                    .with_balance(policy)
+                    .with_halo_sync(harmony::HaloSync::overlap)
+                    .with_halo_exchange({kHaloWidth, {field}})
+                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                    .build();
+
+    rt.start_timing();
+    // Check 1 (it=5): dev 0 starts slower so it shrinks from 33.3% -> ~15%.
+    rt.set_simulated_times({5.0 * 0.250, 5.0 * 0.088, 5.0 * 0.088});
+    rt.set_simulated_halo_times({0.0, 0.0, 0.0});
+    for (int it = 1; it <= 5; ++it) rt.execute(step);
+    assert(rt.timing_report().balance.size() == 1);
+    assert(rt.timing_report().balance[0].applied);
+    const std::size_t dev0_after_1 = rt.partitions()[0].element_count;
+    assert(dev0_after_1 >= 6 * kHaloWidth);
+
+    // Check 2: dev 0 genuinely throttles (0.250 -> 0.450 s/it, E~ < 0, lambda == 0) -> held once.
+    std::size_t cur_it = 5;
+    std::size_t win_start = 5;
+    while (rt.timing_report().balance.size() < 2 && cur_it < 40) {
+        const double w = static_cast<double>(cur_it + 1 - win_start);
+        rt.set_simulated_times({w * 0.450, w * 0.100, w * 0.100});
+        rt.set_simulated_halo_times({0.0, w * 0.030, 0.0});
+        rt.execute(step);
+        ++cur_it;
+    }
+    assert(rt.timing_report().balance.size() == 2);
+    assert(!rt.timing_report().balance[1].applied);
+    assert(rt.timing_report().balance[1].reason.find("elasticity froze dev 0") != std::string::npos);
+
+    // Check 3: dev 0 stays throttled (0.450 s/it, apparent share ~3% -> well above 1 halo plane)
+    // while dev 1 has 30 ms/it exposed halo (> dev 0's ~3 ms/it compute gain).
+    // Hold MUST release and shrink dev 0, yet MUST NOT prune dev 0 to 0 on the release check.
+    win_start = cur_it;
+    while (rt.timing_report().balance.size() < 3 && cur_it < 100) {
+        const double w = static_cast<double>(cur_it + 1 - win_start);
+        rt.set_simulated_times({w * 0.450, w * 0.100, w * 0.100});
+        rt.set_simulated_halo_times({0.0, w * 0.030, 0.0});
+        rt.execute(step);
+        ++cur_it;
+    }
+    rt.stop_timing();
+
+    const auto rep = rt.timing_report();
+    assert(rep.balance.size() == 3);
+    assert(rep.balance[2].applied);
+    assert(rep.balance[2].elements_after[0] < dev0_after_1);
+    assert(rep.balance[2].elements_after[0] >= kHaloWidth);
+    assert(rep.balance[2].reason.find("pruned dev 0") == std::string::npos);
+    assert_vector_equal_across_ranks(rep.balance[2].elements_after, rt.communicator());
+
+    int rank = 0;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    if (rank == 0) {
+        std::cout << "  [throttled_release_no_prune] OK (dev0: " << dev0_after_1 << " -> "
+                  << rep.balance[2].elements_after[0] << " reason=" << rep.balance[2].reason << ")\n";
+    }
+}
+
+void test_pinned_wavefront_stays_frozen_within_online_timing_jitter(int argc, char** argv) {
+    // Establish realistic online step_jitter (~60 us/it) across 6 devices, then shrink dev 0
+    // onto a pinned wavefront whose measured duration rises by +25 us/it (strictly above the
+    // retired 64 * eps tolerance, yet strictly within online step_jitter).
+    // Dev 0 MUST be classified as pinned_wavefront and remain frozen on Check 5.
+    constexpr std::size_t kElems = 196608;
+    constexpr std::size_t kGran = 256;
+
+    auto rt = harmony::Runtime::create(argc, argv);
+    rt.set_verbose(false);
+    rt.set_simulated_devices_count(6);
+    rt.set_partition({kElems, 1, sizeof(double), kGran});
+    auto field = rt.create_field({"u", kElems, 1, sizeof(double), harmony::BufferUsage::read_write,
+                                  nullptr, harmony::RedistributionDependency::proportional});
+
+    harmony::AutoBalancePolicy policy;
+    policy.mode = harmony::BalanceMode::adaptive;
+    policy.warmup = 5;
+    policy.total_iterations = 2000;
+
+    auto step = rt.step("adaptive_pinned_wavefront_jitter")
+                    .with_balance(policy)
+                    .tag_field(field, harmony::StepFieldRole::rebalance_source)
+                    .build();
+
+    rt.start_timing();
+    // Check 1 (it=5): equal fast baseline -> no-op, establishes baseline 10.000 ms/it.
+    rt.set_simulated_times({5.0 * 0.010, 5.0 * 0.010, 5.0 * 0.010,
+                            5.0 * 0.010, 5.0 * 0.010, 5.0 * 0.010});
+    for (int it = 1; it <= 5; ++it) rt.execute(step);
+    assert(rt.timing_report().balance.size() == 1);
+
+    // Check 2 (it=15): steady noise across 6 devices -> lower median residual = 60 us/it,
+    // establishing online step_jitter = 60 us/it, while all devs stay close enough to keep.
+    std::size_t cur_it = 5;
+    std::size_t win_start = 5;
+    while (rt.timing_report().balance.size() < 2 && cur_it < 40) {
+        const double w = static_cast<double>(cur_it + 1 - win_start);
+        rt.set_simulated_times({w * 0.010001, w * 0.009955, w * 0.009940,
+                                w * 0.009905, w * 0.009870, w * 0.009820});
+        rt.execute(step);
+        ++cur_it;
+    }
+    assert(rt.timing_report().balance.size() == 2);
+
+    // Check 3: wavefront hits dev 0 (40.000 ms/it vs 10.000 ms/it on peers) -> shrinks dev 0.
+    win_start = cur_it;
+    while (rt.timing_report().balance.size() < 3 && cur_it < 120) {
+        const double w = static_cast<double>(cur_it + 1 - win_start);
+        rt.set_simulated_times({w * 0.040000, w * 0.010000, w * 0.010000,
+                                w * 0.010000, w * 0.010000, w * 0.010000});
+        rt.execute(step);
+        ++cur_it;
+    }
+    assert(rt.timing_report().balance.size() == 3);
+    assert(rt.timing_report().balance[2].applied);
+    const std::size_t dev0_after_3 = rt.partitions()[0].element_count;
+
+    // Check 4: pinned wavefront on dev 0 with +25 us/it positive measurement noise
+    // (40.025 ms/it > 40.000 ms/it + 64 * eps, yet <= 40.000 ms/it + step_jitter) -> frozen.
+    win_start = cur_it;
+    while (rt.timing_report().balance.size() < 4 && cur_it < 200) {
+        const double w = static_cast<double>(cur_it + 1 - win_start);
+        rt.set_simulated_times({w * 0.040025, w * 0.010000, w * 0.010000,
+                                w * 0.010000, w * 0.010000, w * 0.010000});
+        rt.execute(step);
+        ++cur_it;
+    }
+    assert(rt.timing_report().balance.size() == 4);
+    assert(!rt.timing_report().balance[3].applied);
+    assert(rt.timing_report().balance[3].reason.find("elasticity froze dev 0") != std::string::npos);
+
+    // Check 5: still pinned at 40.025 ms/it (+25 us/it within step_jitter) -> MUST stay frozen!
+    win_start = cur_it;
+    while (rt.timing_report().balance.size() < 5 && cur_it < 300) {
+        const double w = static_cast<double>(cur_it + 1 - win_start);
+        rt.set_simulated_times({w * 0.040025, w * 0.010000, w * 0.010000,
+                                w * 0.010000, w * 0.010000, w * 0.010000});
+        rt.execute(step);
+        ++cur_it;
+    }
+    rt.stop_timing();
+
+    const auto rep = rt.timing_report();
+    assert(rep.balance.size() == 5);
+    assert(!rep.balance[4].applied);
+    assert(rep.balance[4].elements_after[0] == dev0_after_3);
+    assert(rep.balance[4].reason.find("elasticity froze dev 0") != std::string::npos);
+    assert_vector_equal_across_ranks(rep.balance[4].elements_after, rt.communicator());
+
+    int rank = 0;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    if (rank == 0) {
+        std::cout << "  [pinned_wavefront_within_jitter] OK (dev0=" << dev0_after_3
+                  << " reason=" << rep.balance[4].reason << ")\n";
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -4370,6 +4929,12 @@ int main(int argc, char** argv) {
     test_hold_release_preserves_sibling_secant_damping(argc, argv);
     test_interior_partition_pruning_credits_own_exposed_halo(argc, argv);
     test_pinned_wavefront_under_50pct_shrink_stays_frozen(argc, argv);
+    test_six_device_lower_median_jitter_blocks_micro_migration_churn(argc, argv);
+    test_six_device_lower_median_jitter_resists_outlier_and_allows_drift(argc, argv);
+    test_interior_pruned_device_stays_pruned_via_cached_exposed_halo_and_readmits(argc, argv);
+    test_cardiac_partial_elasticity_after_hold_preserves_clamp_and_blocks_pruning(argc, argv);
+    test_frozen_hold_release_throttled_device_shrinks_without_immediate_pruning(argc, argv);
+    test_pinned_wavefront_stays_frozen_within_online_timing_jitter(argc, argv);
 
     if (rank == 0) {
         std::cout << "[PASS] test_adaptive_balance\n";

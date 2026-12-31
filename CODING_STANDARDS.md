@@ -86,3 +86,11 @@ Always use terms as defined in [`GLOSSARY.md`](GLOSSARY.md):
   - PR #71 review fixes: inclusive `2 * W` rollback directional cooldown (`current_iteration > cooldown_until[b]`), capacity-weighted rollback `gamma` (`>= 1.0`), sibling **Secant Damping** preservation on non-pinned hold release, interior-partition own **Exposed Halo Overhead** credit under `HaloSync::overlap`, parameter-free `pinned_wavefront` zero-elasticity invariance, legacy `synchronize_hwtopolb_seed()` restoration (dedicated `adaptive_hwtopolb_seed()` for adaptive mode), steady-state allocation removal, `Runtime::Impl::AdaptiveState` consolidation, `per_iter_times` renaming, and helper deduplication.
 - `tests/core_freeze_manifest.json` (26 files) is re-sealed for these authorized Layer 1 updates.
 - Colab T4 v2 re-validation and physical multi-node cluster PBS **Unprofiled Repetition** runs remain pending until executed.
+
+## Amendment (2026-12-31 / Issue #77 Post-n3 Cluster Calibration Fixes #78–#80)
+
+- Following authorized Layer 1 fixes (`#78`, `#79`, `#80`) on branch `feat/adaptive-parameter-free-spec` (`src/runtime_impl.hpp`, `src/impl/balancing.cpp`, plus behavioral tests in `tests/test_adaptive_balance.cpp` and ADR-0005 amendment):
+  - `#79`: active-device lower-median residual for online timing-jitter estimation (zero extra collectives or allocations; preserves `min` on `<= 2` devices).
+  - `#78`: symmetric per-device cached **Exposed Halo Overhead** for **Device Pruning** re-admission stability under `HaloSync::overlap`.
+  - `#80`: online-jitter `pinned_wavefront` invariance (retiring `64 * eps`), frozen-only (`lambda == 0`) stale **Marginal Elasticity** hold release, and **Device Pruning** guard on hold release.
+- `tests/core_freeze_manifest.json` (26 files) is re-sealed for these authorized Layer 1 updates. Post-fix physical `n3` cluster **Unprofiled Repetition** re-validation remains pending until executed.

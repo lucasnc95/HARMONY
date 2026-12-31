@@ -410,6 +410,7 @@ private:
                                    const std::vector<double>& times,
                                    const std::vector<HaloSpec>& halos,
                                    HaloSync halo_sync,
+                                   double current_jitter,
                                    std::vector<double>& effective_capacities,
                                    std::vector<double>& unperturbed_s_hat,
                                    std::vector<double>& per_iter_times,
@@ -591,11 +592,14 @@ private:
         std::vector<double> pruned_shares;
         std::vector<double> eq_shares;
         std::vector<double> eq_pruned_shares;
+        std::vector<double> jitter_residuals;
+        std::vector<double> proposed_pruned_halo;
         std::vector<float> proposed_loads;
         std::vector<float> kept_loads;
         std::vector<float> pruned_loads;
         std::vector<float> ind_loads;
         std::vector<std::uint8_t> sens_clamped;
+        std::vector<std::uint8_t> prune_blocked;
         std::vector<std::size_t> prune_candidates;
         std::vector<std::size_t> old_cuts;
         std::vector<std::size_t> cuts;
@@ -643,6 +647,7 @@ private:
         std::uint64_t pruned_mask{0};
         std::vector<std::uint8_t> pruned_fallback;
         std::vector<double> cached_capacities;
+        std::vector<double> cached_exposed_halo;
         bool has_halo_telemetry{false};
 
         // Preallocated scratch buffers to avoid steady-state heap churn in adaptive checks.
@@ -675,6 +680,10 @@ private:
             pruned_mask = 0;
             pruned_fallback.clear();
             cached_capacities.clear();
+            cached_exposed_halo.clear();
+            scratch.jitter_residuals.clear();
+            scratch.proposed_pruned_halo.clear();
+            scratch.prune_blocked.clear();
             scratch.local_elapsed_with_halo.clear();
             scratch.global_kernel_times.clear();
             scratch.global_exposed_halo.clear();
